@@ -1,0 +1,1232 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The picture drawn by the processor, in Blood alone: pictures, lists of
+// triangles and places to draw, behind the same calls as a graphics card (see
+// gl.blood). Drawing waits in a list of orders; then the picture is cut into
+// bands of sixteen rows, each finished by one worker, in the order asked. The
+// bytes do not depend on how many workers there are.
+namespace render
+
+@derive(Copy)
+pub struct V4 { x: f32, y: f32, z: f32, w: f32 }
+
+@inline(always)
+priv fn v4(x: f32, y: f32, z: f32, w: f32) -> V4 { V4 { x, y, z, w } }
+@inline(always)
+pub fn V4.rgb(a: V4) -> V3 { v3(a.x, a.y, a.z) }
+@inline(always)
+pub fn V3.with(a: V3, w: f32) -> V4 { V4 { x: a.x, y: a.y, z: a.z, w } }
+@inline(always)
+pub fn V4.plus(a: V4, b: V4) -> V4 { v4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w) }
+@inline(always)
+pub fn V4.scaled(a: V4, k: f32) -> V4 { v4(a.x * k, a.y * k, a.z * k, a.w * k) }
+@inline(always)
+pub fn V4.toward(a: V4, b: V4, t: f32) -> V4 { v4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t) }
+
+// Rows of a band: 1 << BAND.
+priv const BAND: u64 = 4
+// A picture given whole is one band.
+priv const WHOLE: u64 = 40
+
+/// One size of a picture. Bytes and packed colours are in `ink`, one number per
+/// point and sample; floats are in `num`, one or four per point.
+pub struct Plate { w: u64, h: u64, d: u64, per: u64, shift: u64, ink: Vec<Vec<u32>>, num: Vec<Vec<f32>> }
+
+/// `kind` and `flags` are those of gl.c.
+pub struct Pic { kind: i32, flags: i32, levels: Vec<Plate> }
+
+priv struct Heap { floats: Vec<f32>, order: Vec<u32> }
+@derive(Copy)
+priv struct Aim { color: i32, depth: i32 }
+priv struct Tool { what: u32, pass: Vec<f32> }
+
+// What an order does.
+priv const DO_PART: u32 = 1
+priv const DO_PART_QUICK: u32 = 2
+priv const DO_SOIL: u32 = 3
+priv const DO_SOIL_QUICK: u32 = 4
+priv const DO_WATER: u32 = 5
+priv const DO_WATER_QUICK: u32 = 6
+priv const DO_EFFECT: u32 = 7
+priv const DO_SCREEN: u32 = 8
+priv const DO_CAST: u32 = 9
+priv const DO_CAST_HOLES: u32 = 10
+priv const DO_ALONE: u32 = 11
+priv const DO_WHO: u32 = 12
+// From here, over the whole picture.
+priv const DO_SKY: u32 = 20
+priv const DO_ACROSS: u32 = 21
+priv const DO_DOWN: u32 = 22
+priv const DO_GLOW: u32 = 23
+priv const DO_SPREAD: u32 = 24
+priv const DO_FINISH: u32 = 25
+priv const DO_HALVES: u32 = 26
+priv const DO_CORNER: u32 = 27
+priv const DO_EVEN: u32 = 28
+priv const DO_DARKEN: u32 = 29
+priv const DO_OVER: u32 = 30
+// The sixteen programs of after.blood, in its order.
+priv const DO_AFTER: u32 = 40
+// Without a program.
+priv const DO_CLEAR: u32 = 60
+priv const DO_COPY: u32 = 61
+priv const DO_COPY_DEPTH: u32 = 62
+
+pub struct Order {
+    what: u32, state: i32, tex: [i32; 11], pass: Vec<f32>,
+    vertices: u64, order: u64, list: u64, rows: u64, first: u64, objects: u64, start: u64, count: u64,
+    // Where it may draw, and the whole place its corners are measured in.
+    x0: i32, y0: i32, x1: i32, y1: i32, at: [i32; 4],
+}
+
+/// A triangle on the picture, before it is divided by its distance.
+@derive(Copy)
+pub struct Facet { x: [f32; 3], y: [f32; 3], z: [f32; 3], w: [f32; 3], row: u32, index: u32, x0: i32, x1: i32, y0: i32, y1: i32 }
+
+/// A share of an order: some objects, or some triangles of one.
+pub struct Share { order: u64, from: u64, to: u64, start: u64, end: u64, facets: Vec<Facet>, heads: Vec<u32>, items: Vec<u32> }
+
+/// One band of the place drawn into, held by one worker.
+pub struct Strip { band: u64, ink: Vec<u32>, num: Vec<f32>, deep: Vec<f32>,
+    // For solid surfaces, the triangle each sample shows, its place in `laid`
+    // plus one: colours are only worked out once nothing can hide them.
+    who: Vec<u32>, laid: Vec<Laid>, faces: Vec<Face> }
+
+/// The edges of a triangle on the picture. Each is a x + b y + c, more than 0
+/// inside. Two triangles that share an edge have the same numbers with the
+/// other sign: no gap, no overlap.
+@derive(Copy)
+pub struct Edges { a: [f64; 3], b: [f64; 3], c: [f64; 3], sa: f64, sb: f64, side: f64 }
+
+/// A triangle whose colours wait, and its place in `Strip.faces` plus one.
+@derive(Copy)
+pub struct Laid { order: u64, share: u64, facet: u32, edges: Edges, face: u32 }
+
+/// What workers read.
+pub struct Store {
+    pics: Vec<Option<Pic>>, heaps: Vec<Heap>, scene: Scene, orders: Vec<Order>, shares: Vec<Share>,
+    // Light of each byte.
+    light: Vec<f32>,
+    // The place drawn into.
+    w: u64, h: u64, kind: i32, per: u64, deep: bool,
+    // Never eight points at once: soft_eight.blood must change nothing.
+    single: bool,
+}
+
+pub struct Soft {
+    store: Store,
+    free: Vec<i32>, heap_free: Vec<i32>, aims: Vec<Aim>, tools: Vec<Tool>, forms: Vec<(i32, i32)>,
+    tool: i32, state: i32, tex: [i32; 11], aim: i32, at: [i32; 4], cut: [i32; 4],
+    shade: Vec<u8>,
+}
+
+/// Who does the work of the bands.
+pub service Crew {
+    fn cut(store: Store, mut shares: Vec<Share>)
+    fn paint(store: Store, mut strips: Vec<Strip>)
+}
+
+/// Everything on the worker that asks.
+pub layer OneWorker: Crew {
+    fn cut(store: Store, mut shares: Vec<Share>) { for s in mut shares { store.facets(mut s) } }
+    fn paint(store: Store, mut strips: Vec<Strip>) { for s in mut strips { store.strip(mut s) } }
+}
+
+/// One worker per core.
+pub layer ManyWorkers: Crew needs { std.tasks.Tasks } {
+    fn cut(store: Store, mut shares: Vec<Share>) { std.tasks.par_for_chunks_mut(mut shares, 1, { _, mut part => store.facets(mut part[0]) }) }
+    fn paint(store: Store, mut strips: Vec<Strip>) { std.tasks.par_for_chunks_mut(mut strips, 1, { _, mut part => store.strip(mut part[0]) }) }
+}
+
+pub fn Soft.new() -> Soft {
+    let light = Vec.with_capacity<f32>(256)
+    for i in 0u64..256 {
+        let v = i.to_f32() / 255.0
+        light.push(if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    let shade = Vec.with_capacity<u8>(16385)
+    for i in 0u64..16385 {
+        let v = i.to_f32() / 16384.0
+        shade.push(((if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 }) * 255.0 + 0.5).to_u8())
+    }
+    Soft {
+        store: Store { pics: [], heaps: [], scene: Scene.of(Vec.filled<f32>(FRAME_FLOATS, 0.0)), orders: [], shares: [], light, w: 0, h: 0, kind: 0, per: 1, deep: false, single: false },
+        free: [], heap_free: [], aims: [], tools: [], forms: [],
+        tool: 0, state: 0, tex: [0i32; 11], aim: 0, at: [0i32; 4], cut: [0i32; 4], shade,
+    }
+}
+
+// ------------------------------------------------------- pictures and lists
+
+pub fn Soft.keep(mut s: Soft, id: i32, move p: Pic) -> i32 {
+    if id > 0 {
+        s.store.pics[(id - 1).to_u64()] = .Some(move p)
+        return id
+    }
+    if !s.free.is_empty() {
+        let n = s.free[s.free.len() - 1]
+        s.free.truncate(s.free.len() - 1)
+        s.store.pics[(n - 1).to_u64()] = .Some(move p)
+        return n
+    }
+    s.store.pics.push(.Some(move p))
+    s.store.pics.len().to_i32()
+}
+
+/// An empty place to draw into, in bands.
+priv fn blank(kind: i32, w: i32, h: i32, per: i32) -> Plate {
+    let p = Plate { w: w.to_u64(), h: h.to_u64(), d: 1, per: per.to_u64(), shift: BAND, ink: [], num: [] }
+    let rows: u64 = 1u64 << BAND
+    for b in 0..(p.h + rows - 1) >> BAND {
+        let n = std.num.min(rows, p.h - (b << BAND)) * p.w * p.per
+        match kind {
+            2 => p.num.push(Vec.filled<f32>(n * 4, 0.0)),
+            3 | 5 => p.num.push(Vec.filled<f32>(n, 0.0)),
+            _ => p.ink.push(Vec.filled<u32>(n, 0)),
+        }
+    }
+    p
+}
+
+priv fn inked(kind: i32, bytes: [u8], from: u64, count: u64) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(count)
+    let one: u64 = match kind { 4 => 2, 6 => 1, _ => 4 }
+    for i in 0..count {
+        let k = from + i * one
+        out.push(match one {
+            4 => bytes[k].to_u32() | (bytes[k + 1].to_u32() << 8) | (bytes[k + 2].to_u32() << 16) | (bytes[k + 3].to_u32() << 24),
+            2 => bytes[k].to_u32() | (bytes[k + 1].to_u32() << 8) | 0xff00_0000,
+            _ => bytes[k].to_u32() | 0xff00_0000,
+        })
+    }
+    out
+}
+
+priv fn given(kind: i32, w: u64, h: u64, d: u64, bytes: [u8], sides: u64) -> Plate {
+    let p = Plate { w, h, d, per: 1, shift: WHOLE, ink: [], num: [] }
+    let size = bytes.len() / sides
+    for i in 0..sides { p.ink.push(inked(kind, bytes, i * size, w * h * d)) }
+    p
+}
+
+/// Half the size, each point the mean of those it covers, in light when the
+/// bytes are colours.
+pub fn Soft.half(s: Soft, p: Plate, colors: bool) -> Plate {
+    let (w, h) = (std.num.max(p.w / 2, 1), std.num.max(p.h / 2, 1))
+    let out = Plate { w, h, d: 1, per: 1, shift: WHOLE, ink: [], num: [] }
+    for side in p.ink {
+        let made = Vec.with_capacity<u32>(w * h)
+        for y in 0..h {
+            let fy = ((y.to_f32() + 0.5) * p.h.to_f32() / h.to_f32() - 0.5).max(0.0)
+            let y0 = fy.to_u64()
+            let (y1, ty) = (std.num.min(y0 + 1, p.h - 1), fy - y0.to_f32())
+            for x in 0..w {
+                let fx = ((x.to_f32() + 0.5) * p.w.to_f32() / w.to_f32() - 0.5).max(0.0)
+                let x0 = fx.to_u64()
+                let (x1, tx) = (std.num.min(x0 + 1, p.w - 1), fx - x0.to_f32())
+                let (a, b, c, d) = (side[y0 * p.w + x0], side[y0 * p.w + x1], side[y1 * p.w + x0], side[y1 * p.w + x1])
+                let sum: u32 = 0
+                for k in 0u32..4 {
+                    let at = k * 8
+                    let of: [f32; 4] = [0.0; 4]
+                    let all: [u32; 4] = [a, b, c, d]
+                    for i in 0u64..4 {
+                        let n = ((all[i] >> at) & 255).to_u64()
+                        of[i] = if colors && k < 3 { s.store.light[n] } else { n.to_f32() / 255.0 }
+                    }
+                    let v = mix(mix(of[0], of[1], tx), mix(of[2], of[3], tx), ty)
+                    let byte = if colors && k < 3 { s.shade[(v * 16384.0 + 0.5).min(16384.0).to_u64()].to_u32() } else { (v * 255.0 + 0.5).to_u32() }
+                    sum |= byte << at
+                }
+                made.push(sum)
+            }
+        }
+        out.ink.push(move made)
+    }
+    out
+}
+
+pub fn Soft.texture(mut s: Soft, id: i32, form: i32, kind: i32, w: i32, h: i32, d: i32, bytes: [u8], flags: i32) -> i32 needs { Crew } {
+    if id != 0 { s.flush() }
+    let p = Pic { kind, flags, levels: [] }
+    if bytes.is_empty() { p.levels.push(blank(kind, w, h, 1)) } else { p.levels.push(given(kind, w.to_u64(), h.to_u64(), d.to_u64(), bytes, if form == 1 { 6 } else { 1 })) }
+    if flags & COPIES != 0 && !bytes.is_empty() {
+        while true {
+            let n = p.levels.len() - 1
+            if p.levels[n].w <= 1 && p.levels[n].h <= 1 { break }
+            let next = s.half(p.levels[n], kind == 1)
+            p.levels.push(move next)
+        }
+    }
+    s.keep(id, move p)
+}
+
+pub fn Soft.samples(mut s: Soft, kind: i32, w: i32, h: i32, samples: i32) -> i32 {
+    s.keep(0, Pic { kind, flags: 0, levels: [blank(kind, w, h, if samples > 1 { 4 } else { 1 })] })
+}
+
+/// One smaller copy, given.
+pub fn Soft.level(mut s: Soft, id: i32, kind: i32, level: i32, w: i32, h: i32, bytes: [u8], sides: u64) needs { Crew } {
+    s.flush()
+    let .Some(p) = std.mem.replace(mut s.store.pics[(id - 1).to_u64()], .None) else { return }
+    let made = given(kind, w.to_u64(), h.to_u64(), 1, bytes, sides)
+    if level.to_u64() < p.levels.len() { p.levels[level.to_u64()] = move made } else { p.levels.push(move made) }
+    s.store.pics[(id - 1).to_u64()] = .Some(move p)
+}
+
+/// Change a box of a volume.
+pub fn Soft.cubes(mut s: Soft, id: i32, x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, bytes: [u8]) needs { Crew } {
+    s.flush()
+    if bytes.len() != w.to_u64() * h.to_u64() * d.to_u64() * 4 { return }
+    let .Some(p) = std.mem.replace(mut s.store.pics[(id - 1).to_u64()], .None) else { return }
+    let made = inked(0, bytes, 0, bytes.len() / 4)
+    let (pw, ph) = (p.levels[0].w, p.levels[0].h)
+    let from: u64 = 0
+    for k in 0..d.to_u64() { for j in 0..h.to_u64() {
+        let row = ((z.to_u64() + k) * ph + y.to_u64() + j) * pw + x.to_u64()
+        for i in 0..w.to_u64() { p.levels[0].ink[0][row + i] = made[from + i] }
+        from += w.to_u64()
+    } }
+    s.store.pics[(id - 1).to_u64()] = .Some(move p)
+}
+
+pub fn Soft.heap(mut s: Soft, id: i32, move h: Heap) -> i32 needs { Crew } {
+    if id > 0 {
+        s.flush()
+        s.store.heaps[(id - 1).to_u64()] = move h
+        return id
+    }
+    if !s.heap_free.is_empty() {
+        let n = s.heap_free[s.heap_free.len() - 1]
+        s.heap_free.truncate(s.heap_free.len() - 1)
+        s.store.heaps[(n - 1).to_u64()] = move h
+        return n
+    }
+    s.store.heaps.push(move h)
+    s.store.heaps.len().to_i32()
+}
+
+pub fn Soft.floats(mut s: Soft, kind: i32, id: i32, values: [f32]) -> i32 needs { Crew } {
+    if kind == 2 {
+        s.flush()
+        s.store.scene = Scene.of(values)
+        return 1
+    }
+    s.heap(id, Heap { floats: values.to_vec(), order: [] })
+}
+pub fn Soft.indices(mut s: Soft, id: i32, values: [u32]) -> i32 needs { Crew } { s.heap(id, Heap { floats: [], order: values.to_vec() }) }
+
+pub fn Soft.shape(mut s: Soft, vertices: i32, indices: i32) -> i32 {
+    s.forms.push((vertices, indices))
+    s.forms.len().to_i32()
+}
+
+pub fn Soft.drop_name(mut s: Soft, kind: i32, id: i32) needs { Crew } {
+    if id <= 0 { return }
+    s.flush()
+    let i = (id - 1).to_u64()
+    if (kind == 2 || kind == 4) && i < s.store.pics.len() {
+        if s.store.pics[i].is_some() { s.free.push(id) }
+        s.store.pics[i] = .None
+    }
+    // The block of the frame has no heap of its own.
+    if kind == 0 && i < s.store.heaps.len() && !(s.store.heaps[i].floats.is_empty() && s.store.heaps[i].order.is_empty()) {
+        s.store.heaps[i] = Heap { floats: [], order: [] }
+        s.heap_free.push(id)
+    }
+}
+
+pub fn Soft.target(mut s: Soft, color: i32, depth: i32) -> i32 {
+    s.aims.push(Aim { color, depth })
+    s.aims.len().to_i32()
+}
+
+// ------------------------------------------------------------------ orders
+
+/// Which work a shader of shader.blood or after.blood asks for.
+priv fn work_of(fragment: str) -> u32 {
+    let quick = fragment.contains("#define QUICK")
+    let soil = fragment.contains("#define SOIL")
+    if fragment.ends_with(PART_FS) { return if soil { if quick { DO_SOIL_QUICK } else { DO_SOIL } } else if quick { DO_PART_QUICK } else { DO_PART } }
+    if fragment.ends_with(WATER_FS) { return if quick { DO_WATER_QUICK } else { DO_WATER } }
+    for (text, what) in [(EFFECT_FS, DO_EFFECT), (SCREEN_FS, DO_SCREEN), (CAST_FS, DO_CAST), (CAST_HOLES_FS, DO_CAST_HOLES), (ALONE_FS, DO_ALONE), (SKY_FS, DO_SKY),
+        (ACROSS_FS, DO_ACROSS), (DOWN_FS, DO_DOWN), (GLOW_FS, DO_GLOW), (SPREAD_FS, DO_SPREAD), (FINISH_FS, DO_FINISH), (DEEP_FS, DO_HALVES),
+        (CORNER_FS, DO_CORNER), (EVEN_FS, DO_EVEN), (DARKEN_FS, DO_DARKEN), (OVER_FS, DO_OVER)] { if fragment.ends_with(text) { return what } }
+    let i: u32 = 0
+    for text in [BLUR_DOWN_FS, BLUR_JOIN_FS, BLUR_LINE_FS, RAYS_SKY_FS, RAYS_MARCH_FS, RAYS_SPREAD_FS, FOCUS_WEAK_FS, FOCUS_WEAK_DISK_FS, FOCUS_ACROSS_FS,
+        FOCUS_DOWN_FS, FOCUS_MASK_FS, FOCUS_EDGE_FS, FOCUS_MEND_FS, FOCUS_DISK_FS, FOCUS_TENT_FS, FOCUS_OVER_FS] {
+        if fragment.ends_with(text) { return DO_AFTER + i }
+        i += 1
+    }
+    0
+}
+
+/// 0 when it is not one of ours.
+pub fn Soft.program(mut s: Soft, fragment: [u8]) -> i32 {
+    let what = work_of(std.text.from_utf8_lossy(fragment))
+    if what == 0 { return 0 }
+    s.tools.push(Tool { what, pass: [] })
+    s.tools.len().to_i32()
+}
+
+pub fn Soft.into(mut s: Soft, target: i32, x: i32, y: i32, w: i32, h: i32) needs { Crew } {
+    if target != s.aim {
+        s.flush()
+        s.aim = target
+    }
+    s.at = [x, y, w, h]
+    s.cut = [x, y, x + w, y + h]
+}
+
+pub fn Soft.only(mut s: Soft, x: i32, y: i32, w: i32, h: i32) { s.cut = if w == 0 { [0i32, 0, 1000000, 1000000] } else { [x, y, x + w, y + h] } }
+
+pub fn Soft.order(s: Soft, what: u32) -> Order {
+    Order { what, state: s.state, tex: s.tex, pass: if s.tool > 0 { s.tools[(s.tool - 1).to_u64()].pass.clone() } else { [] }, vertices: 0, order: 0, list: 0, rows: 0, first: 0, objects: 0, start: 0, count: 0,
+        x0: s.cut[0], y0: s.cut[1], x1: s.cut[2], y1: s.cut[3], at: s.at }
+}
+
+pub fn Soft.clear(mut s: Soft, what: i32, r: f32, g: f32, b: f32, a: f32, depth: f32) {
+    let o = s.order(DO_CLEAR)
+    o.pass = [what.to_f32(), r, g, b, a, depth]
+    s.store.orders.push(move o)
+}
+
+pub fn Soft.cover(mut s: Soft) {
+    if s.tool == 0 { return }
+    let o = s.order(s.tools[(s.tool - 1).to_u64()].what)
+    s.store.orders.push(move o)
+}
+
+pub fn Soft.draw(mut s: Soft, shape: i32, list: i32, rows: i32, first: i32, objects: i32, start: i32, count: i32) {
+    if s.tool == 0 || shape <= 0 || list <= 0 { return }
+    let o = s.order(s.tools[(s.tool - 1).to_u64()].what)
+    let form = s.forms[(shape - 1).to_u64()]
+    o.vertices = (form.0 - 1).to_u64()
+    o.order = (form.1 - 1).to_u64()
+    o.list = (list - 1).to_u64()
+    o.rows = rows.to_u64() * 4
+    o.first = first.to_u64()
+    o.objects = objects.to_u64()
+    o.start = start.to_u64()
+    o.count = count.to_u64()
+    s.store.orders.push(move o)
+}
+
+/// Copy colour (1) or depth (2) between places of the same size.
+pub fn Soft.copy_to(mut s: Soft, source: i32, target: i32, what: i32, w: i32, h: i32) needs { Crew } {
+    s.flush()
+    let from = s.aims[(source - 1).to_u64()]
+    let o = s.order(if what & 1 != 0 { DO_COPY } else { DO_COPY_DEPTH })
+    o.tex[0] = if what & 1 != 0 { from.color } else { from.depth }
+    o.x0 = 0
+    o.y0 = 0
+    o.x1 = w
+    o.y1 = h
+    s.store.orders.push(move o)
+    s.aim = target
+    s.flush()
+}
+
+/// RGBA bytes, first row at the bottom. Zero outside the picture.
+pub fn Soft.read(mut s: Soft, target: i32, w: i32, h: i32) -> Vec<u8> needs { Crew } {
+    let out = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0)
+    s.flush()
+    let .Some(p) = s.store.pics[(s.aims[(target - 1).to_u64()].color - 1).to_u64()] else { return out }
+    let plate = p.levels[0]
+    let wide = std.num.min(w.to_u64(), plate.w)
+    for y in 0..std.num.min(h.to_u64(), plate.h) {
+        let row: [u32] = plate.ink[y >> plate.shift]
+        let (from, to) = ((y & ((1u64 << plate.shift) - 1)) * plate.w, y * w.to_u64() * 4)
+        let line = out.slice_mut(to, to + wide * 4)
+        let x: u64 = 0
+        if plate.per == 1 {
+            while x + 8 <= wide {
+                std.simd.u32x8.store(std.simd.u32x8.load_slice(row, from + x), mut line, x * 4)
+                x += 8
+            }
+        }
+        while x < wide {
+            let c = row[(from + x) * plate.per]
+            line[x * 4] = (c & 255).to_u8()
+            line[x * 4 + 1] = (c >> 8 & 255).to_u8()
+            line[x * 4 + 2] = (c >> 16 & 255).to_u8()
+            line[x * 4 + 3] = (c >> 24).to_u8()
+            x += 1
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------- work
+
+/// Do all the orders that wait.
+pub fn Soft.flush(mut s: Soft) needs { Crew } {
+    if s.store.orders.is_empty() { return }
+    if s.aim <= 0 { s.store.orders.clear(); return }
+    let aim = s.aims[(s.aim - 1).to_u64()]
+    let size = if aim.color != 0 { aim.color } else { aim.depth }
+    if size == 0 { s.store.orders.clear(); return }
+    let taken = Vec.new<(Vec<Vec<u32>>, Vec<Vec<f32>>)>()
+    for id in [aim.color, aim.depth] {
+        let lent: (Vec<Vec<u32>>, Vec<Vec<f32>>) = ([], [])
+        if id != 0 {
+            let i = (id - 1).to_u64()
+            if std.mem.replace(mut s.store.pics[i], .None) is .Some(p) {
+                if id == size {
+                    s.store.w = p.levels[0].w
+                    s.store.h = p.levels[0].h
+                    s.store.per = p.levels[0].per
+                    s.store.kind = if aim.color != 0 { p.kind } else { -1 }
+                }
+                lent = (std.mem.replace(mut p.levels[0].ink, []), std.mem.replace(mut p.levels[0].num, []))
+                s.store.pics[i] = .Some(move p)
+            }
+        }
+        taken.push(move lent)
+    }
+    s.store.deep = aim.depth != 0
+
+    // Triangles first, each share cut alone.
+    let shares = Vec.new<Share>()
+    let (low, high) = (s.store.h, 0u64)
+    for i in 0u64..s.store.orders.len() {
+        let o = s.store.orders[i]
+        low = std.num.min(low, std.num.max(o.y0, 0).to_u64())
+        high = std.num.max(high, std.num.min(std.num.max(o.y1, 0).to_u64(), s.store.h))
+        if o.what >= DO_SKY {
+            shares.push(Share { order: i, from: 0, to: 0, start: 0, end: 0, facets: [], heads: [], items: [] })
+            continue
+        }
+        let some = std.num.max(SHARE_FACETS * 3 / std.num.max(o.count, 1), 1)
+        let from: u64 = 0
+        while from < o.objects {
+            let to = std.num.min(from + some, o.objects)
+            let start: u64 = 0
+            while start < o.count {
+                let end = if some > 1 { o.count } else { std.num.min(start + SHARE_FACETS * 3, o.count) }
+                shares.push(Share { order: i, from, to, start, end, facets: [], heads: [], items: [] })
+                start = end
+            }
+            from = to
+        }
+    }
+    Crew.cut(s.store, mut shares)
+    s.store.shares = move shares
+
+    if low < high {
+        let strips = Vec.new<Strip>()
+        for b in low >> BAND..((high - 1) >> BAND) + 1 {
+            strips.push(Strip { band: b,
+                ink: if b < taken[0].0.len() { std.mem.replace(mut taken[0].0[b], []) } else { [] },
+                num: if b < taken[0].1.len() { std.mem.replace(mut taken[0].1[b], []) } else { [] },
+                deep: if b < taken[1].1.len() { std.mem.replace(mut taken[1].1[b], []) } else { [] }, who: [], laid: [], faces: [] })
+        }
+        Crew.paint(s.store, mut strips)
+        for strip in mut strips {
+            if strip.band < taken[0].0.len() { taken[0].0[strip.band] = std.mem.replace(mut strip.ink, []) }
+            if strip.band < taken[0].1.len() { taken[0].1[strip.band] = std.mem.replace(mut strip.num, []) }
+            if strip.band < taken[1].1.len() { taken[1].1[strip.band] = std.mem.replace(mut strip.deep, []) }
+        }
+    }
+    let k: u64 = 0
+    for id in [aim.color, aim.depth] {
+        if id != 0 {
+            let i = (id - 1).to_u64()
+            if std.mem.replace(mut s.store.pics[i], .None) is .Some(p) {
+                p.levels[0].ink = std.mem.replace(mut taken[k].0, [])
+                p.levels[0].num = std.mem.replace(mut taken[k].1, [])
+                s.store.pics[i] = .Some(move p)
+            }
+        }
+        k += 1
+    }
+    s.store.orders.clear()
+    s.store.shares.clear()
+}
+
+// Triangles of one share, at most.
+priv const SHARE_FACETS: u64 = 2000
+
+priv fn three_of(f: [f32], at: u64) -> V3 { v3(f[at], f[at + 1], f[at + 2]) }
+
+/// Where a corner is, from the camera, for one row of a list.
+pub fn Store.corner(s: Store, o: Order, v: [f32], f: [f32], r: u64, i: u64) -> V3 {
+    if o.what == DO_EFFECT || o.what == DO_SCREEN { return three_of(f, r + i * 4) }
+    let p = three_of(v, i * 12)
+    let rel = v3(f[r] * p.x + f[r + 4] * p.y + f[r + 8] * p.z + f[r + 3],
+        f[r + 1] * p.x + f[r + 5] * p.y + f[r + 9] * p.z + f[r + 7],
+        f[r + 2] * p.x + f[r + 6] * p.y + f[r + 10] * p.z + f[r + 11])
+    if o.what != DO_WATER && o.what != DO_WATER_QUICK { return rel }
+    let e = s.scene
+    rel = v3(f[r] * p.x + f[r + 3], f[r + 5] * p.y + f[r + 7], f[r + 10] * p.z + f[r + 11])
+    let q = rel.plus(e.eye)
+    let fade = clamp1(1.0 - rel.dot(e.ahead) * o.pass[3])
+    rel.y += (((q.z - q.x) * o.pass[0] - o.pass[1]).sin() + ((q.z + q.x) * o.pass[0] + o.pass[1]).sin()) * o.pass[2] * fade
+    rel
+}
+
+/// Place the corners of a share on the picture and sort its triangles by band.
+pub fn Store.facets(s: Store, mut share: Share) {
+    let o = s.orders[share.order]
+    if o.what >= DO_SKY { return }
+    let v: [f32] = s.heaps[o.vertices].floats
+    let order: [u32] = s.heaps[o.order].order
+    let f: [f32] = s.heaps[o.list].floats
+    let cast = o.what == DO_CAST || o.what == DO_CAST_HOLES
+    let m: [f32; 16] = s.scene.view
+    if cast { for i in 0u64..16 { m[i] = o.pass[i] } }
+    let (vx, vy, vw, vh) = (o.at[0].to_f32(), o.at[1].to_f32(), o.at[2].to_f32(), o.at[3].to_f32())
+    let edge: [f32; 4] = [std.num.max(o.x0, 0).to_f32(), std.num.max(o.y0, 0).to_f32(), std.num.min(o.x1.to_i64(), s.w.to_i64()).to_f32(), std.num.min(o.y1.to_i64(), s.h.to_i64()).to_f32()]
+    if edge[0] >= edge[2] || edge[1] >= edge[3] { return }
+    let flatten = o.state & FLATTEN != 0
+    for k in share.from..share.to {
+        let row = o.first + k
+        let r = row * o.rows
+        // Sheets turn towards the camera and are never seen from behind.
+        let slide: f32 = if o.what == DO_EFFECT && f[r + 15] <= 0.5 { f[r + 11] } else { 0.0 }
+        let at = share.start
+        while at + 2 < share.end {
+            let t = Facet { x: [0.0; 3], y: [0.0; 3], z: [0.0; 3], w: [0.0; 3], row: row.to_u32(), index: (o.start + at).to_u32(), x0: 0, x1: 0, y0: 0, y1: 0 }
+            let n: u64 = 0
+            while n < 3 {
+                let p = s.corner(o, v, f, r, order[o.start + at + n].to_u64())
+                let (cx, cy, cz, cw) = (m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+                    m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14], m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15])
+                if slide != 0.0 {
+                    let q = p.minus(s.scene.ahead.scaled(slide))
+                    let (qz, qw) = (m[2] * q.x + m[6] * q.y + m[10] * q.z + m[14], m[3] * q.x + m[7] * q.y + m[11] * q.z + m[15])
+                    if qw.abs() > 0.000001 { cz = qz * cw / qw }
+                }
+                t.x[n] = (cx + cw) * 0.5 * vw + vx * cw
+                t.y[n] = (cy + cw) * 0.5 * vh + vy * cw
+                t.z[n] = cz
+                t.w[n] = cw
+                n += 1
+            }
+            at += 3
+            if t.placed(edge, o.state, flatten) { share.facets.push(t) }
+        }
+    }
+    // Bands of each triangle, in the order of the triangles.
+    let bands = ((s.h + (1u64 << BAND) - 1) >> BAND) + 1
+    let heads = Vec.filled<u32>(bands + 1, 0)
+    for t in share.facets { for b in t.y0.to_u64() >> BAND..(t.y1.to_u64() >> BAND) + 1 { heads[b + 1] += 1 } }
+    for b in 0..bands { heads[b + 1] += heads[b] }
+    let items = Vec.filled<u32>(heads[bands].to_u64(), 0)
+    let next = heads.clone()
+    for i in 0u64..share.facets.len() {
+        let t = share.facets[i]
+        for b in t.y0.to_u64() >> BAND..(t.y1.to_u64() >> BAND) + 1 {
+            items[next[b].to_u64()] = i.to_u32()
+            next[b] += 1
+        }
+    }
+    share.heads = move heads
+    share.items = move items
+}
+
+/// The box of points it may touch, or false when none or when seen from behind.
+pub fn Facet.placed(mut t: Facet, edge: [f32; 4], state: i32, flatten: bool) -> bool {
+    let (x0, y0, x1, y1) = (1.0e30f32, 1.0e30f32, -1.0e30f32, -1.0e30f32)
+    // What is nearer than a tenth of a stud is cut.
+    let least: f32 = if flatten { -1.0e30 } else { 0.0999 }
+    let ahead: u64 = 0
+    for i in 0u64..3 { if t.w[i] >= least { ahead += 1 } }
+    if ahead == 0 { return false }
+    for i in 0u64..3 {
+        if t.w[i] >= least {
+            let (x, y) = (t.x[i] / t.w[i], t.y[i] / t.w[i])
+            x0 = x0.min(x)
+            x1 = x1.max(x)
+            y0 = y0.min(y)
+            y1 = y1.max(y)
+        }
+        let j = (i + 1) % 3
+        if ahead < 3 && (t.w[i] >= least) != (t.w[j] >= least) {
+            let k = (least - t.w[i]) / (t.w[j] - t.w[i])
+            let (x, y) = (mix(t.x[i], t.x[j], k) / least, mix(t.y[i], t.y[j], k) / least)
+            x0 = x0.min(x)
+            x1 = x1.max(x)
+            y0 = y0.min(y)
+            y1 = y1.max(y)
+        }
+    }
+    if !(x1 > edge[0] && x0 < edge[2] && y1 > edge[1] && y0 < edge[3]) { return false }
+    if state & (NO_BACKS | 1024) != 0 {
+        let front = t.side() > 0.0
+        if front == (state & NO_BACKS == 0) { return false }
+    }
+    t.x0 = x0.max(edge[0]).floor().to_i32()
+    t.y0 = y0.max(edge[1]).floor().to_i32()
+    t.x1 = std.num.min(x1.min(edge[2]).floor().to_i32(), edge[2].to_i32() - 1)
+    t.y1 = std.num.min(y1.min(edge[3]).floor().to_i32(), edge[3].to_i32() - 1)
+    t.x1 >= t.x0 && t.y1 >= t.y0
+}
+
+/// More than 0 when its corners turn left, as those of a face seen from the front.
+pub fn Facet.side(t: Facet) -> f64 {
+    let (x0, y0, w0, x1, y1, w1, x2, y2, w2) = (t.x[0].to_f64(), t.y[0].to_f64(), t.w[0].to_f64(), t.x[1].to_f64(), t.y[1].to_f64(), t.w[1].to_f64(), t.x[2].to_f64(), t.y[2].to_f64(), t.w[2].to_f64())
+    x0 * (y1 * w2 - y2 * w1) + y0 * (x2 * w1 - x1 * w2) + w0 * (x1 * y2 - x2 * y1)
+}
+
+/// Where the four samples of a point are, from its middle.
+priv const SPOT_X: [f64; 4] = [-0.125, 0.375, -0.375, 0.125]
+priv const SPOT_Y: [f64; 4] = [-0.375, -0.125, 0.125, 0.375]
+
+/// A point of a triangle: how near each corner is, and how that changes by one
+/// point across and up.
+@derive(Copy)
+pub struct Spot { b: V3, dx: V3, dy: V3, px: i32, py: i32 }
+
+/// All the orders, for one band.
+pub fn Store.strip(s: Store, mut strip: Strip) {
+    let (y0, y1) = ((strip.band << BAND).to_i32(), std.num.min((strip.band + 1) << BAND, s.h).to_i32())
+    for i in 0u64..s.shares.len() {
+        let share = s.shares.get_view(i) ?? continue
+        let o = s.orders[share.order]
+        if o.y0 >= y1 || o.y1 <= y0 { continue }
+        let waits = s.can_wait(o)
+        if !waits { s.settle(mut strip) }
+        if o.what >= DO_SKY {
+            s.sheet(o, mut strip, std.num.max(o.y0, y0), std.num.min(o.y1, y1), y0)
+            continue
+        }
+        if share.heads.is_empty() { continue }
+        if waits && strip.who.is_empty() && share.heads[strip.band] < share.heads[strip.band + 1] { strip.who = Vec.filled<u32>(strip.ink.len(), 0) }
+        for k in share.heads[strip.band]..share.heads[strip.band + 1] {
+            let n = share.items[k.to_u64()]
+            s.facet(o, share.facets[n.to_u64()], mut strip, y0, y1, waits, i, n)
+        }
+    }
+    s.settle(mut strip)
+}
+
+/// Solid surfaces hide each other: the last one in front gives the colour.
+priv fn Store.can_wait(s: Store, o: Order) -> bool {
+    o.what is DO_PART | DO_PART_QUICK | DO_SOIL | DO_SOIL_QUICK && s.deep && !(s.kind is 2 | 5 | -1)
+        && o.state & (TEST | WRITE | COLOR) == TEST | WRITE | COLOR && o.state & (MIX | ADD | TIMES | PULL) == 0
+}
+
+/// A point of this object may be empty: a hole in its picture, or one face only.
+priv fn Store.has_holes(s: Store, o: Order, row: u32) -> bool {
+    if o.what is DO_SOIL | DO_SOIL_QUICK { return false }
+    let f: [f32] = s.heaps[o.list].floats
+    let r = row.to_u64() * o.rows
+    f[r + 15] < 0.999 || f[r + 19] > 0.5 || (f[r + 16] + 0.5).to_i32() >> 3 & 7 == 4
+}
+
+/// Work out the colours that wait.
+priv fn Store.settle(s: Store, mut strip: Strip) {
+    if strip.laid.is_empty() { return }
+    let top = strip.band << BAND
+    let at: u64 = 0
+    // The triangle of the last point: most often the next one shows it too.
+    let last: u32 = 0
+    let l = strip.laid[0]
+    while at < strip.who.len() {
+        let all: u32 = (1u32 << s.per.to_u32()) - 1
+        let left = all
+        if s.per == 1 { if strip.who[at] == 0 { at += 1; continue } } else {
+            let four = std.simd.u32x4.load_slice(strip.who, at)
+            let none = std.simd.u32x4.splat(0)
+            if std.simd.boolx4.all(four == none) { at += 4; continue }
+        }
+        for k in 0..s.per {
+            let n = strip.who[at + k]
+            if n == 0 || left >> k.to_u32() & 1 == 0 { continue }
+            let mask: u32 = 0
+            for j in k..s.per { if strip.who[at + j] == n { mask |= 1u32 << j.to_u32() } }
+            left &= all ^ mask
+            if n != last { l = strip.laid[(n - 1).to_u64()]; last = n }
+            let o = s.orders[l.order]
+            if l.face == 0 {
+                let share = s.shares.get_view(l.share) ?? continue
+                strip.faces.push(s.face(o, share.facets[l.facet.to_u64()]))
+                l.face = strip.faces.len().to_u32()
+                strip.laid[(n - 1).to_u64()].face = l.face
+            }
+            let point = at / s.per
+            let (x, y) = ((point % s.w).to_i32(), (top + point / s.w).to_i32())
+            // A run of points of one plain face.
+            if s.per == 1 && at + 8 <= strip.who.len() && x.to_u64() + 8 <= s.w && s.eightfold(o, strip.faces[(l.face - 1).to_u64()]) {
+                let same = std.simd.boolx8.bitmask(std.simd.u32x8.load_slice(strip.who, at) == std.simd.u32x8.splat(n))
+                if same & 7 == 7 {
+                    let made = s.part8(o, strip.faces[(l.face - 1).to_u64()], l.edges, x, y)
+                    let mine = std.simd.u32x8.load_slice(strip.who, at) == std.simd.u32x8.splat(n)
+                    std.simd.u32x8.store_slice(std.simd.u32x8.select(mine, made, std.simd.u32x8.load_slice(strip.ink, at)), mut strip.ink, at)
+                    std.simd.u32x8.store_slice(std.simd.u32x8.select(mine, std.simd.u32x8.splat(0), std.simd.u32x8.load_slice(strip.who, at)), mut strip.who, at)
+                    break
+                }
+            }
+            // Without a picture nobody asks how the place changes.
+            let spot = if strip.faces[(l.face - 1).to_u64()].plain { l.edges.place(x, y) } else { l.edges.spot(x, y) }
+            let (color, _) = s.shade(o, strip.faces[(l.face - 1).to_u64()], spot)
+            // `can_wait` leaves nothing to mix here.
+            if s.per == 1 { strip.ink[at] = packed(s.kind, color) } else { s.put(mut strip, at, mask, color, o.state) }
+        }
+        for k in 0..s.per { strip.who[at + k] = 0 }
+        at += s.per
+    }
+    strip.laid.clear()
+    strip.faces.clear()
+}
+
+/// How near each corner the middle of a point is.
+@inline(always)
+pub fn Edges.spot(t: Edges, x: i32, y: i32) -> Spot {
+    let (xc, yc) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let (e0, e1, e2) = (t.a[0] * xc + (t.b[0] * yc + t.c[0]), t.a[1] * xc + (t.b[1] * yc + t.c[1]), t.a[2] * xc + (t.b[2] * yc + t.c[2]))
+    let k = 1.0 / (e0 + e1 + e2)
+    Spot { b: v3((e0 * k).to_f32(), (e1 * k).to_f32(), (e2 * k).to_f32()), px: x, py: y,
+        dx: v3(((t.a[0] - e0 * k * t.sa) * k).to_f32(), ((t.a[1] - e1 * k * t.sa) * k).to_f32(), ((t.a[2] - e2 * k * t.sa) * k).to_f32()),
+        dy: v3(((t.b[0] - e0 * k * t.sb) * k).to_f32(), ((t.b[1] - e1 * k * t.sb) * k).to_f32(), ((t.b[2] - e2 * k * t.sb) * k).to_f32()) }
+}
+
+/// The same without how it changes from a point to the next.
+@inline(always)
+pub fn Edges.place(t: Edges, x: i32, y: i32) -> Spot {
+    let (xc, yc) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let (e0, e1, e2) = (t.a[0] * xc + (t.b[0] * yc + t.c[0]), t.a[1] * xc + (t.b[1] * yc + t.c[1]), t.a[2] * xc + (t.b[2] * yc + t.c[2]))
+    let k = 1.0 / (e0 + e1 + e2)
+    Spot { b: v3((e0 * k).to_f32(), (e1 * k).to_f32(), (e2 * k).to_f32()), px: x, py: y, dx: v3(0.0, 0.0, 0.0), dy: v3(0.0, 0.0, 0.0) }
+}
+
+pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end: i32, waits: bool, from_share: u64, number: u32) {
+    let (a, b, c): ([f64; 3], [f64; 3], [f64; 3]) = ([0.0; 3], [0.0; 3], [0.0; 3])
+    for i in 0u64..3 {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3)
+        let (xj, yj, wj, xk, yk, wk) = (t.x[j].to_f64(), t.y[j].to_f64(), t.w[j].to_f64(), t.x[k].to_f64(), t.y[k].to_f64(), t.w[k].to_f64())
+        a[i] = yj * wk - yk * wj
+        b[i] = xk * wj - xj * wk
+        c[i] = xj * yk - xk * yj
+    }
+    let side = t.side()
+    if side == 0.0 { return }
+    if side < 0.0 { for i in 0u64..3 { a[i] = -a[i]; b[i] = -b[i]; c[i] = -c[i] } }
+    let one = 1.0 / side.abs()
+    // Depth, and one over the distance, grow evenly over the picture.
+    let (za, zb, zc) = ((a[0] * t.z[0].to_f64() + a[1] * t.z[1].to_f64() + a[2] * t.z[2].to_f64()) * one, (b[0] * t.z[0].to_f64() + b[1] * t.z[1].to_f64() + b[2] * t.z[2].to_f64()) * one,
+        (c[0] * t.z[0].to_f64() + c[1] * t.z[1].to_f64() + c[2] * t.z[2].to_f64()) * one)
+    let (sa, sb, sc) = (a[0] + a[1] + a[2], b[0] + b[1] + b[2], c[0] + c[1] + c[2])
+    let flatten = o.state & FLATTEN != 0
+    let tests = o.state & TEST != 0 && s.deep
+    let write = o.state & WRITE != 0 && s.deep
+    let nearer = o.state & NEARER != 0
+    let paints = o.state & COLOR != 0 && s.kind >= 0
+    let shades = paints || o.what == DO_CAST_HOLES
+    let pull: f32 = 0.0
+    if o.state & PULL != 0 {
+        let most: f32 = 0.0
+        for i in 0u64..3 { if t.w[i] > 0.0 { most = most.max((t.z[i] / t.w[i]).abs().min(1.0)) } }
+        let step = if most > 0.0 { (most.log2().floor() - 23.0).exp2() } else { 0.0 }
+        pull = za.abs().max(zb.abs()).to_f32() + 2.0 * step
+        if !nearer { pull = -pull }
+    }
+    let many = s.per == 4
+    let slack: [f64; 3] = [0.0; 3]
+    if many { for i in 0u64..3 { slack[i] = (a[i].abs() + b[i].abs()) * 0.3750001 } }
+    // From the middle of a point to its samples, along each edge and in depth.
+    let (sx, sy) = (std.simd.f64x4.from_array(SPOT_X), std.simd.f64x4.from_array(SPOT_Y))
+    let (o0, o1, o2, oz) = (along4(a[0], b[0], sx, sy), along4(a[1], b[1], sx, sy), along4(a[2], b[2], sx, sy), along4(za, zb, sx, sy))
+    let owns: [bool; 3] = [false; 3]
+    for i in 0u64..3 { owns[i] = a[i] > 0.0 || a[i] == 0.0 && b[i] > 0.0 }
+    let held: Option<Face> = .None
+    let edges = Edges { a, b, c, sa, sb, side }
+    let wait = waits && !s.has_holes(o, t.row)
+    let mine: u32 = 0
+    let y = std.num.max(t.y0, top)
+    let last = std.num.min(t.y1, end - 1)
+    while y <= last {
+        let yc = y.to_f64() + 0.5
+        let (from, to) = (t.x0.to_f64(), t.x1.to_f64())
+        let e: [f64; 3] = [b[0] * yc + c[0], b[1] * yc + c[1], b[2] * yc + c[2]]
+        for i in 0u64..3 {
+            if a[i] > 0.0 { from = from.max((-slack[i] - e[i]) / a[i] - 1.5) } else if a[i] < 0.0 { to = to.min((slack[i] + e[i]) / -a[i] + 0.5) } else if e[i] < -slack[i] { to = -1.0 }
+        }
+        if !(from <= to) { y += 1; continue }
+        let x = std.num.max(from.to_i32(), t.x0)
+        let stop = std.num.min(to.to_i32(), t.x1)
+        let line = (y - top).to_u64() * s.w
+        // One sample for each point, and colours that wait: four points at a
+        // time, with the same numbers as one at a time.
+        if wait && !many && tests && write && pull == 0.0 && !flatten {
+            while x + 3 <= stop {
+                let xc = std.simd.f64x4.splat(x.to_f64()) + std.simd.f64x4.from_array([0.5, 1.5, 2.5, 3.5])
+                let (e0, e1, e2) = (std.simd.f64x4.splat(a[0]) * xc + std.simd.f64x4.splat(e[0]), std.simd.f64x4.splat(a[1]) * xc + std.simd.f64x4.splat(e[1]), std.simd.f64x4.splat(a[2]) * xc + std.simd.f64x4.splat(e[2]))
+                let mask = owned(e0, owns[0]) & owned(e1, owns[1]) & owned(e2, owns[2])
+                if mask == 0 { x += 4; continue }
+                // Its parts are added in the order of the single point.
+                let z = std.simd.f64x4.to_array(std.simd.f64x4.splat(za) * xc + std.simd.f64x4.splat(zb * yc) + std.simd.f64x4.splat(zc))
+                let d = std.simd.f32x4.from_array([z[0].to_f32(), z[1].to_f32(), z[2].to_f32(), z[3].to_f32()])
+                let at = line + x.to_u64()
+                let old = std.simd.f32x4.load_slice(strip.deep, at)
+                mask &= std.simd.boolx4.bitmask(d <= std.simd.f32x4.splat(1.0)) & std.simd.boolx4.bitmask(if nearer { d >= old } else { d <= old })
+                if mask != 0 {
+                    if mine == 0 {
+                        strip.laid.push(Laid { order: s.shares[from_share].order, share: from_share, facet: number, edges, face: 0 })
+                        mine = strip.laid.len().to_u32()
+                    }
+                    if mask == 15 {
+                        std.simd.f32x4.store_slice(d, mut strip.deep, at)
+                        std.simd.u32x4.store_slice(std.simd.u32x4.splat(mine), mut strip.who, at)
+                    } else {
+                        let all = std.simd.f32x4.to_array(d)
+                        for k in 0u64..4 { if mask >> k.to_u32() & 1 == 1 { strip.who[at + k] = mine; strip.deep[at + k] = all[k] } }
+                    }
+                }
+                x += 4
+            }
+        }
+        while x <= stop {
+            let xc = x.to_f64() + 0.5
+            let (e0, e1, e2) = (a[0] * xc + e[0], a[1] * xc + e[1], a[2] * xc + e[2])
+            let at = (line + x.to_u64()) * s.per
+            let z = za * xc + zb * yc + zc
+            let mask: u32 = 0
+            let deep: [f32; 4] = [0.0; 4]
+            if many {
+                mask = 15
+                if !(e0 > slack[0] && e1 > slack[1] && e2 > slack[2]) { mask = past(e0, o0, owns[0]) & past(e1, o1, owns[1]) & past(e2, o2, owns[2]) }
+                if mask != 0 {
+                    let d4 = std.simd.f64x4.to_array(std.simd.f64x4.splat(z) + oz)
+                    let d = std.simd.f32x4.from_array([d4[0].to_f32(), d4[1].to_f32(), d4[2].to_f32(), d4[3].to_f32()])
+                    if flatten { d = std.simd.f32x4.min(std.simd.f32x4.max(d, std.simd.f32x4.splat(0.0)), std.simd.f32x4.splat(1.0)) } else { mask &= std.simd.boolx4.bitmask(d <= std.simd.f32x4.splat(1.0)) }
+                    if tests {
+                        let (here, old) = (d + std.simd.f32x4.splat(pull), std.simd.f32x4.load_slice(strip.deep, at))
+                        mask &= std.simd.boolx4.bitmask(if nearer { here >= old } else { here <= old })
+                    }
+                    deep = std.simd.f32x4.to_array(d)
+                }
+            } else if (e0 > 0.0 || e0 == 0.0 && owns[0]) && (e1 > 0.0 || e1 == 0.0 && owns[1]) && (e2 > 0.0 || e2 == 0.0 && owns[2]) {
+                let d = z.to_f32()
+                if flatten { d = d.max(0.0).min(1.0) }
+                deep[0] = d
+                if d <= 1.0 && !(tests && (if nearer { d + pull < strip.deep[at] } else { d + pull > strip.deep[at] })) { mask = 1 }
+            }
+            if mask == 0 { x += 1; continue }
+            if wait {
+                if mine == 0 {
+                    strip.laid.push(Laid { order: s.shares[from_share].order, share: from_share, facet: number, edges, face: 0 })
+                    mine = strip.laid.len().to_u32()
+                }
+                for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.who[at + k] = mine; strip.deep[at + k] = deep[k] } }
+                x += 1
+                continue
+            }
+            if shades {
+                if held is .None { held = .Some(s.face(o, t)) }
+                if held is .Some(face) {
+                    let (color, seen) = s.shade(o, face, edges.spot(x, y))
+                    if !seen { x += 1; continue }
+                    if o.what == DO_WHO { strip.ink[at] = t.row + 1 } else if paints { s.put(mut strip, at, mask, color, o.state) }
+                    if waits { for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.who[at + k] = 0 } } }
+                }
+            }
+            if write { for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.deep[at + k] = deep[k] } } }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+@inline(always)
+priv fn along4(a: f64, b: f64, x: simd<f64, 4>, y: simd<f64, 4>) -> simd<f64, 4> { std.simd.f64x4.splat(a) * x + std.simd.f64x4.splat(b) * y }
+/// Which of four points are on the inner side of an edge.
+@inline(always)
+priv fn owned(f: simd<f64, 4>, owns: bool) -> u32 { std.simd.boolx4.bitmask(if owns { f >= std.simd.f64x4.splat(0.0) } else { f > std.simd.f64x4.splat(0.0) }) }
+/// Which samples are on the inner side of an edge.
+@inline(always)
+priv fn past(e: f64, more: simd<f64, 4>, owns: bool) -> u32 {
+    let f = std.simd.f64x4.splat(e) + more
+    std.simd.boolx4.bitmask(if owns { f >= std.simd.f64x4.splat(0.0) } else { f > std.simd.f64x4.splat(0.0) })
+}
+
+// ----------------------------------------------------------------- colours
+
+@inline(always)
+priv fn packed(kind: i32, c: V4) -> u32 {
+    // All four numbers at once.
+    let share = std.simd.f32x4.min(std.simd.f32x4.max(std.simd.f32x4.from_array([c.x, c.y, c.z, c.w]), std.simd.f32x4.splat(0.0)), std.simd.f32x4.splat(1.0))
+    let most = if kind == 7 { std.simd.f32x4.from_array([1023.0, 1023.0, 1023.0, 3.0]) } else { std.simd.f32x4.splat(255.0) }
+    let n = std.simd.f32x4.to_u32(share * most + std.simd.f32x4.splat(0.5))
+    std.simd.u32x4.reduce_add(n << if kind == 7 { std.simd.u32x4.from_array([0, 10, 20, 30]) } else { std.simd.u32x4.from_array([0, 8, 16, 24]) })
+}
+@inline(always)
+priv fn opened(kind: i32, n: u32) -> V4 {
+    if kind == 7 { return v4((n & 1023).to_f32() / 1023.0, (n >> 10 & 1023).to_f32() / 1023.0, (n >> 20 & 1023).to_f32() / 1023.0, (n >> 30).to_f32() / 3.0) }
+    v4((n & 255).to_f32() / 255.0, (n >> 8 & 255).to_f32() / 255.0, (n >> 16 & 255).to_f32() / 255.0, (n >> 24).to_f32() / 255.0)
+}
+
+priv fn blended(c: V4, old: V4, state: i32) -> V4 {
+    if state & TIMES != 0 { return v4(c.x * old.x, c.y * old.y, c.z * old.z, c.w * old.w) }
+    // A place in bytes takes no colour above one.
+    let s = v4(clamp1(c.x), clamp1(c.y), clamp1(c.z), clamp1(c.w))
+    if state & ADD != 0 { s.plus(old) } else { s.plus(old.scaled(1.0 - s.w)) }
+}
+
+/// A colour over one that is there, in a place of bytes or of ten bits: `packed`
+/// of `blended` of `opened`, all four numbers at once.
+@inline(always)
+pub fn Store.mixed4(s: Store, color: V4, old: u32, state: i32) -> u32 {
+    let (c, there) = (std.simd.f32x4.from_array([color.x, color.y, color.z, color.w]), s.ink4_plain(s.kind, old))
+    let (zero, one) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(1.0))
+    let sum = if state & TIMES != 0 { c * there } else {
+        let held = std.simd.f32x4.min(std.simd.f32x4.max(c, zero), one)
+        if state & ADD != 0 { held + there } else { held + there * std.simd.f32x4.splat(1.0 - clamp1(color.w)) }
+    }
+    let most = if s.kind == 7 { std.simd.f32x4.from_array([1023.0, 1023.0, 1023.0, 3.0]) } else { std.simd.f32x4.splat(255.0) }
+    let n = std.simd.f32x4.to_u32(std.simd.f32x4.min(std.simd.f32x4.max(sum, zero), one) * most + std.simd.f32x4.splat(0.5))
+    std.simd.u32x4.reduce_add(n << if s.kind == 7 { std.simd.u32x4.from_array([0, 10, 20, 30]) } else { std.simd.u32x4.from_array([0, 8, 16, 24]) })
+}
+
+/// Put a colour in the samples of `mask`.
+@inline
+pub fn Store.put(s: Store, mut strip: Strip, at: u64, mask: u32, color: V4, state: i32) {
+    let mixed = state & (MIX | ADD | TIMES) != 0
+    if s.kind == 2 {
+        let c = color
+        if mixed {
+            let old = v4(strip.num[at * 4], strip.num[at * 4 + 1], strip.num[at * 4 + 2], strip.num[at * 4 + 3])
+            c = if state & ADD != 0 { c.plus(old) } else { blended(c, old, state) }
+        }
+        strip.num[at * 4] = c.x
+        strip.num[at * 4 + 1] = c.y
+        strip.num[at * 4 + 2] = c.z
+        strip.num[at * 4 + 3] = c.w
+        return
+    }
+    if s.kind == 5 { strip.num[at] = color.x; return }
+    if !mixed {
+        let n = packed(s.kind, color)
+        if s.per == 1 { strip.ink[at] = n; return }
+        for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.ink[at + k] = n } }
+        return
+    }
+    let (last, made) = (0u32, 0u32)
+    for k in 0..s.per {
+        if mask >> k.to_u32() & 1 == 0 { continue }
+        let old = strip.ink[at + k]
+        // The samples of a point are most often equal.
+        if k == 0 || old != last || made == 0 {
+            last = old
+            made = s.mixed4(color, old, state)
+        }
+        strip.ink[at + k] = made
+    }
+}
+
+// ---------------------------------------------------------------- pictures
+
+@inline(always)
+pub fn Plate.ink_at(p: Plate, x: u64, y: u64, side: u64) -> u32 { p.ink[(y >> p.shift) + side][((y & ((1u64 << p.shift) - 1)) * p.w + x) * p.per] }
+@inline(always)
+pub fn Plate.num_at(p: Plate, x: u64, y: u64) -> f32 { p.num[y >> p.shift][((y & ((1u64 << p.shift) - 1)) * p.w + x) * p.per] }
+@inline(always)
+pub fn Plate.four_at(p: Plate, x: u64, y: u64) -> V4 {
+    let (row, k) = (y >> p.shift, ((y & ((1u64 << p.shift) - 1)) * p.w + x) * 4)
+    v4(p.num[row][k], p.num[row][k + 1], p.num[row][k + 2], p.num[row][k + 3])
+}
+
+@inline(always)
+priv fn inside(i: i64, n: u64, repeat: bool) -> u64 {
+    if repeat {
+        let r = i % n.to_i64()
+        return (if r < 0 { r + n.to_i64() } else { r }).to_u64()
+    }
+    std.num.min(std.num.max(i, 0), n.to_i64() - 1).to_u64()
+}
+
+/// One point as light or numbers, whatever the picture holds.
+@inline(always)
+pub fn Store.point(s: Store, p: Plate, kind: i32, x: u64, y: u64, side: u64) -> V4 {
+    match kind {
+        2 => p.four_at(x, y),
+        3 | 5 => v4(p.num_at(x, y), 0.0, 0.0, 1.0),
+        1 => {
+            let n = p.ink_at(x, y, side)
+            v4(s.light[(n & 255).to_u64()], s.light[(n >> 8 & 255).to_u64()], s.light[(n >> 16 & 255).to_u64()], (n >> 24).to_f32() / 255.0)
+        }
+        _ => opened(kind, p.ink_at(x, y, side)),
+    }
+}
+
+/// Between four points. Places go from 0 to 1.
+pub fn Store.soft_point(s: Store, p: Plate, kind: i32, u: f32, v: f32, repeat: bool) -> V4 {
+    let (x, y) = (u * p.w.to_f32() - 0.5, v * p.h.to_f32() - 0.5)
+    let (fx, fy) = (x.floor(), y.floor())
+    let (x0, y0) = (fx.to_i64(), fy.to_i64())
+    let (xa, xb, ya, yb) = (inside(x0, p.w, repeat), inside(x0 + 1, p.w, repeat), inside(y0, p.h, repeat), inside(y0 + 1, p.h, repeat))
+    let (tx, ty) = (x - fx, y - fy)
+    if kind != 2 && kind != 3 && kind != 5 {
+        let (a, b, c, d) = (p.ink_at(xa, ya, 0), p.ink_at(xb, ya, 0), p.ink_at(xa, yb, 0), p.ink_at(xb, yb, 0))
+        // Large parts of a picture have one colour.
+        if a == b && a == c && a == d { return s.lit_ink(kind, a) }
+        let (wx, wy) = (std.simd.f32x4.splat(tx), std.simd.f32x4.splat(ty))
+        let out = std.simd.f32x4.to_array(blend4(blend4(s.ink4(kind, a), s.ink4(kind, b), wx), blend4(s.ink4(kind, c), s.ink4(kind, d), wx), wy))
+        return v4(out[0], out[1], out[2], out[3])
+    }
+    if kind != 2 { return v4(mix(mix(p.num_at(xa, ya), p.num_at(xb, ya), tx), mix(p.num_at(xa, yb), p.num_at(xb, yb), tx), ty), 0.0, 0.0, 1.0) }
+    p.four_at(xa, ya).toward(p.four_at(xb, ya), tx).toward(p.four_at(xa, yb).toward(p.four_at(xb, yb), tx), ty)
+}
+
+@inline(always)
+pub fn Store.lit_ink(s: Store, kind: i32, n: u32) -> V4 {
+    if kind != 1 { return opened(kind, n) }
+    v4(s.light[(n & 255).to_u64()], s.light[(n >> 8 & 255).to_u64()], s.light[(n >> 16 & 255).to_u64()], (n >> 24).to_f32() / 255.0)
+}
+
+@inline(always)
+pub fn Store.ink4(s: Store, kind: i32, n: u32) -> simd<f32, 4> {
+    if kind != 1 && kind != 7 { return bytes4(n) }
+    if kind == 7 {
+        let parts = (std.simd.u32x4.splat(n) >> std.simd.u32x4.from_array([0, 10, 20, 30])) & std.simd.u32x4.from_array([1023, 1023, 1023, 3])
+        return std.simd.u32x4.to_f32(parts) / std.simd.f32x4.from_array([1023.0, 1023.0, 1023.0, 3.0])
+    }
+    std.simd.f32x4.from_array([s.light[(n & 255).to_u64()], s.light[(n >> 8 & 255).to_u64()], s.light[(n >> 16 & 255).to_u64()], (n >> 24).to_f32() / 255.0])
+}
+
+/// The same for a place drawn: bytes stay plain numbers.
+@inline(always)
+pub fn Store.ink4_plain(s: Store, kind: i32, n: u32) -> simd<f32, 4> { if kind == 7 { s.ink4(7, n) } else { bytes4(n) } }
+
+priv const NOTHING: V4 = V4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+/// The sharpest copy, between points when the picture is smooth.
+pub fn Store.pick(s: Store, id: i32, u: f32, v: f32) -> V4 {
+    let .Some(p) = s.pic(id) else { return NOTHING }
+    let plate = p.levels[0]
+    if plate.ink.is_empty() && plate.num.is_empty() { return NOTHING }
+    if p.flags & SMOOTH != 0 { return s.soft_point(plate, p.kind, u, v, p.flags & REPEAT != 0) }
+    s.point(plate, p.kind, inside((u * plate.w.to_f32()).floor().to_i64(), plate.w, false), inside((v * plate.h.to_f32()).floor().to_i64(), plate.h, false), 0)
+}
+
+@inline(always)
+pub fn Store.pic(s: Store, id: i32) -> Option<view Pic> {
+    if id <= 0 { return .None }
+    if s.pics[(id - 1).to_u64()] is .Some(p) { .Some(p) } else { .None }
+}
+
+/// A point of a place drawn, or nothing outside.
+@inline(always)
+pub fn Store.fetch(s: Store, id: i32, x: i32, y: i32) -> V4 {
+    let .Some(p) = s.pic(id) else { return NOTHING }
+    let plate = p.levels[0]
+    s.point(plate, p.kind, inside(x.to_i64(), plate.w, false), inside(y.to_i64(), plate.h, false), 0)
+}
+
+@inline(always)
+pub fn Store.size(s: Store, id: i32) -> (f32, f32) {
+    let .Some(p) = s.pic(id) else { return (1.0, 1.0) }
+    (p.levels[0].w.to_f32(), p.levels[0].h.to_f32())
+}
+
+/// A picture laid on a surface: the copy that fits, several times along the
+/// way it is seen most from the side.
+pub fn Store.laid(s: Store, id: i32, u: f32, v: f32, ux: f32, vx: f32, uy: f32, vy: f32) -> V4 {
+    let .Some(p) = s.pic(id) else { return NOTHING }
+    let first = p.levels[0]
+    if first.w == 1 && first.h == 1 { return s.point(first, p.kind, 0, 0, 0) }
+    let repeat = p.flags & REPEAT != 0
+    let (w, h) = (first.w.to_f32(), first.h.to_f32())
+    let (ax, ay, bx, by) = (ux * w, vx * h, uy * w, vy * h)
+    let (across, up) = ((ax * ax + ay * ay).sqrt(), (bx * bx + by * by).sqrt())
+    let (long, short) = (across.max(up), across.min(up))
+    let count: f32 = 1.0
+    if p.flags & SHARP_FAR != 0 && long > 1.0 { count = (long / short.max(long / 8.0).max(0.000001)).ceil().min(8.0) }
+    let level = (long / count).max(0.000001).log2()
+    if count <= 1.0 { return s.between(p, u, v, level, repeat) }
+    let (du, dv) = if across >= up { (ux, vx) } else { (uy, vy) }
+    let sum = v4(0.0, 0.0, 0.0, 0.0)
+    for i in 0u64..count.to_u64() {
+        let k = (i.to_f32() + 0.5) / count - 0.5
+        sum = sum.plus(s.between(p, u + du * k, v + dv * k, level, repeat))
+    }
+    sum.scaled(1.0 / count)
+}
+
+pub fn Store.between(s: Store, p: Pic, u: f32, v: f32, level: f32, repeat: bool) -> V4 {
+    let last = (p.levels.len() - 1).to_f32()
+    if level <= 0.0 || last == 0.0 { return s.soft_point(p.levels[0], p.kind, u, v, repeat) }
+    let l = level.min(last)
+    let i = l.to_u64()
+    let t = l - i.to_f32()
+    let a = s.soft_point(p.levels[i], p.kind, u, v, repeat)
+    if t <= 0.0 { return a }
+    a.toward(s.soft_point(p.levels[i + 1], p.kind, u, v, repeat), t)
+}
+
+/// Side of a cube picture a direction goes through, and where, from -1 to 1.
+priv fn cube_spot(d: V3) -> (u64, f32, f32) {
+    let (x, y, z) = (d.x.abs(), d.y.abs(), d.z.abs())
+    if x >= y && x >= z { return if d.x > 0.0 { (0u64, -d.z / x, -d.y / x) } else { (1u64, d.z / x, -d.y / x) } }
+    if y >= z { return if d.y > 0.0 { (2u64, d.x / y, d.z / y) } else { (3u64, d.x / y, -d.z / y) } }
+    if d.z > 0.0 { (4u64, d.x / z, -d.y / z) } else { (5u64, -d.x / z, -d.y / z) }
+}
+
+pub fn Store.cube_point(s: Store, p: Plate, kind: i32, side: u64, x: i64, y: i64) -> V4 {
+    let n = p.w.to_i64()
+    if x >= 0 && y >= 0 && x < n && y < n { return s.point(p, kind, x.to_u64(), y.to_u64(), side) }
+    // Over the edge: the point of the next side.
+    let k = 2.0 / n.to_f32()
+    let (other, u, v) = cube_spot(cube_way(side, (x.to_f32() + 0.5) * k - 1.0, (y.to_f32() + 0.5) * k - 1.0))
+    s.point(p, kind, inside(((u + 1.0) / k).floor().to_i64(), p.w, false), inside(((v + 1.0) / k).floor().to_i64(), p.h, false), other)
+}
+
+pub fn Store.cube_soft(s: Store, p: Plate, kind: i32, side: u64, u: f32, v: f32) -> V4 {
+    let (x, y) = ((u + 1.0) * 0.5 * p.w.to_f32() - 0.5, (v + 1.0) * 0.5 * p.h.to_f32() - 0.5)
+    let (fx, fy) = (x.floor(), y.floor())
+    let (x0, y0) = (fx.to_i64(), fy.to_i64())
+    let low = s.cube_point(p, kind, side, x0, y0).toward(s.cube_point(p, kind, side, x0 + 1, y0), x - fx)
+    low.toward(s.cube_point(p, kind, side, x0, y0 + 1).toward(s.cube_point(p, kind, side, x0 + 1, y0 + 1), x - fx), y - fy)
+}
+
+pub fn Store.cube(s: Store, id: i32, d: V3, lod: f32) -> V3 {
+    let .Some(p) = s.pic(id) else { return grey(0.0) }
+    let (side, u, v) = cube_spot(d)
+    let l = lod.max(0.0).min((p.levels.len() - 1).to_f32())
+    let i = l.to_u64()
+    let a = s.cube_soft(p.levels[i], p.kind, side, u, v)
+    let t = l - i.to_f32()
+    if t <= 0.0 { return a.rgb() }
+    a.toward(s.cube_soft(p.levels[i + 1], p.kind, side, u, v), t).rgb()
+}
+
+/// Between the eight cubes around a place, from 0 to 1 on each way.
+pub fn Store.volume(s: Store, id: i32, at: V3) -> V4 {
+    let .Some(p) = s.pic(id) else { return NOTHING }
+    let plate = p.levels[0]
+    let (w, h, d) = (plate.w, plate.h, plate.d)
+    if w == 1 { return opened(0, plate.ink[0][0]) }
+    let (x, y, z) = (at.x * w.to_f32() - 0.5, at.y * h.to_f32() - 0.5, at.z * d.to_f32() - 0.5)
+    // Never in the last half cube on a side: `cube_place` refuses it.
+    if !(x >= 0.0 && y >= 0.0 && z >= 0.0) { return NOTHING }
+    let (xa, ya, za) = (x.to_u32(), y.to_u32(), z.to_u32())
+    let ink: [u32] = plate.ink[0]
+    let low = (za.to_u64() * h + ya.to_u64()) * w + xa.to_u64()
+    let high = low + w * h
+    let (pa, pb, pc, pd) = (ink[low], ink[low + 1], ink[low + w], ink[low + w + 1])
+    let (pe, pf, pg, ph) = (ink[high], ink[high + 1], ink[high + w], ink[high + w + 1])
+    if (pb ^ pa) | (pc ^ pa) | (pd ^ pa) | (pe ^ pa) | (pf ^ pa) | (pg ^ pa) | (ph ^ pa) == 0 { return opened(0, pa) }
+    let (tx, ty, tz) = (x - xa.to_f32(), y - ya.to_f32(), z - za.to_f32())
+    // Two points at a time, one above the other: across, then up, then along.
+    let wx = std.simd.f32x8.splat(tx)
+    let (near, far) = (blend8(bytes8(pa, pe), bytes8(pb, pf), wx), blend8(bytes8(pc, pg), bytes8(pd, ph), wx))
+    let both = std.simd.f32x8.to_array(blend8(near, far, std.simd.f32x8.splat(ty)))
+    let out = std.simd.f32x4.to_array(blend4(std.simd.f32x4.from_array([both[0], both[1], both[2], both[3]]), std.simd.f32x4.from_array([both[4], both[5], both[6], both[7]]), std.simd.f32x4.splat(tz)))
+    v4(out[0], out[1], out[2], out[3])
+}
+
+/// The four bytes of a point, each from 0 to 1.
+@inline(always)
+priv fn bytes4(n: u32) -> simd<f32, 4> {
+    std.simd.u32x4.to_f32((std.simd.u32x4.splat(n) >> std.simd.u32x4.from_array([0, 8, 16, 24])) & std.simd.u32x4.splat(255)) / std.simd.f32x4.splat(255.0)
+}
+/// The same for two points.
+@inline(always)
+priv fn bytes8(a: u32, b: u32) -> simd<f32, 8> {
+    let n = std.simd.u32x8.from_array([a, a, a, a, b, b, b, b]) >> std.simd.u32x8.from_array([0, 8, 16, 24, 0, 8, 16, 24])
+    std.simd.u32x8.to_f32(n & std.simd.u32x8.splat(255)) / std.simd.f32x8.splat(255.0)
+}
+@inline(always)
+priv fn blend8(a: simd<f32, 8>, b: simd<f32, 8>, t: simd<f32, 8>) -> simd<f32, 8> { a + (b - a) * t }
+@inline(always)
+priv fn blend4(a: simd<f32, 4>, b: simd<f32, 4>, t: simd<f32, 4>) -> simd<f32, 4> { a + (b - a) * t }

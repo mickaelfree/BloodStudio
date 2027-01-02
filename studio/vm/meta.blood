@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The slow paths: metatables, conversions, errors. The result of a read or of
+//! an operation is left in `Vm.ret`.
+namespace vm
+
+// The metamethods remembered as absent in `Tab.tm`.
+priv const M_INDEX: u8 = 1
+priv const M_NEWINDEX: u8 = 2
+priv const M_CALL: u8 = 4
+priv const M_ITER: u8 = 8
+priv const M_LEN: u8 = 16
+priv const M_EQ: u8 = 32
+
+/// The metamethod `name` of the metatable `meta`, or nil. Its absence is kept.
+@inline
+priv fn fast_meta(mut vm: Vm, meta: u32, bit: u8, name: V) -> V {
+    if meta == NONE { return V.Nil }
+    let m = meta.to_u64()
+    if vm.tabs[m].tm & bit != 0 { return V.Nil }
+    let f = get_str(vm.tabs[m], name)
+    if f is .Nil { vm.tabs[m].tm = vm.tabs[m].tm | bit }
+    f
+}
+
+priv fn meta_of(vm: Vm, v: V) -> u32 {
+    match v {
+        .Tab(id) => vm.tabs[id.to_u64()].meta,
+        .Proxy(id) => vm.proxies[id.to_u64()],
+        .Str { .. } => vm.str_meta,
+        .Vec3 { .. } => vm.vec_meta,
+        _ => NONE
+    }
+}
+
+priv fn meta_field(vm: Vm, v: V, name: V) -> V {
+    let m = meta_of(vm, v)
+    if m == NONE { V.Nil } else { get_str(vm.tabs[m.to_u64()], name) }
+}
+
+/// The first place of the stack above what is in use.
+priv fn free_place_of_stack(vm: Vm, p: Prog) -> u64 {
+    let f = vm.frames[vm.frames.len() - 1]
+    if f.kind > GUARDED { return f.base.to_u64() }
+    // `o:name(f())`: what `f` gave is on the stack, up to the top, when `name` is read.
+    let now = p.code[std.num.max(f.pc, 1).to_u64() - 1]
+    if now.op == .Method && now.c == 1 { return std.num.max(vm.top, f.base.to_u64() + p.protos[vm.funs[f.cl.to_u64()].proto.to_u64()].size.to_u64()) }
+    f.base.to_u64() + p.protos[vm.funs[f.cl.to_u64()].proto.to_u64()].size.to_u64()
+}
+
+/// Enter the metamethod `f` with `n` of these values, when the loop can run it
+/// itself: `settle_meta` ends it. False for what only `call_meta` can call.
+@inline
+priv fn enter_meta(mut vm: Vm, p: Prog, f: V, a: V, b: V, c: V, n: u64) -> bool fails { Raised } {
+    let .Fun(id) = f else { return false }
+    let proto = vm.funs[id.to_u64()].proto
+    if proto == NATIVE { return false }
+    let at = free_place_of_stack(vm, p)
+    room(mut vm, at + 4)
+    vm.st[at] = f
+    vm.st[at + 1] = a
+    vm.st[at + 2] = b
+    vm.st[at + 3] = c
+    vm.calls += 1
+    if vm.calls >= MAX_LIBRARY { too_nested(mut vm, p)? }
+    enter(mut vm, p, id, p.protos[proto.to_u64()], at, n, 1, META)?
+    vm.frames[vm.frames.len() - 1].calls = vm.top.to_u32()
+    true
+}
+
+/// Call a metamethod with `n` of these values. Its result is in `ret`.
+priv fn call_meta(mut vm: Vm, p: Prog, f: V, a: V, b: V, c: V, n: u64) needs { Libm, std.sys.Clock } fails { Raised } {
+    let at = free_place_of_stack(vm, p)
+    room(mut vm, at + 4)
+    vm.st[at] = f
+    vm.st[at + 1] = a
+    vm.st[at + 2] = b
+    vm.st[at + 3] = c
+    call(mut vm, p, at, n, 1)?
+    vm.ret = vm.st[at]
+}
+
+priv fn read_field(mut vm: Vm, p: Prog, object: V, key: V) needs { Libm, std.sys.Clock } fails { Raised } {
+    let (f, o) = seek_field(mut vm, p, object, key)?
+    if !(f is .Nil) { call_meta(mut vm, p, f, o, key, V.Nil, 2)? }
+}
+
+/// Nil when the value is in `ret`, else the function to call and its object.
+priv fn seek_field(mut vm: Vm, p: Prog, object: V, key: V) -> (V, V) fails { Raised } {
+    let o = object
+    for _ in 0..100 {
+        let f = V.Nil
+        if o is .Tab(id) {
+            let v = get(vm.tabs[id.to_u64()], key)
+            if !(v is .Nil) { vm.ret = v; return (V.Nil, V.Nil) }
+            let meta = vm.tabs[id.to_u64()].meta
+            f = fast_meta(mut vm, meta, M_INDEX, vm.names.index)
+            if f is .Nil { vm.ret = V.Nil; return (V.Nil, V.Nil) }
+        } else {
+            if o is .Vec3 { x, y, z } {
+                if key is .Str { id, .. } {
+                    let name = bytes_of(vm, id)
+                    if name.len() == 1 {
+                        let c = name[0] | 32
+                        if c >= 120 && c <= 122 { vm.ret = V.Num(if c == 120 { x.to_f64() } else if c == 121 { y.to_f64() } else { z.to_f64() }); return (V.Nil, V.Nil) }
+                    }
+                }
+            }
+            f = meta_field(vm, o, vm.names.index)
+            if f is .Nil { fail wrong_index(mut vm, p, o, key) }
+        }
+        if f is .Fun(_) { return (f, o) }
+        o = f
+    }
+    fail wrong(mut vm, p, "'__index' chain too long; possible loop")
+}
+
+priv fn bad_key(mut vm: Vm, p: Prog, key: V, library: bool) -> Option<Raised> {
+    let why = match key {
+        .Nil => "table index is nil",
+        .Num(n) => if n != n { "table index is NaN" } else { return .None },
+        .Vec3 { x, y, z } => if x != x || y != y || z != z { "table index contains NaN" } else { return .None },
+        _ => return .None
+    }
+    .Some(if library { bare(mut vm, why) } else { wrong(mut vm, p, why) })
+}
+
+priv fn write_field(mut vm: Vm, p: Prog, object: V, key: V, v: V) needs { Libm, std.sys.Clock } fails { Raised } {
+    let (f, o) = seek_place(mut vm, p, object, key, v)?
+    if !(f is .Nil) { call_meta(mut vm, p, f, o, key, v, 3)? }
+}
+
+/// Write `v`, or give the function to call and its object.
+priv fn seek_place(mut vm: Vm, p: Prog, object: V, key: V, v: V) -> (V, V) fails { Raised } {
+    let o = object
+    for _ in 0..100 {
+        let f = V.Nil
+        if o is .Tab(id) {
+            let t = id.to_u64()
+            let slot = find(vm.tabs[t], key)
+            let meta = vm.tabs[t].meta
+            let here = slot != NOWHERE && !(at_slot(vm.tabs[t], slot) is .Nil)
+            if !here { f = fast_meta(mut vm, meta, M_NEWINDEX, vm.names.newindex) }
+            if f is .Nil {
+                if vm.tabs[t].ro { fail wrong(mut vm, p, "attempt to modify a readonly table") }
+                if slot != NOWHERE { vm.tabs[t].tm = 0; put_slot(mut vm.tabs[t], slot, v); return (V.Nil, V.Nil) }
+                if bad_key(mut vm, p, key, false) is .Some(e) { fail e }
+                put(mut vm, id, key, v)
+                return (V.Nil, V.Nil)
+            }
+        } else {
+            f = meta_field(vm, o, vm.names.newindex)
+            if f is .Nil { fail wrong_index(mut vm, p, o, key) }
+        }
+        if f is .Fun(_) { return (f, o) }
+        o = f
+    }
+    fail wrong(mut vm, p, "'__newindex' chain too long; possible loop")
+}
+
+/// `rawset` for a library function: errors have no place.
+priv fn raw_write(mut vm: Vm, p: Prog, id: u32, key: V, v: V) fails { Raised } {
+    if vm.tabs[id.to_u64()].ro { fail bare(mut vm, "attempt to modify a readonly table") }
+    if bad_key(mut vm, p, key, true) is .Some(e) { fail e }
+    put(mut vm, id, key, v)
+}
+
+/// A number, or a string that holds one.
+priv fn as_number(vm: Vm, v: V) -> Option<f64> {
+    match v {
+        .Num(n) => .Some(n),
+        .Str { id, .. } => text_number(bytes_of(vm, id)),
+        _ => .None
+    }
+}
+
+priv const ADD: u8 = 0
+priv const SUB: u8 = 1
+priv const MUL: u8 = 2
+priv const DIV: u8 = 3
+priv const IDIV: u8 = 4
+priv const MOD: u8 = 5
+priv const POW: u8 = 6
+priv const UNM: u8 = 7
+
+@inline
+priv fn modulo(a: f64, b: f64) -> f64 { a - std.f64.floor(a / b) * b }
+
+priv fn compute(op: u8, a: f64, b: f64) -> f64 needs { Libm } {
+    match op {
+        0 => a + b, 1 => a - b, 2 => a * b, 3 => a / b,
+        4 => std.f64.floor(a / b), 5 => modulo(a, b), 6 => Libm.pow(a, b), _ => -a
+    }
+}
+
+priv fn floor_div(a: f32, b: f32) -> f32 { std.f64.floor(a.to_f64() / b.to_f64()).to_f32() }
+
+priv fn compute_vector(op: u8, a: V, b: V) -> Option<V> {
+    if a is .Vec3 { x, y, z } {
+        if b is .Vec3 { x: p, y: q, z: r } {
+            return match op {
+                0 => .Some(V.Vec3 { x: x + p, y: y + q, z: z + r }),
+                1 => .Some(V.Vec3 { x: x - p, y: y - q, z: z - r }),
+                2 => .Some(V.Vec3 { x: x * p, y: y * q, z: z * r }),
+                3 => .Some(V.Vec3 { x: x / p, y: y / q, z: z / r }),
+                4 => .Some(V.Vec3 { x: floor_div(x, p), y: floor_div(y, q), z: floor_div(z, r) }),
+                7 => .Some(V.Vec3 { x: -x, y: -y, z: -z }),
+                _ => .None
+            }
+        }
+    }
+    .None
+}
+
+priv const ARITH: [str; 8] = ["add", "sub", "mul", "div", "idiv", "mod", "pow", "unm"]
+
+/// Nil when the result is in `ret`, else the metamethod to call.
+@inline
+priv fn arith(mut vm: Vm, p: Prog, op: u8, a: V, b: V) -> V needs { Libm } fails { Raised } {
+    if !(a is .Tab(_)) { if compute_vector(op, a, b) is .Some(v) { vm.ret = v; return V.Nil } }
+    if op >= MUL && op <= IDIV {
+        // A number stands for three equal ones, as a float.
+        if a is .Vec3 { .. } {
+            if as_number(vm, b) is .Some(n) { let f = n.to_f32(); if compute_vector(op, a, V.Vec3 { x: f, y: f, z: f }) is .Some(v) { vm.ret = v; return V.Nil } }
+        } else if b is .Vec3 { .. } {
+            if as_number(vm, a) is .Some(n) { let f = n.to_f32(); if compute_vector(op, V.Vec3 { x: f, y: f, z: f }, b) is .Some(v) { vm.ret = v; return V.Nil } }
+        }
+    }
+    if as_number(vm, a) is .Some(x) {
+        if as_number(vm, b) is .Some(y) { vm.ret = V.Num(compute(op, x, y)); return V.Nil }
+    }
+    let name = match op {
+        0 => vm.names.add, 1 => vm.names.sub, 2 => vm.names.mul, 3 => vm.names.div,
+        4 => vm.names.idiv, 5 => vm.names.rem, 6 => vm.names.pow, _ => vm.names.unm
+    }
+    let f = meta_field(vm, a, name)
+    if f is .Nil { f = meta_field(vm, b, name) }
+    if f is .Nil { fail wrong_arith(mut vm, p, a, b, ARITH[op.to_u64()]) }
+    f
+}
+
+priv fn size_of(mut vm: Vm, p: Prog, v: V) needs { Libm, std.sys.Clock } fails { Raised } {
+    let f = V.Nil
+    match v {
+        .Tab(id) => {
+            let meta = vm.tabs[id.to_u64()].meta
+            f = fast_meta(mut vm, meta, M_LEN, vm.names.len)
+            if f is .Nil { vm.ret = V.Num(length(mut vm.tabs[id.to_u64()]).to_f64()); return }
+        },
+        .Str { id, .. } => { vm.ret = V.Num(bytes_of(vm, id).len().to_f64()); return },
+        _ => f = meta_field(vm, v, vm.names.len)
+    }
+    if f is .Nil { fail wrong_type(mut vm, p, v, "get length of") }
+    call_meta(mut vm, p, f, v, V.Nil, V.Nil, 2)?
+    if !(vm.ret is .Num(_)) { fail wrong(mut vm, p, "'__len' must return a number") }
+}
+
+/// Below zero, zero or above: the order of the bytes.
+priv fn compare_text(a: [u8], b: [u8]) -> i32 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    if a.len() == b.len() { 0 } else if a.len() < b.len() { -1 } else { 1 }
+}
+
+/// `a < b`, or `a <= b` with `or_same`.
+priv fn in_order(mut vm: Vm, p: Prog, a: V, b: V, or_same: bool) -> bool needs { Libm, std.sys.Clock } fails { Raised } {
+    let word = if or_same { "<=" } else { "<" }
+    if a is .Num(x) { if b is .Num(y) { return if or_same { x <= y } else { x < y } } }
+    if a is .Str { id: x, .. } { if b is .Str { id: y, .. } {
+        let c = compare_text(bytes_of(vm, x), bytes_of(vm, y))
+        return if or_same { c <= 0 } else { c < 0 }
+    } }
+    if kind_of(a) != kind_of(b) { fail wrong_order(mut vm, p, a, b, word) }
+    let name = if or_same { vm.names.le } else { vm.names.lt }
+    let f = meta_field(vm, a, name)
+    if !(f is .Nil) && same(f, meta_field(vm, b, name)) {
+        call_meta(mut vm, p, f, a, b, V.Nil, 2)?
+        return !is_false(vm.ret)
+    }
+    if or_same {
+        let g = meta_field(vm, b, vm.names.lt)
+        if !(g is .Nil) && same(g, meta_field(vm, a, vm.names.lt)) {
+            call_meta(mut vm, p, g, b, a, V.Nil, 2)?
+            return is_false(vm.ret)
+        }
+    }
+    fail wrong_order(mut vm, p, a, b, word)
+}
+
+/// `a == b` with `__eq`.
+priv fn equal(mut vm: Vm, p: Prog, a: V, b: V) -> bool needs { Libm, std.sys.Clock } fails { Raised } {
+    let m: u32 = NONE
+    let n: u32 = NONE
+    if a is .Tab(x) { if b is .Tab(y) { m = vm.tabs[x.to_u64()].meta; n = vm.tabs[y.to_u64()].meta } }
+    if a is .Proxy(x) { if b is .Proxy(y) { m = vm.proxies[x.to_u64()]; n = vm.proxies[y.to_u64()] } }
+    if m == NONE || n == NONE { return same(a, b) }
+    let f = fast_meta(mut vm, m, M_EQ, vm.names.eq)
+    if f is .Nil || m != n && !same(f, fast_meta(mut vm, n, M_EQ, vm.names.eq)) { return same(a, b) }
+    call_meta(mut vm, p, f, a, b, V.Nil, 2)?
+    !is_false(vm.ret)
+}
+
+/// `a .. b .. c` for the `n` values that start at `at`, from the right.
+priv fn concat(mut vm: Vm, p: Prog, at: u64, n: u64) needs { Libm, std.sys.Clock } fails { Raised } {
+    let end = at + n
+    while end > at + 1 {
+        let b = vm.st[end - 1]
+        let a = vm.st[end - 2]
+        if !(a is .Str { .. } | .Num(_)) || !(b is .Str { .. } | .Num(_)) {
+            let f = meta_field(vm, a, vm.names.concat)
+            if f is .Nil { f = meta_field(vm, b, vm.names.concat) }
+            if f is .Nil { fail wrong(mut vm, p, "attempt to concatenate ${type_name(a)} with ${type_name(b)}") }
+            call_meta(mut vm, p, f, a, b, V.Nil, 2)?
+            vm.st[end - 2] = vm.ret
+            end -= 1
+            continue
+        }
+        let from = end - 2
+        while from > at && vm.st[from - 1] is .Str { .. } | .Num(_) { from -= 1 }
+        let out: Vec<u8> = []
+        for i in from..end {
+            match vm.st[i] { .Str { id, .. } => out.push_bytes(bytes_of(vm, id)), .Num(x) => push_number(mut out, x), _ => () }
+        }
+        afford(mut vm, out.len())?
+        vm.st[from] = intern_vec(mut vm, move out)
+        end = from + 1
+    }
+    vm.ret = vm.st[at]
+}
+
+/// Refuse what the memory limit does not allow.
+priv fn afford(mut vm: Vm, bytes: u64) fails { Raised } {
+    if vm.bytes + bytes > vm.limits.heap { fail bare(mut vm, "not enough memory") }
+}
+
+/// What `tostring` gives.
+priv fn show(mut vm: Vm, p: Prog, v: V) -> V needs { Libm, std.sys.Clock } fails { Raised } {
+    let f = meta_field(vm, v, vm.names.tostring)
+    if !(f is .Nil) {
+        call_meta(mut vm, p, f, v, V.Nil, V.Nil, 1)?
+        if vm.ret is .Num(n) { return intern_vec(mut vm, number_text(n)) }
+        if !(vm.ret is .Str { .. }) { fail wrong(mut vm, p, "'__tostring' must return a string") }
+        return vm.ret
+    }
+    if v is .Str { .. } { return v }
+    let out: Vec<u8> = []
+    match v {
+        .Nil => push_text(mut out, "nil"),
+        .Bool(b) => push_text(mut out, if b { "true" } else { "false" }),
+        .Num(n) => push_number(mut out, n),
+        .Vec3 { x, y, z } => {
+            push_number(mut out, x.to_f64()); push_text(mut out, ", ")
+            push_number(mut out, y.to_f64()); push_text(mut out, ", ")
+            push_number(mut out, z.to_f64())
+        },
+        .Str { .. } | .Iter(_) | .Cell(_) => (),
+        .Tab(id) => push_address(mut out, kind_name(vm, v), id, 1),
+        .Fun(id) => push_address(mut out, kind_name(vm, v), id, 2),
+        .Co(id) => push_address(mut out, kind_name(vm, v), id, 3),
+        .Buf(id) => push_address(mut out, kind_name(vm, v), id, 4),
+        .Proxy(id) => push_address(mut out, kind_name(vm, v), id, 5)
+    }
+    intern_vec(mut vm, move out)
+}
+
+/// An object has no address here: its number looks like one.
+priv fn push_address(mut out: Vec<u8>, name: Vec<u8>, id: u32, kind: u64) {
+    out.push_bytes(name)
+    push_text(mut out, ": 0x")
+    let n = (kind << 40) + id.to_u64() * 16
+    for i in 0u64..16 {
+        let d = ((n >> (60 - i * 4)) & 15).to_u8()
+        out.push(if d < 10 { d + 48 } else { d + 87 })
+    }
+}

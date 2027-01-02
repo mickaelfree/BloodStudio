@@ -14,9 +14,17 @@ pub struct Atlas {
     // Texels for one unit of length, and the share of the picture in use.
     scale: f64
     used: f64
+    // Where each corner was in the pictures of the file it came from.
+    source: Vec<Vec<V>>
 }
 
-priv struct Patch { faces: Vec<u64>, n: V, x: V, y: V, lo: V, size: V }
+priv struct Patch {
+    faces: Vec<u64>, n: V, x: V, y: V, lo: V, size: V
+    // The corners of its faces on the plane, then once its curves are laid out.
+    spots: Vec<[V; 3]> = []
+    // Its curves could not be laid out without a fold.
+    stiff: bool = false
+}
 
 priv const CELL: f64 = 4.0
 
@@ -85,28 +93,93 @@ priv fn laid(m: Mesh, move faces: Vec<u64>, normals: Vec<V>, areas: Vec<f64>) ->
         if score < best.0 * 0.9999 { best = (score, u, w, lo, size) }
     } }
     let (_, u, w, lo, size) = best
-    Patch { faces: move faces, n, x: u, y: w, lo, size }
+    let spots = Vec.with_capacity<[V; 3]>(faces.len())
+    for i in faces {
+        let c = [V {}, V {}, V {}]
+        for j in 0u64..3 { let q = m.points[m.faces[i][j]]; c[j] = v(q.dot(u) - lo.x, q.dot(w) - lo.y, 0.0) }
+        spots.push(c)
+    }
+    Patch { faces: move faces, n, x: u, y: w, lo, size, spots }
 }
 
-priv fn Patch.at(p: Patch, q: V) -> V { v(q.dot(p.x) - p.lo.x, q.dot(p.y) - p.lo.y, 0.0) }
+// Seen from above, the side of a curve is squeezed. Pull each triangle back to
+// its own size: turn it as it lies best, then move the points to agree (Liu and
+// others, 2008, as rigid as possible). A patch that would fold stays as it was.
+priv fn Patch.eased(move p: Patch, m: Mesh, normals: Vec<V>) -> Patch {
+    let out = move p
+    let bent = false
+    for i in out.faces { if normals[i].dot(out.n) < 0.9999 { bent = true; break } }
+    if !bent { return out }
+    let seat = Map.new<u64,u64>()
+    let (at, ids) = (Vec.new<V>(), Vec.new<u64>())
+    // For each triangle: its points, its own flat shape and the weight of its sides.
+    let tris = Vec.new<([u64; 3], [V; 3], [f64; 3])>()
+    let places = Vec.with_capacity<[u64; 3]>(out.faces.len())
+    for o in 0u64..out.faces.len() {
+        let f = m.faces[out.faces[o]]
+        let c = [0u64, 0, 0]
+        for j in 0u64..3 { let k = seat.lookup(f[j]) ?? ids.len(); if k == ids.len() { seat.insert(f[j], k); ids.push(f[j]); at.push(out.spots[o][j]) }; c[j] = k }
+        places.push(c)
+        let (a, b, d) = (m.points[f[0]], m.points[f[1]], m.points[f[2]])
+        let long = b.sub(a).norm()
+        if long < 1.0e-12 { continue }
+        let x = b.sub(a).mul(1.0 / long)
+        let up = b.sub(a).cross(d.sub(a)).norm() / long
+        if up < 1.0e-9 * long { continue }
+        let own = [V {}, v(long, 0.0, 0.0), v(d.sub(a).dot(x), up, 0.0)]
+        let w = [0.0f64, 0.0, 0.0]
+        // Side j goes from corner j to the next; its weight is the angle in front.
+        for j in 0u64..3 { let (e, g) = (own[j].sub(own[(j + 2) % 3]), own[(j + 1) % 3].sub(own[(j + 2) % 3])); w[j] = (e.dot(g) / e.cross(g).norm()).clamp(0.05, 20.0) }
+        tris.push((c, own, w))
+    }
+    let whole = Vec.filled<f64>(at.len(), 0.0)
+    for (c, _, w) in tris { for j in 0u64..3 { whole[c[j]] += w[j]; whole[c[(j + 1) % 3]] += w[j] } }
+    for _ in 0u64..40 {
+        let sum = Vec.filled<V>(at.len(), V {})
+        for (c, own, w) in tris {
+            let (dot, cross) = (0.0f64, 0.0f64)
+            for j in 0u64..3 {
+                let (e, g) = (own[(j + 1) % 3].sub(own[j]), at[c[(j + 1) % 3]].sub(at[c[j]]))
+                dot += w[j] * (e.x * g.x + e.y * g.y)
+                cross += w[j] * (e.x * g.y - e.y * g.x)
+            }
+            let long = (dot * dot + cross * cross).sqrt().max(1.0e-30)
+            let (co, si) = (dot / long, cross / long)
+            for j in 0u64..3 {
+                let (a, b) = (c[j], c[(j + 1) % 3])
+                let e = own[(j + 1) % 3].sub(own[j])
+                let r = v(co * e.x - si * e.y, si * e.x + co * e.y, 0.0)
+                sum[a] = sum[a].add(at[b].sub(r).mul(w[j]))
+                sum[b] = sum[b].add(at[a].add(r).mul(w[j]))
+            }
+        }
+        for i in 0u64..at.len() { if whole[i] > 0.0 { at[i] = at[i].mul(0.25).add(sum[i].mul(0.75 / whole[i])) } }
+    }
+    let (lo, hi) = box_of(at)
+    let (size, before) = (out.size, out.spots.clone())
+    for o in 0u64..places.len() { for j in 0u64..3 { out.spots[o][j] = at[places[o][j]].sub(lo) } }
+    out.size = hi.sub(lo)
+    if out.folded() { out.spots = move before; out.size = size; out.stiff = true }
+    out
+}
 
 // Does the patch lie on itself? Its faces would then share texels.
-priv fn Patch.folded(p: Patch, m: Mesh) -> bool {
+priv fn Patch.folded(p: Patch) -> bool {
     let side = 192.0
     let scale = side / p.size.x.max(p.size.y).max(1.0e-12)
     let seen = Vec.filled<bool>((side * side).to_u64(), false)
     let plane = 0.0
-    for i in p.faces {
-        let (a, b, c) = (p.at(m.points[m.faces[i][0]]).mul(scale), p.at(m.points[m.faces[i][1]]).mul(scale), p.at(m.points[m.faces[i][2]]).mul(scale))
+    for s in p.spots {
+        let (a, b, c) = (s[0].mul(scale), s[1].mul(scale), s[2].mul(scale))
         let area = orient2(a, b, c)
         plane += area
         if area <= 0.0 { if area < -1.0e-3 { return true }; continue }
+        // Well inside, so that neighbours do not count as a fold.
+        let (ab, bc, ca) = (0.02 * b.sub(a).norm(), 0.02 * c.sub(b).norm(), 0.02 * a.sub(c).norm())
         for y in a.y.min(b.y).min(c.y).max(0.0).to_u64()..=(a.y.max(b.y).max(c.y)).min(side - 1.0).to_u64() {
             for x in a.x.min(b.x).min(c.x).max(0.0).to_u64()..=(a.x.max(b.x).max(c.x)).min(side - 1.0).to_u64() {
                 let q = v(x.to_f64() + 0.5, y.to_f64() + 0.5, 0.0)
-                // Well inside, so that neighbours do not count as a fold.
-                let e = 0.02
-                if orient2(a, b, q) < e * b.sub(a).norm() || orient2(b, c, q) < e * c.sub(b).norm() || orient2(c, a, q) < e * a.sub(c).norm() { continue }
+                if orient2(a, b, q) < ab || orient2(b, c, q) < bc || orient2(c, a, q) < ca { continue }
                 let at = y * side.to_u64() + x
                 if seen[at] { return true }
                 seen[at] = true
@@ -119,15 +192,15 @@ priv fn Patch.folded(p: Patch, m: Mesh) -> bool {
 // The cells of the picture a patch needs, one row of bits after the other.
 priv struct Stamp { w: u64, h: u64, rows: Vec<u64>, words: u64 }
 
-priv fn stamp(p: Patch, m: Mesh, scale: f64, turned: bool, gap: f64) -> Stamp {
+priv fn stamp(p: Patch, scale: f64, turned: bool, gap: f64) -> Stamp {
     let (sx, sy) = if turned { (p.size.y, p.size.x) } else { (p.size.x, p.size.y) }
     let w = ((sx * scale + gap * 2.0) / CELL).ceil().to_u64() + 1
     let h = ((sy * scale + gap * 2.0) / CELL).ceil().to_u64() + 1
     let words = w / 64 + 1
     let s = Stamp { w, h, rows: Vec.filled<u64>(words * h, 0), words }
-    for i in p.faces {
+    for spot in p.spots {
         let q = [V {}, V {}, V {}]
-        for j in 0u64..3 { let r = p.at(m.points[m.faces[i][j]]).mul(scale); q[j] = if turned { v((r.y + gap) / CELL, (r.x + gap) / CELL, 0.0) } else { v((r.x + gap) / CELL, (r.y + gap) / CELL, 0.0) } }
+        for j in 0u64..3 { let r = spot[j].mul(scale); q[j] = if turned { v((r.y + gap) / CELL, (r.x + gap) / CELL, 0.0) } else { v((r.x + gap) / CELL, (r.y + gap) / CELL, 0.0) } }
         let g = gap / CELL
         let y0 = (q[0].y.min(q[1].y).min(q[2].y) - g).max(0.0).to_u64()
         let y1 = (q[0].y.max(q[1].y).max(q[2].y) + g).to_u64()
@@ -150,18 +223,36 @@ priv fn stamp(p: Patch, m: Mesh, scale: f64, turned: bool, gap: f64) -> Stamp {
 
 priv struct Board { side: u64, words: u64, rows: Vec<u64> }
 
-priv fn Board.fits(b: Board, s: Stamp, x: u64, y: u64) -> bool {
+// 0 when it fits, else how far to the right the next place worth a try is.
+// `hot`: the row that was in the way last time. It often is again.
+priv fn Board.step(b: Board, s: Stamp, x: u64, y: u64, mut hot: u64) -> u64 {
     let shift = x % 64
     let word = x / 64
-    for r in 0u64..s.h {
+    for turn in 0u64..=s.h {
+        let r = if turn == 0 { std.num.min(hot, s.h - 1) } else { turn - 1 }
+        let at = (y + r) * b.words + word
         for k in 0u64..s.words {
             let bits = s.rows[r * s.words + k]
             if bits == 0 { continue }
-            if b.rows[(y + r) * b.words + word + k] & (bits << shift) != 0 { return false }
-            if shift > 0 && b.rows[(y + r) * b.words + word + k + 1] & (bits >> (64 - shift)) != 0 { return false }
+            let meet = b.rows[at + k] & (bits << shift)
+            let base = (word + k) * 64
+            if meet == 0 && shift > 0 { meet = b.rows[at + k + 1] & (bits >> (64 - shift)); base += 64 }
+            if meet == 0 { continue }
+            hot = r
+            // The cells of the stamp just before this one will cover it in turn.
+            let c = base + 63 - meet.leading_zeros() - x
+            let far = 1u64
+            while far <= c {
+                let (w, n) = ((c - far) / 64, (c - far) % 64)
+                // Ones under this place, all at once.
+                let run = (~(s.rows[r * s.words + w] << (63 - n))).leading_zeros()
+                far += std.num.min(run, n + 1)
+                if run < n + 1 { break }
+            }
+            return far
         }
     }
-    true
+    0
 }
 
 priv fn Board.put(mut b: Board, s: Stamp, x: u64, y: u64) {
@@ -175,19 +266,24 @@ priv fn Board.put(mut b: Board, s: Stamp, x: u64, y: u64) {
 }
 
 // Place for each patch in cells, and whether it is turned.
-priv fn packed(patches: Vec<Patch>, m: Mesh, scale: f64, side: u64, gap: f64) -> Option<Vec<(u64,u64,bool)>> {
+priv fn packed(patches: Vec<Patch>, scale: f64, side: u64, gap: f64) -> Option<Vec<(u64,u64,bool)>> {
     let b = Board { side, words: side / 64 + 3, rows: Vec.filled<u64>((side / 64 + 3) * side, 0) }
     let out = Vec.new<(u64,u64,bool)>()
     for p in patches {
         let best = (std.u64.MAX, 0u64, 0u64, false)
-        let stamps = [stamp(p, m, scale, false, gap), stamp(p, m, scale, true, gap)]
+        let stamps = [stamp(p, scale, false, gap), stamp(p, scale, true, gap)]
         for turn in 0u64..2 {
             let s = stamps[turn]
             if s.w > side || s.h > side { continue }
-            let done = false
+            let (done, hot) = (false, 0u64)
             for y in 0u64..=side - s.h {
                 if done || y + s.h >= best.0 { break }
-                for x in 0u64..=side - s.w { if b.fits(s, x, y) { best = (y + s.h, x, y, turn == 1); done = true; break } }
+                let x = 0u64
+                while x <= side - s.w {
+                    let far = b.step(s, x, y, mut hot)
+                    if far == 0 { best = (y + s.h, x, y, turn == 1); done = true; break }
+                    x += far
+                }
             }
         }
         if best.0 == std.u64.MAX { return .None }
@@ -216,14 +312,26 @@ pub fn unfold(mesh: Mesh, size: u64, gap: f64) -> Atlas fails { Wrong } {
     let patches = Vec.new<Patch>()
     for group in grow(m, who, normals, areas, 0.62, all) {
         let p = laid(m, group.clone(), normals, areas)
-        if !p.folded(m) { patches.push(move p); continue }
+        if !p.folded() { patches.push(move p); continue }
         // Try smaller patches, then one flat face at a time.
         for part in grow(m, who, normals, areas, 0.9, group) {
             let q = laid(m, part.clone(), normals, areas)
-            if !q.folded(m) { patches.push(move q); continue }
+            if !q.folded() { patches.push(move q); continue }
             for one in grow(m, who, normals, areas, 0.999999, part) { patches.push(laid(m, one.clone(), normals, areas)) }
         }
     }
+    let eased = Vec.new<Patch>()
+    for p in patches {
+        let e = p.clone().eased(m, normals)
+        if !e.stiff { eased.push(move e); continue }
+        // Smaller patches are almost flat already.
+        for part in grow(m, who, normals, areas, 0.9, p.faces) {
+            let q = laid(m, part.clone(), normals, areas)
+            if !q.folded() { eased.push(q.eased(m, normals)); continue }
+            for one in grow(m, who, normals, areas, 0.999999, q.faces) { eased.push(laid(m, one.clone(), normals, areas)) }
+        }
+    }
+    patches = move eased
     patches.sort_by { a, b => {
         let x = a.size.x * a.size.y
         let y = b.size.x * b.size.y
@@ -237,19 +345,21 @@ pub fn unfold(mesh: Mesh, size: u64, gap: f64) -> Atlas fails { Wrong } {
     let places = Vec.new<(u64,u64,bool)>()
     for _ in 0u64..9 {
         let mid = if low == 0.0 { high * 0.7 } else { (low + high) * 0.5 }
-        if packed(patches, m, mid, side, gap) is .Some(p) { low = mid; places = move p } else { high = mid }
+        if packed(patches, mid, side, gap) is .Some(p) { low = mid; places = move p } else { high = mid }
     }
     if places.is_empty() { fail no("the patches do not fit in a picture of $size") }
     let patch = Vec.filled<u64>(m.faces.len(), 0)
+    let source = if mesh.uvs.len() == mesh.faces.len() { m.uvs.clone() } else { [] }
     m.uvs.clear()
     for _ in m.faces { m.uvs.push([]) }
     for k in 0u64..patches.len() {
         let (x, y, turned) = places[k]
-        for i in patches[k].faces {
+        for o in 0u64..patches[k].faces.len() {
+            let i = patches[k].faces[o]
             patch[i] = k
             let corners = Vec.new<V>()
-            for id in m.faces[i] {
-                let r = patches[k].at(m.points[id]).mul(low)
+            for spot in patches[k].spots[o] {
+                let r = spot.mul(low)
                 let (u, w) = if turned { (r.y, r.x) } else { (r.x, r.y) }
                 corners.push(v((x.to_f64() * CELL + gap + u) / size.to_f64(), (y.to_f64() * CELL + gap + w) / size.to_f64(), 0.0))
             }
@@ -258,5 +368,43 @@ pub fn unfold(mesh: Mesh, size: u64, gap: f64) -> Atlas fails { Wrong } {
     }
     let frames = Vec.new<(V, V)>()
     for p in patches { frames.push(if p.size.x >= p.size.y { (p.x, p.y) } else { (p.y, p.x) }) }
-    Atlas { mesh: move m, frames: move frames, patch: move patch, patches: patches.len(), scale: low, used: area * low * low / (size * size).to_f64() }
+    Atlas { mesh: move m, frames: move frames, patch: move patch, patches: patches.len(), scale: low, used: area * low * low / (size * size).to_f64(), source: move source }
+}
+
+/// How much a picture is pulled on a shape: 1 is not at all, 2 is a square
+/// twice as long as it is wide.
+@derive(Copy)
+pub struct Pull { mean: f64, most: f64, small: f64, large: f64 }
+
+/// Measured on each triangle, weighed by its surface. `most`: all but one part
+/// in a hundred is under it. `small` and `large`: size of a texel against its mean.
+pub fn pull_of(m: Mesh) -> Option<Pull> {
+    if m.uvs.len() != m.faces.len() { return .None }
+    let all = Vec.new<(f64, f64, f64)>()
+    let (sum, flat) = (0.0f64, 0.0f64)
+    for i in 0u64..m.faces.len() { for j in 1u64..m.faces[i].len() - 1 {
+        let (a, b, c) = (m.points[m.faces[i][0]], m.points[m.faces[i][j]], m.points[m.faces[i][j + 1]])
+        let (p, q, r) = (m.uvs[i][0], m.uvs[i][j], m.uvs[i][j + 1])
+        let area = b.sub(a).cross(c.sub(a)).norm() * 0.5
+        let two = (q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)
+        if area < 1.0e-14 { continue }
+        if two.abs() < 1.0e-14 { all.push((99.0, 99.0, area)); sum += area; continue }
+        let x = b.sub(a).mul(r.y - p.y).sub(c.sub(a).mul(q.y - p.y)).mul(1.0 / two)
+        let y = c.sub(a).mul(q.x - p.x).sub(b.sub(a).mul(r.x - p.x)).mul(1.0 / two)
+        let (e, f, g) = (x.dot(x), x.dot(y), y.dot(y))
+        let root = ((e - g) * (e - g) + 4.0 * f * f).sqrt()
+        all.push((((e + g + root) / (e + g - root).max(1.0e-30)).sqrt().min(99.0), (two.abs() * 0.5 / area).sqrt(), area))
+        sum += area
+        flat += two.abs() * 0.5
+    } }
+    if all.is_empty() { return .None }
+    let even = (flat / sum).sqrt().max(1.0e-30)
+    let out = Pull { mean: 0.0, most: 1.0, small: 1.0, large: 1.0 }
+    for (k, _, area) in all { out.mean += k * area / sum }
+    for (way, share) in [(0u64, 0.99f64), (1, 0.01), (2, 0.99)] {
+        all.sort_by { (a: (f64, f64, f64), b: (f64, f64, f64)) -> Ordering => let (x, y) = if way == 0 { (a.0, b.0) } else { (a.1, b.1) }; if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+        let seen = 0.0f64
+        for (k, d, area) in all { seen += area; if seen >= share * sum { if way == 0 { out.most = k } else if way == 1 { out.small = d / even } else { out.large = d / even }; break } }
+    }
+    .Some(out)
 }

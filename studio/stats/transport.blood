@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Another program does HTTPS, proxies and certificates: curl, or the one of
+// studio/cloud/https, in Blood, when STUDIO_HTTPS names it. Everything it needs,
+// with the key, goes through its standard input: never in arguments or files.
+// Every request here only reads, so it may be asked again.
+namespace stats
+
+priv const MAX_ANSWER: u64 = 4_194_304
+priv const SECOND: u64 = 1_000_000_000
+// `studio` stops a tool after ten minutes: this one must end well before.
+priv const PATIENCE: u64 = 300
+
+// `local` says that the address is the test server.
+priv struct Site { api: str, games: str, local: bool, key: str, end: u64, each: u64, tool: str, env: Vec<str> = [] }
+
+priv fn loopback(url: str) -> bool {
+    let start = "http://127.0.0.1:"
+    if !url.starts_with(start) { return false }
+    let port = url[start.len()..url.len()].clone()
+    valid_id(port) && (std.num.parse_u64(port) ?? 0) <= 65535
+}
+
+/// An empty key is allowed: the public figures need none.
+priv fn connect() -> Site needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let found = compte.key() catch { compte.Refused { why } => fail Failure { reason: why } }
+    let key = if found is .Some(k) { k.text } else { "" }
+    // `tool` is the program in Blood, empty for curl. A name alone would be looked
+    // for in PATH: this program receives the key.
+    let tool = (std.sys.Env.var("STUDIO_HTTPS") ?? "").clone()
+    if tool == "curl" { tool = "" }
+    if !tool.is_empty() && !tool.starts_with("/") && !(tool.len() > 3 && std.bytes.of_str(tool)[1] == 58) { fail Failure { reason: "STUDIO_HTTPS doit valoir curl ou le chemin complet de bloodstudio-https." } }
+    let now = std.sys.Clock.now()
+    let .Some(server) = std.sys.Env.var("STUDIO_ROBLOX_URL") else {
+        return Site { api: "https://apis.roblox.com", games: "https://games.roblox.com", local: false, key, end: now + PATIENCE * SECOND, each: 30, tool, env: compte.bare_env() }
+    }
+    // Never fall back to the real Roblox when a test address is wrong.
+    if !loopback(server) { fail Failure { reason: "STUDIO_ROBLOX_URL doit valoir http://127.0.0.1:PORT." } }
+    // The tests are in more of a hurry than people.
+    let patience = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STUDIO_STATS_WAIT") ?? "") ?? PATIENCE, 1, PATIENCE)
+    Site { api: server.clone(), games: server, local: true, key, end: now + patience * SECOND, each: std.num.min(30, patience), tool, env: compte.bare_env() }
+}
+
+// Whole seconds left before this program must answer.
+priv fn left(site: Site) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= site.end { 0 } else { (site.end - now) / SECOND }
+}
+
+priv fn late() -> Failure { Failure { reason: "Roblox est trop lent : le reste n'a pas été lu. Réessayez plus tard.", stop: true } }
+
+// One quoted option of a curl configuration.
+priv fn option(mut out: str, name: str, value: str) {
+    out.push("$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
+}
+
+priv fn options(site: Site, url: str, body: str, secret: bool, seconds: u64) -> str {
+    let out = "silent\ninclude\nsuppress-connect-headers\ngloboff\n"
+    // Redirects are never followed, so the key stays with its host.
+    option(mut out, "proto", if site.local { "=http" } else { "=https" })
+    if site.local { option(mut out, "noproxy", "127.0.0.1") }
+    option(mut out, "connect-timeout", "15")
+    option(mut out, "max-time", "$seconds")
+    option(mut out, "max-filesize", "$MAX_ANSWER")
+    option(mut out, "user-agent", "BloodStudio")
+    option(mut out, "url", url)
+    if secret { option(mut out, "header", "x-api-key: ${site.key}") }
+    if !body.is_empty() {
+        option(mut out, "header", "Content-Type: application/json")
+        option(mut out, "data-raw", body)
+    }
+    out
+}
+
+// The same request for the program in Blood: studio/cloud/https/ask.blood.
+priv fn blood_ask(site: Site, url: str, body: str, secret: bool, seconds: u64) -> str {
+    let out = "method ${if body.is_empty() { "GET" } else { "POST" }}\nurl $url\nlimit $MAX_ANSWER\nconnect 15\nmost $seconds\n"
+    if secret { out.push("key ${site.key}\n") }
+    if !body.is_empty() { out.push("content application/json\n") }
+    out.push("\n$body")
+    out
+}
+
+// One request, once.
+priv fn exchange(tool: str, config: str, env: Vec<str>) -> Reply needs { std.sys.Process } {
+    try {
+        let words: Vec<str> = if tool.is_empty() { ["curl", "-q", "-K", "-"] } else { [tool.clone()] }
+        let cmd = std.sys.argv_command(words)
+        if !env.is_empty() { cmd.env = .Some(env.clone()) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let raw = std.bytes.Bytes.new()
+        let fits = try {
+            child.write_all(std.bytes.of_str(config))?
+            child.close_stdin()
+            // Some versions of curl do not check the size of every answer.
+            while raw.len() <= 2 * MAX_ANSWER && child.read_stdout_some(mut raw)? > 0 {}
+            raw.len() <= 2 * MAX_ANSWER
+        } catch { std.sys.IoError { .. } => false }
+        if !fits {
+            std.sys.IoChild.abort(move child)
+            return parse_reply([], 63)
+        }
+        let exit: u8 = match std.sys.IoChild.close_exit(move child)? { .Code { code } => code, _ => 1 }
+        parse_reply(std.bytes.Bytes.into_vec(move raw), exit)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => parse_reply([], if tool.is_empty() { 127 } else { 126 }),
+        std.sys.IoError { .. } => parse_reply([], 1),
+    }
+}
+
+// Ask, and ask again as long as Roblox says to wait and time remains.
+priv fn ask(site: Site, url: str, body: str, secret: bool) -> Reply needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let tries: u32 = 0
+    while true {
+        let time = left(site)
+        if time == 0 { fail late() }
+        let most = std.num.min(site.each, time)
+        let reply = exchange(site.tool, if site.tool.is_empty() { options(site, url, body, secret, most) } else { blood_ask(site, url, body, secret, most) }, site.env)
+        if (reply.status != 429 && reply.status != 503) || too_big(reply) { return reply }
+        let pause = std.num.max(reply.retry ?? (if reply.status == 429 { 5 } else { 1 }), 1)
+        tries += 1
+        if tries > 4 || pause > 60 || pause >= left(site) { return reply }
+        std.sys.Clock.sleep(std.time.seconds(pause.to_i64()))
+    }
+    fail late()
+}
+
+// Public pages get no key.
+priv fn open(site: Site, url: str) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let reply = ask(site, url, "", false)?
+    if !good(reply) { fail refused(site.key, reply, "") }
+    reply.body.clone()
+}
+
+/// The game (universe) that owns a place.
+priv fn universe_of(site: Site, place: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let body = open(site, "${site.api}/universes/v1/places/$place/universe")?
+    let found = std.json.decode_bytes<Owner>(body) catch { std.json.Bad { .. } => fail strange() }
+    let id = found.universeId ?? 0
+    if id == 0 { fail Failure { reason: "La place $place n'existe pas sur Roblox.", status: 404 } }
+    "$id"
+}
+
+priv fn game_of(site: Site, universe: str) -> Game needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let body = open(site, "${site.games}/v1/games?universeIds=$universe")?
+    let found = std.json.decode_bytes<Games>(body) catch { std.json.Bad { .. } => fail strange() }
+    for g in found.data { if "${g.id}" == universe { return g } }
+    fail strange()
+}
+
+priv fn votes_of(site: Site, universe: str) -> Vote needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let body = open(site, "${site.games}/v1/games/votes?universeIds=$universe")?
+    let found = std.json.decode_bytes<Votes>(body) catch { std.json.Bad { .. } => fail strange() }
+    for v in found.data { if "${v.id}" == universe { return v } }
+    fail strange()
+}
+
+/// One question to the analytics service, `what` being `metrics` or
+/// `dimension-values`: wait for the end of the computation, and give its answer.
+priv fn answer_of(site: Site, universe: str, what: str, body: str) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let right = "universe.analytics:read"
+    let reply = ask(site, "${site.api}/analytics-query-api/v1/universes/$universe/$what", body, true)?
+    let pause: i64 = 500
+    while true {
+        if !good(reply) { fail refused(site.key, reply, right) }
+        let found = std.json.decode_bytes<Operation>(reply.body) catch { std.json.Bad { .. } => fail strange() }
+        if found.error is .Some(e) {
+            let more = clean(site.key, e.message ?? "")
+            fail Failure { reason: if more.is_empty() { "Roblox n'a pas pu calculer ce chiffre." } else { "Roblox n'a pas pu calculer ce chiffre : $more" }, status: 200 }
+        }
+        if found.done ?? false {
+            // An answer about another game is never shown as this one.
+            if found.path is .Some(path) { if path.contains("universes/") && !path.contains("universes/$universe/") { fail strange() } }
+            if found.response.is_none() { fail strange() }
+            return reply.body.clone()
+        }
+        let path = operation_path(found.path ?? "", universe, what) ?? fail strange()
+        if left(site) == 0 { fail late() }
+        std.sys.Clock.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 4000)
+        reply = ask(site, "${site.api}$path", "", true)?
+    }
+    fail strange()
+}
+
+priv fn values_of(site: Site, universe: str, body: str) -> Values needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let found = std.json.decode_bytes<Operation>(answer_of(site, universe, "metrics", body)?) catch { std.json.Bad { .. } => fail strange(), _ => ? }
+    found.response ?? fail strange()
+}
+
+priv fn measure(site: Site, universe: str, m: Metric, p: Period) -> Option<Figure> needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    figure(m, p, values_of(site, universe, question(m, p))?)?
+}

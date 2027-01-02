@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// MP3, written. Each band of each grain gets the largest step whose error stays
+// under what the ear hears; each frame then takes the smallest rate that holds it.
+namespace studio_audio
+
+/// Bits, the highest of each byte first.
+priv struct HighOut { out: Vec<u8>, held: u64, count: u64 }
+priv fn HighOut.new() -> HighOut { HighOut { out: Vec.new<u8>(), held: 0, count: 0 } }
+
+@overflow(wrap)
+priv fn HighOut.put(mut b: HighOut, v: u64, n: u64) {
+    b.held = (b.held << n) | (v & ((1u64 << n) - 1))
+    b.count += n
+    while b.count >= 8 { b.count -= 8; b.out.push(((b.held >> b.count) & 255).to_u8()) }
+}
+priv fn HighOut.size(b: HighOut) -> u64 { b.out.len() * 8 + b.count }
+priv fn HighOut.done(mut b: HighOut) -> Vec<u8> { if b.count > 0 { b.put(0, 8 - b.count) }; std.mem.take(mut b.out) }
+
+// The tables whose codes differ; the others only change how many bits follow a 15.
+priv const KINDS: [u64; 15] = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 24]
+
+/// The words of every table, found by reading it in every way.
+priv struct Words { code: Vec<u32>, size: Vec<u8>, most: [i32; 15], fours: [[(u32, u64); 16]; 2] }
+
+priv fn Words.new() -> Words {
+    let w = Words { code: Vec.filled<u32>(15 * 256, 0), size: Vec.filled<u8>(15 * 256, 0), most: [0; 15], fours: [[(0u32, 0u64); 16]; 2] }
+    for k in 0u64..15 {
+        let base = MP3_CODE_AT[KINDS[k]].to_i64()
+        // Places still to read: where, how many bits, and the word so far.
+        let wait: Vec<(i64, u64, u32, u64)> = [(base, 5, 0, 0)]
+        let next: u64 = 0
+        while next < wait.len() {
+            let (at, wide, word, size) = wait[next]
+            next += 1
+            let v: u64 = 0
+            while v < 1u64 << wide {
+                let leaf = MP3_CODES[(at + v.to_i64()).to_u64()].to_i64()
+                if leaf < 0 {
+                    wait.push((base - (leaf >> 3), (leaf & 7).to_u64(), (word << wide.to_u32()) | v.to_u32(), size + wide))
+                    v += 1
+                    continue
+                }
+                let n = (leaf >> 8).to_u64()
+                let place = k * 256 + (leaf & 255).to_u64()
+                w.code[place] = (word << n.to_u32()) | (v >> (wide - n)).to_u32()
+                w.size[place] = (size + n).to_u8()
+                w.most[k] = std.num.max(w.most[k], (leaf & 15).to_i32())
+                v += 1u64 << (wide - n)
+            }
+        }
+    }
+    for p in 0u64..16 {
+        let l = MP3_FOURS[p].to_u64()
+        if l & 8 == 0 { for t in 0..(1u64 << (l & 3)) {
+            let m = MP3_FOURS[(l >> 3) + t].to_u64()
+            let (n, wide) = (m & 7, l & 3)
+            w.fours[0][m >> 4] = (((p << wide | t) >> (4 + wide - n)).to_u32(), n)
+        } } else { w.fours[0][l >> 4] = ((p >> (4 - (l & 7))).to_u32(), l & 7) }
+        let m = MP3_PLAIN[p].to_u64()
+        w.fours[1][m >> 4] = ((p >> (4 - (m & 7))).to_u32(), m & 7)
+    }
+    w
+}
+
+/// One channel of one grain, ready to be written.
+priv struct Laid { kind: u32, gain: i32, steps: Vec<i32>, scale: bool, q: Vec<i32>, big: u64, end: u64, tables: [u64; 3], cuts: [u64; 2], ends: [u64; 2], fours: bool, slen: [u64; 4], bits: u64 }
+
+// The 32 bands of the sound, 18 instants of each for a grain.
+priv struct Ears { x: Vec<f64>, turn: u64 }
+
+priv struct Mp3Writer { tools: Mp3Tools, words: Words, first: bool, rate: u64, table: u64, finer: f64, long: Bands, short: Bands }
+priv struct Bands { edges: Vec<u64>, barks: Vec<f64>, quiet: Vec<f64> }
+
+priv fn bands_for(widths: [u64], lines: f64, rate: u64) -> Bands {
+    let b = Bands { edges: [0], barks: Vec.new<f64>(), quiet: Vec.new<f64>() }
+    let at: u64 = 0
+    for w in widths {
+        let hz = (at.to_f64() + w.to_f64() * 0.5) * rate.to_f64() * 0.5 / lines
+        at += w
+        b.edges.push(at); b.barks.push(bark(hz)); b.quiet.push(quiet_power(hz))
+    }
+    b
+}
+
+// 576 new instants to the 18 values of the 32 bands, each band in a row.
+priv fn Mp3Writer.listen(w: Mp3Writer, mut e: Ears, pcm: [f64]) -> Vec<f64> {
+    let out = Vec.filled<f64>(576, 0.0)
+    for s in 0u64..18 {
+        // The newest instant first.
+        e.turn = (e.turn + 480) % 512
+        for i in 0u64..32 { e.x[e.turn + 31 - i] = pcm[s * 32 + i] }
+        let y: [f64; 64] = [0.0; 64]
+        for i in 0u64..64 { let sum = 0.0f64; for j in 0u64..8 { sum += e.x[(e.turn + i + 64 * j) % 512] * w.tools.shape[i + 64 * j] }; y[i] = sum / 32.0 }
+        // cos((2k + 1)(i - 16) pi / 64): folded on the 32 rows of the bank.
+        let u: [f64; 32] = [0.0; 32]
+        u[0] = y[16]
+        for m in 1u64..32 { u[m] = y[16 + m] + (if m <= 16 { y[16 - m] } else { -y[80 - m] }) }
+        for k in 0u64..32 {
+            let sum = 0.0f64
+            for m in 0u64..32 { sum += u[m] * w.tools.bank[m * 32 + k] }
+            out[k * 18 + s] = if k & s & 1 == 1 { -sum } else { sum }
+        }
+    }
+    out
+}
+
+// The n lines of 2n instants under their window: the other way from `unfolded`.
+priv fn folded(x: [f64], from: u64, n: u64, cos: [f64], window: [f64], mut out: [f64], to: u64, step: u64) {
+    let q = n / 2
+    let u: [f64; 18] = [0.0; 18]
+    for i in 0..q {
+        let (a, b, c, d) = (3 * q - 1 - i, 3 * q + i, i, n - 1 - i)
+        u[i] = -x[from + a] * window[a] - x[from + b] * window[b]
+        u[q + i] = x[from + c] * window[c] - x[from + d] * window[d]
+    }
+    for k in 0..n { let sum = 0.0f64; for i in 0..n { sum += u[i] * cos[i * n + k] }; out[to + k * step] = sum * 2.0 / n.to_f64() }
+}
+
+// The 576 lines of a grain, from the bands of the grain before and of this one.
+priv fn Mp3Writer.lines(w: Mp3Writer, before: [f64], now: [f64], kind: u64) -> Vec<f64> {
+    let out = Vec.filled<f64>(576, 0.0)
+    let x = Vec.filled<f64>(36, 0.0)
+    for b in 0u64..32 {
+        for i in 0u64..18 { x[i] = before[b * 18 + i]; x[18 + i] = now[b * 18 + i] }
+        if kind == 2 { for k in 0u64..3 { folded(x, 6 + 6 * k, 6, w.tools.short, w.tools.windows[72..108], mut out, b * 18 + k, 3) } }
+        else { folded(x, 0, 18, w.tools.long, w.tools.windows[kind * 36..kind * 36 + 36], mut out, b * 18, 1) }
+    }
+    if kind != 2 {
+        for b in 1u64..32 { for i in 0u64..8 {
+        let (u, d) = (out[b * 18 + i], out[b * 18 - 1 - i])
+        out[b * 18 + i] = u * w.tools.cs[i] + d * w.tools.ca[i]
+        out[b * 18 - 1 - i] = d * w.tools.cs[i] - u * w.tools.ca[i]
+    } }
+        return out
+    }
+    // Short blocks are written band after band, one window after the other.
+    let y = Vec.filled<f64>(576, 0.0)
+    for i in 0u64..w.short.barks.len() {
+        let (at, wide) = (w.short.edges[i] * 3, w.short.edges[i + 1] - w.short.edges[i])
+        for j in 0..wide { for k in 0u64..3 { y[at + k * wide + j] = out[at + j * 3 + k] } }
+    }
+    y
+}
+
+// The error allowed on each line of each band, in the order of the file.
+priv fn Mp3Writer.may(w: Mp3Writer, x: [f64], kind: u64) -> Vec<f64> {
+    if kind != 2 { return hidden_power(x, w.long.edges, w.long.barks, w.long.quiet, w.finer) }
+    let n = w.short.barks.len()
+    let out = Vec.filled<f64>(n * 3, 0.0)
+    for k in 0u64..3 {
+        let y = Vec.new<f64>()
+        for i in 0..n { let (at, wide) = (w.short.edges[i] * 3, w.short.edges[i + 1] - w.short.edges[i]); for j in 0..wide { y.push(x[at + k * wide + j]) } }
+        let t = hidden_power(y, w.short.edges, w.short.barks, w.short.quiet, w.finer)
+        for i in 0..n { out[i * 3 + k] = t[i] }
+    }
+    out
+}
+
+priv const NO_STEP: i32 = 10000
+
+// The step of a band, in quarters of a power of two: the largest that keeps its
+// error allowed. NO_STEP when the band is not heard at all.
+priv fn Mp3Writer.step(w: Mp3Writer, x: [f64], y: [f64], may: f64) -> i32 {
+    let (sum, most) = (0.0f64, 0.0f64)
+    for v in x { sum += v * v; most = std.num.max(most, v.abs()) }
+    let room = may * x.len().to_f64()
+    if sum <= room || most < 1.0e-9 { return NO_STEP }
+    // Here the strongest line is one step: the search goes down from it.
+    let e = (std.f64.ln(most) * 4.0 / LN_TWO).ceil().to_i32() + 2
+    // A first guess from the error of a rounding.
+    let guess = (std.f64.ln(std.num.max(may, 1.0e-14) * 12.0) * 2.0 / LN_TWO).floor().to_i32()
+    e = std.num.min(e, guess + 6)
+    while true {
+        let (k, back, error) = (std.f64.pow(2.0, -3.0 * e.to_f64() / 16.0), power2(e), 0.0f64)
+        for i in 0u64..x.len() {
+            let q = std.num.min((y[i] * k + 0.4054).floor().to_i32(), 8206)
+            let d = x[i].abs() - w.tools.powers[q.to_u64()] * back
+            error += d * d
+        }
+        if error <= room { return e }
+        // Never so small that the strongest line no longer fits.
+        if most / power2(e - 1) > 160000.0 { return e }
+        e -= 1
+    }
+    e
+}
+
+priv const LN_TWO: f64 = 0.6931471805599453
+
+// Steps and values of one channel, then the tables that write them shortest.
+priv fn Mp3Writer.lay(w: Mp3Writer, x: [f64], may: [f64], kind: u64) -> Laid {
+    let (longs, widths) = mp3_bands(w.table, w.first, kind == 2, false)
+    let n = widths.len()
+    let y = Vec.with_capacity<f64>(576)
+    for v in x { let a = std.f64.sqrt(v.abs()); y.push(a * std.f64.sqrt(a)) }
+    let want = Vec.new<i32>()
+    let edges: Vec<u64> = [0]
+    for b in 0..n {
+        let at = edges[b]
+        want.push(w.step(x[at..at + widths[b]], y.view_of()[at..at + widths[b]], may[b]))
+        edges.push(at + widths[b])
+    }
+    let l = Laid { kind: kind.to_u32(), gain: 0, steps: Vec.filled<i32>(n, 0), scale: false, q: Vec.filled<i32>(576, 0), big: 0, end: 0, tables: [0, 0, 0], cuts: [0, 0], ends: [0, 0], fours: false, slen: [0, 0, 0, 0], bits: 0 }
+    // The last bands have no step of their own.
+    let free = if kind == 2 { n - 3 } else { n - 1 }
+    let half = if kind == 2 { 18u64 } else { 11 }
+    let (top, heard) = (-NO_STEP, false)
+    for e in want { if e != NO_STEP { heard = true; top = std.num.max(top, e) } }
+    if !heard { l.gain = 0; w.choose(longs, widths, mut l); return l }
+    let gains: [i32; 2] = [top, top]
+    for b in 0..n {
+        if want[b] == NO_STEP { continue }
+        let most: i32 = if b >= free { 0 } else if b < half { 15 } else { 7 }
+        gains[0] = std.num.min(gains[0], want[b] + 2 * most)
+        gains[1] = std.num.min(gains[1], want[b] + 4 * most)
+    }
+    l.scale = gains[1] > gains[0]
+    let (gain, size) = (gains[if l.scale { 1 } else { 0 }], if l.scale { 4i32 } else { 2 })
+    gain = std.num.clamp(gain, -210, 45)
+    l.gain = gain + 210
+    for b in 0..n {
+        if want[b] == NO_STEP { continue }
+        if b < free && want[b] < gain { l.steps[b] = std.num.min((gain - want[b] + size - 1) / size, if b < half { 15 } else { 7 }) }
+        let k = std.f64.pow(2.0, -3.0 * (gain - size * l.steps[b]).to_f64() / 16.0)
+        for i in edges[b]..edges[b + 1] {
+            let q = std.num.min((y[i] * k + 0.4054).floor().to_i32(), 8206)
+            l.q[i] = if x[i] < 0.0 { -q } else { q }
+        }
+    }
+    w.choose(longs, widths, mut l)
+    l
+}
+
+priv const FOLLOW: [[u64; 8]; 2] = [[1, 2, 3, 4, 6, 8, 10, 13], [4, 5, 6, 7, 8, 9, 11, 13]]
+
+// How the values are cut in regions, the table of each, and the bits of all.
+priv fn Mp3Writer.choose(w: Mp3Writer, longs: u64, widths: [u64], mut l: Laid) {
+    let end: u64 = 0
+    for i in 0u64..576 { if l.q[i] != 0 { end = i + 1 } }
+    end = (end + 1) / 2 * 2
+    let big = end
+    while big >= 4 && l.q[big - 1].abs() <= 1 && l.q[big - 2].abs() <= 1 && l.q[big - 3].abs() <= 1 && l.q[big - 4].abs() <= 1 { big -= 4 }
+    l.big = big; l.end = end
+    // Bits of the small values, with each of the two codes.
+    let fours: [u64; 2] = [0, 0]
+    let i = big
+    while i < end { let p = pattern(l.q, i); for t in 0u64..2 { fours[t] += w.words.fours[t][p].1 }; for k in 0u64..4 { if l.q[i + k] != 0 { fours[0] += 1; fours[1] += 1 } }; i += 4 }
+    l.fours = fours[1] < fours[0]
+    let bits = std.num.min(fours[0], fours[1])
+    // What each table costs up to the end of each band.
+    let n = widths.len()
+    let sums = Vec.filled<u64>(15 * (n + 1), 0)
+    let (most, over) = (Vec.filled<i32>(n, 0), Vec.filled<u64>(n + 1, 0))
+    let at: u64 = 0
+    for b in 0..n {
+        let cost: [u64; 15] = [0; 15]
+        let (far, signs): (u64, u64) = (std.num.min(at + widths[b], big), 0)
+        over[b + 1] = over[b]
+        let i = at
+        while i < far {
+            let (u, v) = (l.q[i].abs(), l.q[i + 1].abs())
+            most[b] = std.num.max(most[b], std.num.max(u, v))
+            if u > 0 { signs += 1 }
+            if v > 0 { signs += 1 }
+            if u >= 15 { over[b + 1] += 1 }
+            if v >= 15 { over[b + 1] += 1 }
+            let p = (std.num.min(v, 15) * 16 + std.num.min(u, 15)).to_u64()
+            for k in 0u64..15 { cost[k] += w.words.size[k * 256 + p].to_u64() }
+            i += 2
+        }
+        at += widths[b]
+        for k in 0u64..15 { sums[k * (n + 1) + b + 1] = sums[k * (n + 1) + b] + cost[k] + signs }
+    }
+    let used: u64 = 0
+    at = 0
+    while used < n && at < big { at += widths[used]; used += 1 }
+    let best = std.u64.MAX
+    if l.kind != 0 {
+        let a = std.num.min(if l.kind == 2 { 9u64 } else { 8 }, n)
+        let (t, c) = w.table(sums, most, over, n, 0, std.num.min(a, used))
+        let (s, d) = w.table(sums, most, over, n, std.num.min(a, used), used)
+        l.tables = [t, s, 0]; best = c + d; l.cuts = [a, 99]
+    } else { for a in 1u64..17 { for c in 1u64..9 {
+        if a + c > n { break }
+        // Once every value is covered, the rest is the same.
+        if (a > 1 && a - 1 >= used && used > 0) || (c > 1 && a + c - 1 >= used) { continue }
+        let (p, q) = (std.num.min(a, used), std.num.min(a + c, used))
+        let (x, y, z) = (w.table(sums, most, over, n, 0, p), w.table(sums, most, over, n, p, q), w.table(sums, most, over, n, q, used))
+        if x.1 + y.1 + z.1 < best { best = x.1 + y.1 + z.1; l.tables = [x.0, y.0, z.0]; l.cuts = [a, c] }
+    } } }
+    l.ends = [0, 0]
+    for b in 0..n { if b < l.cuts[0] { l.ends[0] += widths[b] }; if b < l.cuts[0] + l.cuts[1] { l.ends[1] += widths[b] } }
+    // The bits of the steps: four groups, each with its own width.
+    let groups: [u64; 5] = if longs > 0 { if w.first { [0, 11, 11, 21, 21] } else { [0, 6, 11, 16, 21] } } else if w.first { [0, 18, 18, 36, 36] } else { [0, 9, 18, 27, 36] }
+    for g in 0u64..4 { let m: i32 = 0; for b in groups[g]..groups[g + 1] { m = std.num.max(m, l.steps[b]) }; l.slen[g] = width_of(m.to_u64()) }
+    if w.first {
+        // Only sixteen pairs of widths exist: the lightest that is wide enough.
+        let (need, best) = ((l.slen[0], l.slen[2]), (9u64, std.u64.MAX))
+        for p in MP3_SLEN { let (a, b) = ((p >> 2).to_u64(), (p & 3).to_u64()); if a >= need.0 && b >= need.1 && a * groups[1] + b * (groups[3] - groups[1]) < best.1 { best = (p.to_u64(), a * groups[1] + b * (groups[3] - groups[1])) } }
+        l.slen = [best.0 >> 2, 0, best.0 & 3, 0]
+    }
+    let more: u64 = 0
+    for g in 0u64..4 { more += l.slen[g] * (groups[g + 1] - groups[g]) }
+    l.bits = (if best == std.u64.MAX { 0 } else { best }) + bits + more
+}
+
+priv fn pattern(q: [i32], i: u64) -> u64 { let p: u64 = 0; for k in 0u64..4 { p = p * 2 + (if q[i + k] != 0 { 1 } else { 0 }) }; p }
+
+// The best table for the bands from `a` to `b`, and its bits.
+priv fn Mp3Writer.table(w: Mp3Writer, sums: [u64], most: [i32], over: [u64], n: u64, a: u64, b: u64) -> (u64, u64) {
+    let top: i32 = 0
+    for i in a..b { top = std.num.max(top, most[i]) }
+    if top == 0 { return (0, 0) }
+    let best = (0u64, std.u64.MAX)
+    for k in 0u64..15 {
+        let bits = sums[k * (n + 1) + b] - sums[k * (n + 1) + a]
+        let table = KINDS[k]
+        if k < 13 { if top > w.words.most[k] { continue } } else {
+            let (row, i) = (k - 13, 0u64)
+            while i < 7 && top - 15 >= (1i32 << FOLLOW[row][i].to_i32()) { i += 1 }
+            bits += FOLLOW[row][i] * (over[b] - over[a])
+            table += i
+        }
+        if bits < best.1 { best = (table, bits) }
+    }
+    best
+}
+
+// The steps, then the values, of one channel.
+priv fn Mp3Writer.write(w: Mp3Writer, l: Laid, mut b: HighOut) {
+    let groups: [u64; 5] = if l.kind != 2 { if w.first { [0, 11, 11, 21, 21] } else { [0, 6, 11, 16, 21] } } else if w.first { [0, 18, 18, 36, 36] } else { [0, 9, 18, 27, 36] }
+    for g in 0u64..4 { for i in groups[g]..groups[g + 1] { b.put(l.steps[i].to_u64(), l.slen[g]) } }
+    let i: u64 = 0
+    while i < l.big {
+        let t = l.tables[if i < l.ends[0] { 0 } else if i < l.ends[1] { 1 } else { 2 }]
+        if t > 0 {
+            let k: u64 = 0
+            while k < 14 && KINDS[k + 1] <= t { k += 1 }
+            let (u, v) = (l.q[i].abs(), l.q[i + 1].abs())
+            let p = k * 256 + (std.num.min(v, 15) * 16 + std.num.min(u, 15)).to_u64()
+            b.put(w.words.code[p].to_u64(), w.words.size[p].to_u64())
+            for j in 0u64..2 {
+                let a = l.q[i + j].abs()
+                if a >= 15 && k >= 13 { b.put((a - 15).to_u64(), MP3_MORE[t].to_u64()) }
+                if a > 0 { b.put(if l.q[i + j] < 0 { 1 } else { 0 }, 1) }
+            }
+        }
+        i += 2
+    }
+    while i < l.end {
+        let (word, size) = w.words.fours[if l.fours { 1 } else { 0 }][pattern(l.q, i)]
+        b.put(word.to_u64(), size)
+        for k in 0u64..4 { if l.q[i + k] != 0 { b.put(if l.q[i + k] < 0 { 1 } else { 0 }, 1) } }
+        i += 4
+    }
+}
+
+// What a reader needs before the bits of one channel.
+priv fn Mp3Writer.describe(w: Mp3Writer, l: Laid, mut b: HighOut) {
+    b.put(l.bits, 12); b.put(l.big / 2, 9); b.put(l.gain.to_u64(), 8)
+    if w.first {
+        let c: u64 = 0
+        while MP3_SLEN[c].to_u64() != l.slen[0] * 4 + l.slen[2] { c += 1 }
+        b.put(c, 4)
+    } else { b.put(((l.slen[0] * 5 + l.slen[1]) * 4 + l.slen[2]) * 4 + l.slen[3], 9) }
+    if l.kind != 0 { b.put(1, 1); b.put(l.kind.to_u64(), 2); b.put(0, 1); b.put(l.tables[0], 5); b.put(l.tables[1], 5); b.put(0, 9) }
+    else { b.put(0, 1); for t in l.tables { b.put(t, 5) }; b.put(l.cuts[0] - 1, 4); b.put(l.cuts[1] - 1, 3) }
+    if w.first { b.put(0, 1) }
+    b.put(if l.scale { 1 } else { 0 }, 1)
+    b.put(if l.fours { 1 } else { 0 }, 1)
+}
+
+// About how many bits a channel asks for, to choose between left and right, and what they share.
+priv fn effort(x: [f64], may: [f64], widths: [u64]) -> f64 {
+    let (sum, at) = (0.0f64, 0u64)
+    for b in 0u64..widths.len() { let k = 1.0 / std.f64.sqrt(12.0 * may[b]); for i in at..at + widths[b] { sum += std.f64.ln(1.0 + x[i].abs() * k) }; at += widths[b] }
+    sum
+}
+
+priv struct Framed { head: Vec<u8>, slot: u64 }
+
+priv fn Mp3Writer.header(w: Mp3Writer, kind: u64, channels: u64, mid: bool, guarded: bool) -> Vec<u8> {
+    let (version, step): (u64, u64) = (if w.first { 3 } else if w.rate >= 16000 { 2 } else { 0 }, if w.rate % 11025 == 0 { 0 } else if w.rate % 12000 == 0 { 1 } else { 2 })
+    let mode: u64 = if channels == 1 { 3 } else { 1 }
+    [255, (0xe0 | version << 3 | 2 | (if guarded { 0 } else { 1 })).to_u8(), (kind << 4 | step << 2).to_u8(), (mode << 6 | (if mid { 32 } else { 0 })).to_u8()]
+}
+priv fn Mp3Writer.room(w: Mp3Writer, kind: u64) -> u64 { (if w.first { 144000u64 } else { 72000 }) * MP3_RATES[if w.first { 1 } else { 0 }][kind] / w.rate }
+
+/// The sound as an MP3 file. Same sound, same bytes. `finer`: decibels taken
+/// from the error the ear could hide.
+pub fn encode_mp3(s: audio.Buffer, finer: f64) -> Vec<u8> fails { Error } {
+    let place: u64 = match s.sample_rate { 11025 | 12000 => 0, 8000 => 1, 22050 => 2, 24000 => 3, 16000 => 4, 44100 => 5, 48000 => 6, 32000 => 7, _ => 9 }
+    let frames = s.samples.len() / 2
+    if place == 9 {
+        // MP3 only has nine rates: another one is brought to 48000 first.
+        if s.sample_rate < 1000 || frames == 0 { fail bad("the sound is empty") }
+        let n = audio.resampled_frames(frames, s.sample_rate, 48000)
+        let samples = Vec.filled<f32>(n * 2, 0.0)
+        audio.mix_resampled(mut samples, 48000, s, 0, 0, frames, 0.0, 0.0, 0.0)
+        return encode_mp3(audio.Buffer { sample_rate: 48000, samples }, finer)?
+    }
+    if frames == 0 { fail bad("the sound is empty") }
+    let x = s.samples.view_of()
+    for v in x { if !std.f32.is_finite(v) { fail bad("the sound is broken") } }
+    let same = true
+    for i in 0..frames { if x[i * 2] != x[i * 2 + 1] { same = false; break } }
+    let channels: u64 = if same { 1 } else { 2 }
+    let rate = s.sample_rate.to_u64()
+    let first = rate >= 32000
+    let (_, longs) = mp3_bands(place, first, false, false)
+    let shorts = Vec.new<u64>()
+    for v in MP3_SHORT[place] { shorts.push(v.to_u64()) }
+    let w = Mp3Writer { tools: Mp3Tools.new(), words: Words.new(), first, rate, table: place, finer, long: bands_for(longs, 576.0, rate), short: bands_for(shorts, 192.0, rate) }
+    let grains: u64 = if first { 2 } else { 1 }
+    // A reader gives the sound back 1057 instants late.
+    let count = (frames + 1057 + 576 * grains - 1) / (576 * grains)
+    let total = count * grains
+    let cut = Vec.filled<bool>(total + 2, false)
+    let sudden = sudden_places(x, 64)
+    for p in 0u64..sudden.len() {
+        if !sudden[p] { continue }
+        // The 1152 instants of a grain begin 816 before its number says.
+        let t = p * 64 + 816
+        for g in t / 576 - 1..std.num.min(t / 576 + 1, total) { let inside = t - g * 576; if g > 0 && inside > 128 && inside < 1088 { cut[g] = true } }
+    }
+    for g in 1u64..total { if !cut[g] && cut[g - 1] && cut[g + 1] { cut[g] = true } }
+    let (ears, before) = (Vec.new<Ears>(), Vec.new<Vec<f64>>())
+    for _ in 0..channels { ears.push(Ears { x: Vec.filled<f64>(512, 0.0), turn: 0 }); before.push(Vec.filled<f64>(576, 0.0)) }
+    let (heads, main, sent, spare) = (Vec.new<Framed>(), Vec.new<u8>(), 0u64, 0u64)
+    let most: u64 = if first { 511 } else { 255 }
+    let side = if first { if channels == 1 { 17u64 } else { 32 } } else if channels == 1 { 9 } else { 17 }
+    for f in 0..count {
+        let (spectra, kinds) = (Vec.new<Vec<f64>>(), Vec.new<u64>())
+        for g in f * grains..(f + 1) * grains {
+            let kind: u64 = if cut[g] { 2 } else if cut[g + 1] { 1 } else if g > 0 && cut[g - 1] { 3 } else { 0 }
+            kinds.push(kind)
+            for c in 0..channels {
+                let pcm = Vec.new<f64>()
+                for i in g * 576..(g + 1) * 576 { pcm.push(if i < frames { x[i * 2 + c].to_f64() } else { 0.0 }) }
+                let now = w.listen(mut ears[c], pcm)
+                spectra.push(w.lines(before[c], now, kind))
+                before[c] = move now
+            }
+        }
+        // Each channel alone, or what both share and how they differ.
+        let allowed = Vec.new<Vec<f64>>()
+        let mid = false
+        for g in 0..grains { for c in 0..channels { allowed.push(w.may(spectra[g * channels + c], kinds[g])) } }
+        if channels == 2 {
+            let (apart, joined, mixed, both) = (0.0f64, 0.0f64, Vec.new<Vec<f64>>(), Vec.new<Vec<f64>>())
+            for g in 0..grains {
+                let (_, widths) = mp3_bands(place, first, kinds[g] == 2, false)
+                let (m, d, t) = (Vec.new<f64>(), Vec.new<f64>(), Vec.new<f64>())
+                let half = std.f64.sqrt(0.5)
+                for i in 0u64..576 { let (a, b) = (spectra[g * 2][i], spectra[g * 2 + 1][i]); m.push((a + b) * half); d.push((a - b) * half) }
+                for b in 0u64..widths.len() { t.push(std.num.min(allowed[g * 2][b], allowed[g * 2 + 1][b])) }
+                apart += effort(spectra[g * 2], allowed[g * 2], widths) + effort(spectra[g * 2 + 1], allowed[g * 2 + 1], widths)
+                joined += effort(m, t, widths) + effort(d, t, widths)
+                mixed.push(m); mixed.push(d); both.push(t.clone()); both.push(t)
+            }
+            if joined < apart { mid = true; spectra = move mixed; allowed = move both }
+        }
+        let laid = Vec.new<Laid>()
+        let (bits, kind): (u64, u64) = (0, 0)
+        // A frame too heavy for the norm lets a little more error through.
+        while true {
+            laid.clear()
+            bits = 0
+            let fits = true
+            for g in 0..grains { for c in 0..channels { let l = w.lay(spectra[g * channels + c], allowed[g * channels + c], kinds[g]); bits += l.bits; if l.bits > 4095 { fits = false }; laid.push(l) } }
+            kind = 1
+            while kind < 14 && (w.room(kind) < 6 + side || (w.room(kind) - 6 - side + spare) * 8 < bits) { kind += 1 }
+            if fits && (w.room(kind) - 6 - side + spare) * 8 >= bits { break }
+            for a in 0u64..allowed.len() { for b in 0u64..allowed[a].len() { allowed[a][b] *= 1.6 } }
+        }
+        let b = HighOut.new()
+        b.put(spare, if first { 9 } else { 8 })
+        b.put(0, if first { if channels == 1 { 5 } else { 3 } } else { channels })
+        if first { b.put(0, 4 * channels) }
+        let data = HighOut.new()
+        for l in laid { w.describe(l, mut b); let from = data.size(); w.write(l, mut data); if data.size() - from != l.bits { fail bad("the MP3 writer miscounted") } }
+        let head = w.header(kind, channels, mid, true)
+        head.push(0); head.push(0)
+        head.push_bytes(b.done())
+        let sum = mp3_sum(head, side)
+        head[4] = (sum >> 8).to_u8(); head[5] = (sum & 255).to_u8()
+        let slot = w.room(kind) - 6 - side
+        main.push_bytes(data.done())
+        sent += slot
+        heads.push(Framed { head, slot })
+        // What this frame leaves is for the next one, as far back as it may ask.
+        spare = std.num.min(sent - main.len(), most)
+        while main.len() < sent - spare { main.push(0) }
+    }
+    while main.len() < sent { main.push(0) }
+    let tag = w.tag(channels, count, frames, heads, 576 * grains)
+    let (out, at) = (Vec.new<u8>(), 0u64)
+    out.push_bytes(tag)
+    for h in heads { out.push_bytes(h.head); out.push_bytes(main.view_of()[at..at + h.slot]); at += h.slot }
+    out
+}
+
+// A first frame without sound: how many follow, where the sound begins and ends.
+priv fn Mp3Writer.tag(w: Mp3Writer, channels: u64, count: u64, frames: u64, heads: Vec<Framed>, long: u64) -> Vec<u8> {
+    let side = if w.first { if channels == 1 { 17u64 } else { 32 } } else if channels == 1 { 9 } else { 17 }
+    let kind: u64 = 1
+    while kind < 14 && w.room(kind) < 4 + side + 156 { kind += 1 }
+    let size = w.room(kind)
+    let places = Vec.new<u64>()
+    let whole = size
+    for h in heads { places.push(whole); whole += h.head.len() + h.slot }
+    let t = std.bytes.Bytes.new()
+    t.push_bytes(w.header(kind, channels, false, false))
+    for _ in 0..side { t.push_byte(0) }
+    t.push_str("Xing")
+    t.push_u32_be(15)
+    t.push_u32_be(count.to_u32())
+    t.push_u32_be(whole.to_u32())
+    for i in 0u64..100 { t.push_byte((places[i * count / 100] * 255 / whole).to_u8()) }
+    t.push_u32_be(80)
+    // Readers only trust the delays that follow this word.
+    t.push_str("LAME-like")
+    for _ in 0u64..12 { t.push_byte(0) }
+    let (late, rest) = (528u64, count * long - 528 - frames)
+    t.push_u24_be((late << 12 | rest).to_u32())
+    while t.len() < size { t.push_byte(0) }
+    std.bytes.Bytes.into_vec(move t)
+}

@@ -1,0 +1,991 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the robot adds to the program of a play (docs/PLAY.md), just before its
+// `return __live(`. It decides nothing: it obeys, and tells what the game does.
+//
+// Orders, all written `robot VERB …`; the answer comes at the end of the next step:
+//   state NAME              st KEY VALUE for each score, attribute, tool and value; pos X Y Z ALIVE JUMP HEALTH
+//   things                  thing KIND ID PATH GROUP HEARD X Y Z HX HY HZ RANGE SOLID SEEN MARK
+//                           MARK: an arrow, a sign or an outline shows it through the walls
+//                           KIND: t contact, c ClickDetector, p ProximityPrompt
+//                           sgn PATH X Y Z TEXT for each text that the map shows: a sign, or the words of a prompt
+//   map                     wall FORM CLIMB ROUGH X Y Z R1…R9 HX HY HZ PATH for each solid part
+//                           blink, the same and ID, for a slab that is there, then away, then there
+//   route                   mile ID PATH HEARD X Y Z HX HY HZ SOLID for each part that can be a step of a track
+//   foes NAME               foe ID PATH HEALTH X Y Z HX HY HZ for each living body that is not a player, and
+//                           blade TOOL for each tool of this player whose contact the game listens to
+//   view                    pane, as `wall`, for each part that hides what is behind it
+//   lost                    unborn NAME CLASS SPARE for each part or model that a script made and never placed; SPARE 1: a copy of one that stands on the map
+//   screen                  but ID PATH CLASS HEARD LOOK SCROLL INSIDE for each button that the window has, and
+//                           gad KIND PATH HEARD X Y W H PARKED TEXT ID for each button (b) and text (t) that is
+//                           switched on, in the window or not; PARKED: the panel around it is out of the window
+//   gadgets NAME            the lines `gad` for the screen of this player
+//   words NAME              box PATH TEXT for each field where this player can write
+//   type NAME PATH TEXT, hurt NAME    a player writes there and validates; a player loses half of its life
+//   count                   many KEY N UNDER HOME for each kind of object that scripts made and that is in the game, and
+//                           for each function that listens more than once to the same event; then `counted`.
+//                           KEY: `o|FILE:LINE|CLASS|NAME` or `c|FILE:LINE|EVENT|OWNER|NUMBER`; UNDER: the kind that holds it
+//   remotes                 rem N KIND PATH for each remote that the server listens to
+//   hit NAME ID TIMES       contact, click or prompt, without looking at the distance
+//   walk NAME X Y Z         put the character there
+//   off NAME ID             the contact ends
+//   fire NAME N CALL PLACE VALUE TIMES    a client that lies, see `lie`
+//   slab ID                 this part blinks, see `blink`
+//   blade NAME TOOL ID      the tool in the hand meets this body, if it is near
+//   tool NAME TOOL, give NAME KEY AMOUNT, buy NAME ID [again], reset NAME
+//   act VERB NAME REST      an action of a play, or one of those of acts.blood
+//
+// Without an order, after each step:
+//   chg WHAT SIDE PATH KEY CLASS LIST VALUE    what changed; WHAT: g screen, w world, v value, o other
+//   call N CALL COUNT TEXT WORDS  a script of a player called this remote; WORDS: its values, for `send`
+//   bad TEXT                the action of a play that could not be done
+//   odd VERB TEXT           the order of the robot that could not be done
+//   rerr N TEXT             the server failed while it answered
+//   store                   the game uses a data store
+//   mute WHY PATH           a sound was played and nobody can hear it: empty, zero, nowhere
+namespace robot
+
+priv const PROBE: str = r##"
+;(function()
+	local lines, wanted = {}, {}
+	local actions, locate = __actions, __locate
+	local function line(...) table.insert(lines, table.concat({ ... }, "\t")) end
+	local function clean(s, most)
+		s = string.gsub(rawTostring(s), "%c", " ")
+		most = most or 160
+		if #s <= most then return s end
+		-- Never in the middle of a letter.
+		while most > 0 and string.byte(s, most + 1) >= 128 and string.byte(s, most + 1) < 192 do most -= 1 end
+		return string.sub(s, 1, most)
+	end
+	local function num(v) return string.format("%.9g", v) end
+	local function word(v)
+		if typeof(v) == "number" then return string.format("%.17g", v) end
+		return clean(v)
+	end
+	-- `Arena/Coin[2]`: the second child of this name.
+	local ranks = {}
+	local function named(item)
+		local parent = item[1].parent
+		if not parent then return clean(item[1].name) end
+		local rank = ranks[parent]
+		if not rank then
+			rank = {}
+			local count = {}
+			for _, other in parent[1].children do
+				local name = other[1].name
+				count[name] = (count[name] or 0) + 1
+				rank[other] = count[name]
+			end
+			ranks[parent] = rank
+		end
+		local n = rank[item] or 1
+		return n > 1 and clean(item[1].name) .. "[" .. n .. "]" or clean(item[1].name)
+	end
+	local function pathOf(item, top)
+		local out, up = named(item), item[1].parent
+		while up and up ~= root and up ~= top and up[1].class ~= "PlayerGui" do
+			out, up = named(up) .. "/" .. out, up[1].parent
+		end
+		return out
+	end
+	local function listened(data, key)
+		local sig = data.events and data.events[key]
+		return sig ~= nil and (#sig.list > 0 or #sig.waiting > 0)
+	end
+	local function bodyOf(who)
+		local body = who and who.Character
+		return body, body and body:FindFirstChildOfClass("Humanoid"), body and body:FindFirstChild("HumanoidRootPart")
+	end
+
+	-- What still moves after twelve steps where nobody asked for anything is the life of the
+	-- game, and no answer: a cloud, a wave, a lamp. It is told no more. Words, sums and what
+	-- comes or goes are always told.
+	local hush, still = setmetatable({}, { __mode = "k" }), 0
+	local function living(item, key)
+		if key == "Text" or key == "Parent" or key == "Enabled" or key == "Visible" or string.sub(key, 1, 1) == "@" or item[1].info.is.ValueBase then return end
+		local own = hush[item]
+		if not own then
+			own = {}
+			hush[item] = own
+		end
+		if own[key] ~= true then own[key] = (own[key] or 0) + 1 end
+		if own[key] == 12 then own[key] = true end
+	end
+	-- Everything that changes, once per step for each element and key.
+	local notes, noted, room = {}, {}, 4000
+	local function note(item, key)
+		local data = item[1]
+		if data.body or data.info.is.Humanoid or data.info.is.InputObject or data.info.is.Mouse or data.info.is.Camera or data.info.is.Player then return end
+		local mine, own = noted[item], hush[item]
+		if own and own[key] == true then return end
+		if not mine then
+			mine = {}
+			noted[item] = mine
+		end
+		if mine[key] or room == 0 then return end
+		mine[key] = true
+		room -= 1
+		table.insert(notes, { item, key, here and here.who and "c" or "s", data.parent, side or false })
+	end
+	-- A sound that nobody hears. A music may begin at zero and rise.
+	local low, muted = {}, {}
+	local function mute(item, why)
+		if muted[item] then return end
+		muted[item] = true
+		line("mute", why, pathOf(item))
+	end
+	local function heardSound(item)
+		local id = item.SoundId
+		if id == "" or id == "rbxassetid://0" or id == "rbxassetid://" then mute(item, "empty")
+		elseif not item[1].inGame then mute(item, "nowhere")
+		elseif item.Volume <= 0 then low[item] = low[item] or clock end
+	end
+	local function hearLow()
+		for item, since in low do
+			if item[1].locked or item.Volume > 0 then low[item] = nil
+			elseif clock - since > 5 then low[item] = nil mute(item, "zero") end
+		end
+	end
+	-- What the scripts of the server make: placed one day, copied, or forgotten.
+	local made = {}
+	-- All that scripts made and did not destroy, with the line that made it; then
+	-- each function that listens, and to what.
+	local alive, birth, links, ownerOf = {}, setmetatable({}, { __mode = "k" }), {}, setmetatable({}, { __mode = "k" })
+	local plainMake, plainCopy = make, copy
+	make = function(name, title, parent)
+		local item = plainMake(name, title, parent)
+		local is = item[1].info.is
+		if here and not here.lies then
+			-- The line is read now: it is no longer on the stack later.
+			birth[item] = where() or here.path
+			table.insert(alive, item)
+		end
+		if here and not here.who and (is.BasePart or is.Model) and #made < 20000 then table.insert(made, item) end
+		return item
+	end
+	copy = function(item, ...)
+		item[1].robotCopied = true
+		local out = plainCopy(item, ...)
+		-- The copy of something that stands on the map: a spare one, maybe.
+		if out and item[1].inWorld then out[1].robotSpare = true end
+		return out
+	end
+	local function tellLost()
+		for _, item in made do
+			local data = item[1]
+			if not data.parent and not data.locked and not data.robotHome and not data.robotCopied and not data.body then line("unborn", clean(data.name), data.class, data.robotSpare and 1 or 0) end
+		end
+	end
+
+	local plainEvent, plainConnect = event, S.Connect
+	event = function(data, key)
+		local sig = plainEvent(data, key)
+		if not ownerOf[sig] then ownerOf[sig] = { data, key } end
+		return sig
+	end
+	S.Connect = function(sig, fn)
+		local link = plainConnect(sig, fn)
+		if here and not here.lies and ownerOf[sig] then table.insert(links, { link, ownerOf[sig], where() or here.path }) end
+		return link
+	end
+	-- `Coin12`, `Coin_7` and a name made by chance are one kind.
+	local function kindName(name)
+		name = string.gsub(name, "{?%x+%-%x+%-%x+[%x%-]*}?", "*")
+		name = string.gsub(name, "[_ ]*%d+", "")
+		return clean(name == "" and "*" or name, 60)
+	end
+	-- The file of the project, as the window names it.
+	local sources = {}
+	local function source(place)
+		local path, number = string.match(place, "^(.-):(%d+)$")
+		return path and sources[path] and sources[path] .. ":" .. number or place
+	end
+	local function tellCount()
+		local order, many, under, home = {}, {}, {}, {}
+		local function add(key, above, place)
+			if not many[key] then
+				many[key] = 0
+				table.insert(order, key)
+			end
+			many[key] += 1
+			under[key], home[key] = above, place
+		end
+		local function keyOf(item) return birth[item] and table.concat({ "o", source(birth[item]), item[1].class, kindName(item[1].name) }, "|") or "" end
+		local left = {}
+		for _, item in alive do
+			local data = item[1]
+			if data.locked then continue end
+			table.insert(left, item)
+			if data.inGame and not data.body and data.parent then add(keyOf(item), keyOf(data.parent), data.parent) end
+		end
+		alive, left = left, {}
+		for _, one in links do
+			local link, owner = one[1], one[2][1]
+			if not link.Connected or link.ctx and link.ctx.dead or owner.locked then continue end
+			table.insert(left, one)
+			if owner.inGame then add(table.concat({ "c", source(one[3]), one[2][2], clean(owner.name, 60), owner.born }, "|"), "", false) end
+		end
+		links = left
+		table.sort(order)
+		for _, key in order do
+			if many[key] > 1 or string.sub(key, 1, 1) == "o" then line("many", key, many[key], under[key], home[key] and pathOf(home[key]) or "") end
+		end
+		line("counted")
+	end
+
+	local plainChanged, plainEmit, plainPost, plainCall = changed, emit, post, call
+	local function heardChange(item, data, key)
+		if key == "Parent" and data.parent then data.robotHome = true end
+		note(item, key)
+		return plainChanged(item, data, key)
+	end
+	emit = function(item, key, ...)
+		if key == "AttributeChanged" then note(item, "@" .. rawTostring((...)))
+		elseif key == "Played" and item[1].info.is.Sound then heardSound(item) end
+		return plainEmit(item, key, ...)
+	end
+
+	-- A value of a call as one word, and back. What cannot be written is `?`.
+	local http = service("HttpService")
+	local function packed(s) return (string.gsub(s, "[%%%s%c]", function(c) return string.format("%%%02X", string.byte(c)) end)) end
+	local function unpacked(s) return (string.gsub(s, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)) end
+	local function fullPath(item)
+		local out, up = named(item), item[1].parent
+		while up and up ~= root do out, up = named(up) .. "/" .. out, up[1].parent end
+		return out
+	end
+	local function token(v)
+		local kind = typeof(v)
+		if v == nil or kind == "boolean" then return rawTostring(v) end
+		if kind == "number" then return v ~= v and "nan" or math.abs(v) == math.huge and (v > 0 and "inf" or "-inf") or string.format("%.17g", v) end
+		if kind == "string" then return '"' .. packed(v) .. '"' end
+		if isInstance(v) then return "<" .. packed(fullPath(v)) .. ">" end
+		if kind == "Vector3" then return string.format("vec(%.9g,%.9g,%.9g)", v.X, v.Y, v.Z) end
+		if kind == "table" then
+			local ok, text = pcall(function() return http:JSONEncode(v) end)
+			if ok then return packed(text) end
+		end
+		return "?"
+	end
+	local function untoken(s)
+		if s == "nil" then return nil elseif s == "true" then return true elseif s == "false" then return false
+		elseif s == "nan" then return 0 / 0 elseif s == "inf" then return math.huge elseif s == "-inf" then return -math.huge end
+		local first = string.sub(s, 1, 1)
+		if first == '"' then
+			local text, times = string.match(s, '^"(.*)"%*(%d+)$')
+			if text then return string.rep(unpacked(text), tonumber(times)) end
+			return unpacked(string.sub(s, 2, -2))
+		end
+		if first == "<" then
+			local path = unpacked(string.sub(s, 2, -2))
+			if path == "Workspace" then return workspaceItem end
+			return locate(workspaceItem, string.sub(s, 2, -2)) or error("nothing is named " .. path)
+		end
+		if first == "[" or first == "{" then return http:JSONDecode(unpacked(s)) end
+		local x, y, z = string.match(s, "^vec%((.-),(.-),(.-)%)$")
+		if x then return vec(untoken(x), untoken(y), untoken(z)) end
+		return tonumber(s) or error("the value " .. s .. " cannot be sent")
+	end
+
+	-- The remotes, and what honest scripts say to them.
+	local remotes, numberOf, calls, callOf = {}, {}, {}, {}
+	local function remoteNumber(item)
+		if not numberOf[item] then
+			table.insert(remotes, item)
+			calls[#remotes] = {}
+			numberOf[item] = #remotes
+		end
+		return numberOf[item]
+	end
+	local function eachRemote(fn)
+		for _, item in base.GetDescendants(root) do
+			local is = item[1].info.is
+			if is.RemoteEvent or is.UnreliableRemoteEvent or is.RemoteFunction then
+				local found = fn(item, item[1])
+				if found then return item end
+			end
+		end
+		return nil
+	end
+	local function heardCall(item, ...)
+		if not item then return end
+		local n, args = remoteNumber(item), table.pack(...)
+		local words = {}
+		for i = 1, args.n do words[i] = isInstance(args[i]) and "<" .. pathOf(args[i]) .. ">" or describe(args[i], 1) end
+		local said = clean(table.concat(words, ", "), 300)
+		local list = calls[n]
+		local found
+		for i, one in list do if one.said == said then found = i break end end
+		if not found then
+			if #list >= 40 then return end
+			table.insert(list, { said = said, args = args })
+			found = #list
+		end
+		for i = 1, args.n do words[i] = token(args[i]) end
+		line("call", n, found, args.n, said, table.concat(words, " "))
+	end
+	post = function(sig, who, ...)
+		if who == nil and here and here.who and not here.lies then
+			local item = callOf[sig] or eachRemote(function(_, data) return data.events and data.events.OnServerEvent == sig end)
+			callOf[sig] = item
+			heardCall(item, select(2, ...))
+		end
+		return plainPost(sig, who, ...)
+	end
+	call = function(back, ...)
+		if here and here.who and not here.lies and isInstance((...)) and (...)[1].class == "Player" then
+			heardCall(eachRemote(function(_, data) return data.callbacks and data.callbacks.OnServerInvoke == back end), select(2, ...))
+		end
+		return plainCall(back, ...)
+	end
+	local stores = service("DataStoreService")[1].info.methods
+	for _, name in { "GetDataStore", "GetOrderedDataStore", "GetGlobalDataStore" } do
+		local plain = stores[name]
+		stores[name] = function(...)
+			if not wanted.stored then line("store") end
+			wanted.stored = true
+			return plain(...)
+		end
+	end
+
+	local function person(name)
+		return players:FindFirstChild(name) or error("no player is named " .. rawTostring(name))
+	end
+	local function tellState(name)
+		local who = players:FindFirstChild(name)
+		if not who then return end
+		local board = child(who[1], "leaderstats")
+		for _, item in board and board[1].children or {} do
+			if item[1].info.is.ValueBase then line("st", "s:" .. clean(item[1].name), word(item.Value)) end
+		end
+		if who.Team then line("st", "p:Team", clean(who.Team.Name)) end
+		local names = {}
+		for key in dataOf(who).attrs or {} do table.insert(names, key) end
+		table.sort(names)
+		for _, key in names do line("st", "a:" .. clean(key), word(who[1].attrs[key])) end
+		local body, human, lead = bodyOf(who)
+		-- Everything that the player holds, except the screens.
+		local held = {}
+		for _, item in who[1].children do
+			if item[1].class ~= "PlayerGui" and item[1].class ~= "PlayerScripts" then
+				table.insert(held, item)
+				local below = base.GetDescendants(item)
+				table.move(below, 1, #below, #held + 1, held)
+			end
+		end
+		-- How many tools of each name.
+		local tools, count = {}, {}
+		local function tool(name)
+			if not count[name] then table.insert(tools, name) end
+			count[name] = (count[name] or 0) + 1
+		end
+		for _, item in held do
+			local data = item[1]
+			if data.class == "Tool" and data.parent[1].class == "Backpack" then tool(clean(data.name))
+			elseif data.info.is.ValueBase and data.parent ~= board and data.class ~= "ObjectValue" then line("st", "v:" .. pathOf(item, who), word(item.Value)) end
+		end
+		for _, item in body and body[1].children or {} do
+			if item[1].class == "Tool" then tool(clean(item[1].name)) end
+		end
+		for _, name in tools do line("st", "t:" .. name, rawTostring(count[name])) end
+		if human then
+			for _, key in { "WalkSpeed", "JumpPower", "JumpHeight", "MaxHealth" } do line("st", "h:" .. key, word(human[key])) end
+		end
+		if lead then
+			local p = lead.Position
+			local jump = human and (human.UseJumpPower and human.JumpPower * human.JumpPower / (2 * workspaceItem.Gravity) or human.JumpHeight) or 0
+			line("pos", num(p.X), num(p.Y), num(p.Z), human and human.Health > 0 and 1 or 0, num(jump), num(human and human.Health or 0))
+		end
+	end
+	-- The box around a part, along the axes of the world.
+	local function boxOf(item)
+		local m, s = item.CFrame, item.Size / 2
+		return m.Position, vec(math.abs(m[4]) * s.X + math.abs(m[5]) * s.Y + math.abs(m[6]) * s.Z,
+			math.abs(m[7]) * s.X + math.abs(m[8]) * s.Y + math.abs(m[9]) * s.Z, math.abs(m[10]) * s.X + math.abs(m[11]) * s.Y + math.abs(m[12]) * s.Z)
+	end
+	local function around(list)
+		local low, high
+		for _, item in list do
+			local p, h = boxOf(item)
+			local a, b = p - h, p + h
+			low = low and vec(math.min(low.X, a.X), math.min(low.Y, a.Y), math.min(low.Z, a.Z)) or a
+			high = high and vec(math.max(high.X, b.X), math.max(high.Y, b.Y), math.max(high.Z, b.Z)) or b
+		end
+		if not low then return nil end
+		return (low + high) / 2, (high - low) / 2
+	end
+	-- The box of a model that did not move is the one of the last time.
+	local boxes = {}
+	local function boxOfModel(model)
+		local first = base.FindFirstChildWhichIsA(model, "BasePart", true)
+		if not first then return nil end
+		local old, at, count = boxes[model], first.CFrame, #model[1].children
+		if not old or old.at ~= at or old.count ~= count then
+			local p, h = around(partsOf(model))
+			old = { at = at, count = count, p = p, h = h }
+			boxes[model] = old
+		end
+		return old.p, old.h
+	end
+	local known = {}
+	-- A small model is one object, whatever its number of parts.
+	local whole = {}
+	local function groupOf(item)
+		local up = item[1].parent
+		if not up or up == workspaceItem or not up[1].info.is.Model then return item end
+		if whole[up] == nil then
+			local _, h = boxOfModel(up)
+			whole[up] = h ~= nil and math.max(h.X, h.Y, h.Z) <= 8
+		end
+		return whole[up] and up or item
+	end
+	local function visible(item)
+		if item[1].part then return item.Transparency < 1 or base.FindFirstChildWhichIsA(item, "FaceInstance") ~= nil end
+		for _, part in partsOf(item) do if part.Transparency < 1 then return true end end
+		-- A place without any part, such as an Attachment: its prompt is drawn.
+		return not item[1].info.is.Model
+	end
+	-- The objects that are shown through the walls.
+	local marked = {}
+	local function findMarks()
+		marked = {}
+		local function add(item) if isInstance(item) then marked[groupOf(item)] = true end end
+		local homes = { workspaceItem }
+		for _, who in players:GetPlayers() do table.insert(homes, who) end
+		for _, home in homes do
+			for _, item in base.GetDescendants(home) do
+				local data = item[1]
+				if data.class == "Highlight" and item.Enabled then
+					local host = item.Adornee or data.parent
+					add(host)
+				elseif data.class == "BillboardGui" and item.Enabled and item.AlwaysOnTop then
+					local host = item.Adornee or data.parent
+					if host and host[1].info.is.Attachment then host = host[1].parent end
+					add(host)
+				elseif data.class == "Beam" and item.Enabled then
+					for _, tip in { item.Attachment0, item.Attachment1 } do if tip then add(tip[1].parent) end end
+				end
+			end
+		end
+	end
+	local function tellThing(kind, item, target, heard, range)
+		local p, h
+		if target[1].part then p, h = boxOf(target)
+		elseif target[1].info.is.Attachment then p, h = target.WorldPosition, vec(0, 0, 0)
+		elseif target[1].info.is.Model then p, h = boxOfModel(target) end
+		if not p then return end
+		known[item[1].born] = item
+		line("thing", kind, item[1].born, pathOf(target, workspaceItem), pathOf(groupOf(target), workspaceItem), heard and 1 or 0,
+			num(p.X), num(p.Y), num(p.Z), num(h.X), num(h.Y), num(h.Z), num(range), target[1].part and target.CanCollide and 1 or 0, visible(groupOf(target)) and 1 or 0, (marked[groupOf(target)] or marked[target]) and 1 or 0)
+	end
+	-- What is written in the map, and where.
+	local function tellSign(item, host)
+		if host and host[1].info.is.Attachment then host = host[1].parent end
+		if not host or not host[1].inWorld or holder(host) then return end
+		local p
+		if host[1].part then p = host.Position elseif host[1].info.is.Model then p = boxOfModel(host) end
+		if not p then return end
+		local words = item[1].class == "ProximityPrompt" and item.ObjectText .. " " .. item.ActionText or item.Text
+		if string.find(words, "%S") then line("sgn", pathOf(host, workspaceItem), num(p.X), num(p.Y), num(p.Z), clean(words, 300)) end
+	end
+	local function tellThings()
+		local prompts = service("ProximityPromptService")[1]
+		findMarks()
+		for _, item in base.GetDescendants(workspaceItem) do
+			local data = dataOf(item)
+			if data.info.is.TextLabel or data.info.is.TextButton then
+				local up = data.parent
+				while up and not up[1].info.is.LayerCollector do up = up[1].parent end
+				if up and up.Enabled and shown(item) then tellSign(item, up.Adornee or up[1].parent) end
+			end
+			if data.part then
+				if not data.body and listened(data, "Touched") and item.CanTouch and not holder(item) then tellThing("t", item, item, true, 0) end
+			elseif data.class == "ClickDetector" and data.parent ~= workspaceItem and item.MaxActivationDistance > 0 then
+				tellThing("c", item, data.parent, listened(data, "MouseClick") or listened(data, "mouseClick") or listened(data, "MouseHoverEnter") or listened(data, "RightMouseClick"), item.MaxActivationDistance)
+			elseif data.class == "ProximityPrompt" and data.parent ~= workspaceItem and item.Enabled and not holder(item) then
+				tellSign(item, data.parent)
+				tellThing("p", item, data.parent, listened(data, "Triggered") or listened(data, "TriggerEnded") or listened(data, "PromptButtonHoldEnded") or listened(prompts, "PromptTriggered"), item.MaxActivationDistance)
+			end
+		end
+	end
+	local function wallLine(word, item)
+		local data = item[1]
+		local m, s, is = item.CFrame, item.Size / 2, data.info.is
+		local form = is.WedgePart and 3 or is.CornerWedgePart and 4 or data.info.props.Shape and item.Shape.Value or 1
+		local cells = { word, form, is.TrussPart and 1 or 0, is.TriangleMeshPart and 1 or 0 }
+		for i = 1, 12 do table.insert(cells, num(m[i])) end
+		for _, v in { num(s.X), num(s.Y), num(s.Z), pathOf(item, workspaceItem), math.floor(item.Color.R * 255 + 0.5) * 65536 + math.floor(item.Color.G * 255 + 0.5) * 256 + math.floor(item.Color.B * 255 + 0.5) } do table.insert(cells, v) end
+		table.insert(lines, table.concat(cells, "\t"))
+	end
+	local function tellView()
+		for _, item in parts do
+			local data = item[1]
+			if not data.body and data.inWorld and not data.locked and item.Transparency < 0.4 then wallLine("pane", item) end
+		end
+	end
+	local function tellMap()
+		local ground = workspaceItem:FindFirstChildOfClass("Terrain")
+		if ground then
+			local data = dataOf(ground)
+			if data.props.SmoothGrid or data.common and data.common.SmoothGrid then line("terrain") end
+		end
+		-- What these move is not simulated: the map is then not sure.
+		for _, item in base.GetDescendants(workspaceItem) do
+			local is = item[1].info.is
+			if (is.PrismaticConstraint or is.CylindricalConstraint or is.HingeConstraint or is.BodyMover or is.AlignPosition or is.LinearVelocity or is.VehicleSeat) and not holder(item) then line("mover") break end
+		end
+		for _, item in parts do
+			local data = item[1]
+			if data.body or not data.inWorld or data.locked then continue end
+			if data.robotSlab then
+				-- To stand on, when it is there. A door that opens and closes stops nobody for long.
+				local s = item.Size
+				if s.Y <= 3 and math.min(s.X, s.Z) >= 2 then wallLine("blink", item) lines[#lines] ..= "\t" .. number(item) end
+			elseif item.CanCollide then wallLine("wall", item) end
+		end
+	end
+	-- The places that a track can have: what hears a contact, and what has the name of
+	-- a step, of a start or of an end, even when the game only looks where players stand.
+	local stepWords = { "check", "stage", "etape", "gate", "porte", "cp", "ring", "anneau", "flag", "drapeau", "goal", "arriv", "finish", "end", "fin", "start", "depart", "grid", "grille", "level", "niveau", "lap", "palier", "but" }
+	local function stepName(name)
+		for first in string.gmatch(string.gsub(name, "(%l)(%u)", "%1 %2"), "%a+") do
+			first = string.lower(first)
+			for _, w in stepWords do if first == w or #w > 4 and string.sub(first, 1, #w) == w then return true end end
+		end
+		return false
+	end
+	local function tellRoute()
+		local room = 400
+		for _, item in parts do
+			local data = item[1]
+			if room == 0 or data.body or data.locked or not data.inWorld or holder(item) then continue end
+			local heard = listened(data, "Touched") and item.CanTouch
+			-- `Checkpoints/3`, and the parts of a model `Checkpoint3`: the place is the model.
+			local up, place = data.parent, item
+			if up == workspaceItem or not up then up = nil end
+			local named = stepName(data.name) or up and string.match(data.name, "^%d+$") and stepName(up[1].name)
+			if not named and up and up[1].class == "Model" and stepName(up[1].name) then named, place = true, up end
+			if not named and not heard then continue end
+			room -= 1
+			known[data.born] = item
+			local p, h = boxOf(item)
+			line("mile", data.born, pathOf(place, workspaceItem), heard and 1 or 0, num(p.X), num(p.Y), num(p.Z), num(h.X), num(h.Y), num(h.Z), item.CanCollide and 1 or 0)
+		end
+	end
+	-- Those who can be fought: a body with a life, which is not one of a player.
+	local function tellFoes(name)
+		for _, item in base.GetDescendants(workspaceItem) do
+			local data = item[1]
+			if not data.info.is.Humanoid or not data.parent or players:GetPlayerFromCharacter(data.parent) or item.Health <= 0 then continue end
+			local p, h = boxOfModel(data.parent)
+			-- It walks: where it is now, and not where its first part was.
+			local lead = data.parent:FindFirstChild("HumanoidRootPart") or data.parent.PrimaryPart
+			if not p then continue end
+			if lead then p = lead.Position end
+			known[data.parent[1].born] = data.parent
+			line("foe", data.parent[1].born, pathOf(data.parent, workspaceItem), num(item.Health), num(p.X), num(p.Y), num(p.Z), num(math.min(h.X, 20)), num(math.min(h.Y, 20)), num(math.min(h.Z, 20)))
+		end
+		local who = players:FindFirstChild(name)
+		for _, home in { who and who:FindFirstChildOfClass("Backpack") or false, who and who.Character or false } do
+			for _, tool in home and home[1].children or {} do
+				if tool[1].class ~= "Tool" then continue end
+				for _, part in partsOf(tool) do if listened(part[1], "Touched") then line("blade", clean(tool[1].name)) break end end
+			end
+		end
+	end
+	-- The blade of a tool meets this body, when it is near enough for an arm.
+	local function blade(name, title, target)
+		local who = person(name)
+		local body, _, lead = bodyOf(who)
+		local foe = known[tonumber(target)] or locate(workspaceItem, unpacked(target)) or error("nobody is named " .. target)
+		local tool = body and child(body[1], title) or error(name .. " does not hold " .. title)
+		local his = foe:FindFirstChild("HumanoidRootPart") or foe.PrimaryPart or partsOf(foe)[1]
+		if not lead or not his or (his.Position - lead.Position).Magnitude - his.Size.Magnitude / 2 > 8 then return end
+		for _, part in partsOf(tool) do plainEmit(part, "Touched", his) plainEmit(his, "Touched", part) end
+	end
+	local function tellScreen()
+		local ids = {}
+		local within = {}
+		for id, item in numbered do
+			if id >= 1000000000 and not item[1].locked and item[1].info.is.GuiObject then
+				table.insert(ids, id)
+				-- Its own drawings do not hide a button, even when they are larger.
+				local up = item[1].parent
+				while up and up[1].info.is.GuiObject do
+					if up[1].info.is.GuiButton then
+						within[up] = within[up] or {}
+						table.insert(within[up], id)
+					end
+					up = up[1].parent
+				end
+			end
+		end
+		table.sort(ids)
+		for _, id in ids do
+			local item = numbered[id]
+			local data = item[1]
+			local heard = data.info.is.TextBox
+			for _, key in { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "InputBegan", "InputEnded", "TouchTap" } do heard = heard or listened(data, key) end
+			local look = data.info.is.GuiButton and read(item, data, "AutoButtonColor") ~= false and read(item, data, "Active") ~= false and read(item, data, "Interactable") ~= false
+			local up = data.parent
+			while up and up[1].class ~= "ScrollingFrame" and up[1].class ~= "PlayerGui" do up = up[1].parent end
+			line("but", id, pathOf(item), data.class, heard and 1 or 0, look and 1 or 0, up and up[1].class == "ScrollingFrame" and pathOf(up) or "", table.concat(within[item] or {}, ","))
+		end
+	end
+	-- Every button and text that is switched on, even where the window has nothing of it.
+	local function tellGadgets(name)
+		local who = name and players:FindFirstChild(name) or not name and players:GetPlayers()[1]
+		local gui = who and who:FindFirstChildOfClass("PlayerGui")
+		if not gui then return end
+		for _, item in base.GetDescendants(gui) do
+			local data = item[1]
+			local is = data.info.is
+			if not (is.GuiButton or is.TextLabel) or not shown(item) then continue end
+			local top, panel, list = data.parent, nil, false
+			while top and not top[1].info.is.LayerCollector do
+				if top[1].class == "ScrollingFrame" then list = true end
+				if top[1].info.is.GuiObject then panel = top end
+				top = top[1].parent
+			end
+			if list and not name or not top or not top[1].info.is.ScreenGui or not top.Enabled then continue end
+			local words = data.info.props.Text ~= nil and item.Text or ""
+			if is.TextLabel and (words == "" or item.TextTransparency >= 1) then continue end
+			local p, s = item.AbsolutePosition, item.AbsoluteSize
+			if not name and (s.X < 2 or s.Y < 2) then continue end
+			local heard = false
+			for _, key in { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "InputBegan", "InputEnded", "TouchTap" } do heard = heard or listened(data, key) end
+			local parked = false
+			if panel then
+				local q, z = panel.AbsolutePosition, panel.AbsoluteSize
+				parked = q.X + z.X <= 1 or q.Y + 58 + z.Y <= 1 or q.X >= screen.X - 1 or q.Y + 58 >= screen.Y - 1
+			end
+			line("gad", is.GuiButton and "b" or "t", pathOf(item), heard and 1 or 0, num(p.X), num(p.Y + 58), num(s.X), num(s.Y), parked and 1 or 0, clean(words), data.face and data.face.id or 0)
+		end
+	end
+	local function tellWords(name)
+		local who = players:FindFirstChild(name)
+		local gui = who and who:FindFirstChildOfClass("PlayerGui")
+		for _, item in gui and base.GetDescendants(gui) or {} do
+			if item[1].class == "TextBox" and shown(item) and item.TextEditable ~= false then line("box", pathOf(item), clean(item.Text .. " " .. item.PlaceholderText)) end
+		end
+	end
+	local function tellRemotes()
+		eachRemote(function(item, data)
+			if listened(data, "OnServerEvent") or data.callbacks and data.callbacks.OnServerInvoke then
+				line("rem", remoteNumber(item), data.info.is.RemoteFunction and "f" or "e", pathOf(item))
+			end
+			return false
+		end)
+	end
+
+	local function hit(name, id, times)
+		local who, item = person(name), known[tonumber(id)]
+		local body, human, lead = bodyOf(who)
+		if not item or item[1].locked or not item[1].inWorld or not human or human.Health <= 0 or not lead then return end
+		for _ = 1, tonumber(times) do
+			if item[1].part then
+				local tool = item[1].parent
+				if tool and tool[1].class == "Tool" and item.Name == "Handle" and not holder(tool) then human:EquipTool(tool) end
+				plainEmit(item, "Touched", lead)
+				plainEmit(lead, "Touched", item)
+				plainEmit(human, "Touched", item, lead)
+			elseif item[1].class == "ClickDetector" then
+				plainEmit(item, "MouseClick", who)
+				plainEmit(item, "mouseClick", who)
+			else
+				plainEmit(item, "PromptButtonHoldBegan", who)
+				plainEmit(item, "Triggered", who)
+				plainEmit(service("ProximityPromptService"), "PromptTriggered", item, who)
+				plainEmit(item, "TriggerEnded", who)
+			end
+		end
+	end
+	-- One wrong value in the place of a right one.
+	local lies = {
+		same = function(v) return v end, none = function() return nil end, nan = function() return 0 / 0 end, inf = function() return math.huge end,
+		minus = function() return -1000000 end, zero = function() return 0 end, half = function() return 0.5 end, huge = function() return 1000000000 end,
+		empty = function() return "" end, long = function() return string.rep("x", 20000) end, name = function() return "x" end, yes = function() return true end,
+		list = function() return {} end, deep = function() return { { Price = -1, Id = {} } } end, place = function() return vec(0 / 0, math.huge, 0) end, thing = function() return workspaceItem end,
+	}
+	local function fire(name, n, callNumber, place, value, times)
+		local who, item = person(name), remotes[tonumber(n)]
+		if not item or item[1].locked then return end
+		n, place = tonumber(n), tonumber(place)
+		local honest = calls[n][tonumber(callNumber)]
+		local args = honest and table.clone(honest.args) or { n = 0 }
+		if value == "cut" then args = { n = 0 }
+		elseif place > 0 then
+			args[place] = lies[value](args[place])
+			args.n = math.max(args.n, place)
+			-- An unknown remote often wants the name of a score, then a sum.
+			if not honest and place == 2 then
+				local board = child(who[1], "leaderstats")
+				args[1] = board and board[1].children[1] and board[1].children[1][1].name or "Coins"
+			end
+		end
+		local ctx = { path = "robot", who = who, dead = false, lies = true }
+		for _ = 1, tonumber(times) do
+			run(ctx, function()
+				if item[1].info.is.RemoteFunction then
+					local ok, why = pcall(function() return item:InvokeServer(table.unpack(args, 1, args.n)) end)
+					if not ok then line("rerr", n, clean(why, 300)) end
+				else
+					item:FireServer(table.unpack(args, 1, args.n))
+				end
+			end)
+		end
+	end
+	local function give(name, key, amount)
+		local who = person(name)
+		amount = tonumber(amount)
+		local kind, title = string.sub(key, 1, 1), string.sub(key, 3)
+		if kind == "a" then return who:SetAttribute(title, who:GetAttribute(title) + amount) end
+		if kind == "v" then
+			local item = who
+			for _, part in split(title, "/") do item = item and child(item[1], part) end
+			if item then item.Value += amount end
+			return
+		end
+		-- The kit monnaie keeps the money itself: its score is a copy.
+		local kit = service("ServerScriptService"):FindFirstChild("Monnaie")
+		if kit and kit[1].class == "ModuleScript" then
+			local money = require(kit)
+			if rawType(money) == "table" and money.give and (money.known == nil or money.known(title)) and money.give(who, amount, title) then return end
+		end
+		local item = child(child(who[1], "leaderstats")[1], title)
+		item.Value += amount
+	end
+	-- By the same function as `studio play`. `how`: "again" sends the last receipt once more.
+	local function buy(name, id, how)
+		local good, out = rawPcall(realm.sell, name, tonumber(id), how)
+		line("paid", id, good and out or "error")
+		if not good then error(out, 0) end
+	end
+	-- The order `at` turns the body at each call, and the small error of a turn
+	-- grows with the next ones. Here the body only moves, all its parts together.
+	local function walk(name, x, y, z)
+		local who = person(name)
+		local body, human, lead = bodyOf(who)
+		if not human or not lead or human.Health <= 0 or lead.Anchored then return end
+		local to = at3(vec(tonumber(x), tonumber(y), tonumber(z)))
+		if to.Y < workspaceItem.FallenPartsDestroyHeight then human.Health = 0 return end
+		-- The robot falls and jumps by its own count: the simulator does not do it again.
+		realm.calm(body, true)
+		local way = vec(to.X - lead.Position.X, 0, to.Z - lead.Position.Z)
+		human.MoveDirection = way.Magnitude > 0.01 and way.Magnitude < 20 and way.Unit or vec(0, 0, 0)
+		local from = lead.CFrame
+		for _, item in partsOf(body) do
+			local data = dataOf(item)
+			data.props.CFrame = item == lead and to or to * from:ToObjectSpace(item.CFrame)
+			-- A client that wrote on its own body has a copy: it moves too.
+			spread(item, data, "CFrame")
+			mark(item, data)
+			if data.watch or data.events then for _, key in { "CFrame", "Position" } do plainChanged(item, data, key) end end
+		end
+	end
+	-- This client calls the remote by itself, as `fire` does, with these values.
+	local function send(name, path, ...)
+		local who = person(name)
+		local item = locate(workspaceItem, path) or error("no remote is named " .. path)
+		local args = { n = select("#", ...) }
+		for i = 1, args.n do args[i] = untoken((select(i, ...))) end
+		local n = remoteNumber(item)
+		run({ path = "robot", who = who, dead = false, lies = true }, function()
+			if item[1].info.is.RemoteFunction then
+				local ok, why = pcall(function() return item:InvokeServer(table.unpack(args, 1, args.n)) end)
+				if not ok then line("rerr", n, clean(why, 300)) end
+			else item:FireServer(table.unpack(args, 1, args.n)) end
+		end)
+	end
+	-- This player writes in a field, then validates.
+	local function write(name, path, ...)
+		local who = person(name)
+		local item = as(who, function() return locate(who:FindFirstChildOfClass("PlayerGui"), path) or locate(workspaceItem, path) end) or error("no field is named " .. path)
+		local words = unpacked(table.concat({ ... }, " "))
+		run({ path = "robot", who = who, dead = false }, function()
+			item.Text = words
+			item:ReleaseFocus(true)
+		end)
+	end
+	local function hurt(name)
+		local _, human = bodyOf(person(name))
+		if human and human.Health > 0 then human.Health = math.min(human.Health, human.MaxHealth / 2) end
+	end
+	-- The line of a script of the game: its error, as any other. Else the robot could not do it.
+	local function failed(why)
+		local own = string.find(rawTostring(why), "^[^:]+/[^:]+:%d+: ") ~= nil
+		if own then log("@error " .. rawTostring(why)) end
+		return own
+	end
+	-- One action of a play. What fails there fails here, with its reason.
+	local function act(times, verb, name, rest)
+		local words = {}
+		if verb == "send" or verb == "go" or verb == "blade" or verb == "give" or verb == "endow" or verb == "type" then for _, one in split(rest, " ") do table.insert(words, one) end
+		elseif rest ~= "" then words[1] = rest end
+		local how = verb == "send" and send or verb == "go" and walk or verb == "blade" and blade or verb == "endow" and give or verb == "type" and write or verb == "hurt" and hurt or actions[verb]
+		if not how then line("bad", "no action is named " .. verb) return end
+		for _ = 1, tonumber(times) do
+			local ok, why = rawPcall(how, name, table.unpack(words))
+			if not ok then
+				if failed(why) then return end
+				return line("bad", clean(why, 300))
+			end
+		end
+	end
+	local verbs = {
+		-- Told by the robot, which counts: this part is there, then away, then there again.
+		slab = function(id)
+			local item = numbered[tonumber(id)]
+			if item then item[1].robotSlab = true end
+		end,
+		act = act, blade = blade, walk = walk, hit = hit, fire = fire, give = give, buy = buy,
+		off = function(name, id)
+			local _, _, lead = bodyOf(person(name))
+			local item = known[tonumber(id)]
+			if lead and item and not item[1].locked then
+				plainEmit(item, "TouchEnded", lead)
+				plainEmit(lead, "TouchEnded", item)
+			end
+		end,
+		tool = function(name, title)
+			local who = person(name)
+			local pack, body, human = who:FindFirstChildOfClass("Backpack"), bodyOf(who)
+			local tool = pack and child(pack[1], title) or body and child(body[1], title)
+			if not tool or not human then return end
+			if tool.Parent ~= body then human:EquipTool(tool) end
+			tool:Activate()
+			emit(tool, "Deactivated")
+		end,
+		reset = function(name)
+			local _, human = bodyOf(person(name))
+			if human then human.Health = 0 end
+		end,
+	}
+	local dumps = { { "state", tellState }, { "things", tellThings }, { "map", tellMap }, { "screen", function() tellScreen() tellGadgets() end }, { "gadgets", tellGadgets }, { "words", tellWords }, { "view", tellView }, { "lost", tellLost }, { "count", tellCount }, { "remotes", tellRemotes }, { "route", tellRoute }, { "foes", tellFoes } }
+
+	local function tellNotes()
+		-- Each one as it is for who made it.
+		local function tellNote(item, key, by, before)
+			local data = item[1]
+			local is = data.info.is
+			local up, list, mine = data.parent or before, 0, false
+			while up do
+				if up[1].class == "ScrollingFrame" then list = 1 end
+				if up[1].character then mine = true end
+				up = up[1].parent
+			end
+			if mine and not is.Tool then return end
+			local what = is.GuiBase and "g" or is.ValueBase and "v" or (is.BasePart or is.Model or is.Tool) and "w" or "o"
+			local value
+			if key == "Parent" then value = data.parent and "+" or "-"
+			elseif string.sub(key, 1, 1) == "@" then value = data.attrs and data.attrs[string.sub(key, 2)]
+			else value = data.props[key] end
+			line("chg", what, by, pathOf(item), clean(key), data.class, list, clean(value))
+		end
+		if still > 1 then for _, one in notes do living(one[1], one[2]) end end
+		for _, one in notes do
+			if one[5] and one[5].Parent then as(one[5], tellNote, table.unpack(one, 1, 4)) else tellNote(table.unpack(one, 1, 4)) end
+		end
+		notes, noted, room = {}, {}, 4000
+	end
+	function __robot(files)
+		sources = files or {}
+		local order, step, place = __live(files)
+		return function(verb, what, ...)
+			if verb ~= "robot" or what ~= "state" then still = -1 end
+			if verb ~= "robot" then return order(verb, what, ...) end
+			local act = verbs[what]
+			if not act then wanted[what] = { ... } return end
+			later(0, function(...)
+				local ok, why = rawPcall(act, ...)
+				if not ok then
+					if not failed(why) then line("odd", clean(what), clean(why, 300)) end
+				end
+			end, ...)
+		end, function(seconds)
+			-- The screens put their own function there when the first one is drawn.
+			if changed ~= heardChange then plainChanged, changed = changed, heardChange end
+			still += 1
+			step(seconds)
+			ranks = {}
+			tellNotes()
+			hearLow()
+			for _, dump in dumps do
+				if wanted[dump[1]] then
+					-- A screen is only on the side of its player.
+					local who = type(wanted[dump[1]][1]) == "string" and players:FindFirstChild(wanted[dump[1]][1])
+					if who then as(who, dump[2], table.unpack(wanted[dump[1]])) else dump[2](table.unpack(wanted[dump[1]])) end
+					wanted[dump[1]] = nil
+				end
+			end
+			for _, one in lines do say(one) end
+			lines = {}
+		end, place
+	end
+end)()
+return __robot("##
+
+/// A play that is open never rests, for the window that shows it: each loop without an
+/// end makes its 60 turns in every second, and every colour, angle and effect is told. The
+/// robot stays an hour in the game, and nobody looks. Here the loops slow down after ten
+/// seconds, as in `studio play`, to ten turns in a second and never less; those of a screen,
+/// that only draw, to five after thirty seconds; a screen makes 20 images, as a slow phone;
+/// and a part only says that it changed, and if it is solid.
+/// Each one keeps its number of lines: an error names the line of a script of the game.
+/// `brisk_tests.blood` fails when the engine no longer has one of these lines.
+pub const EASIER: [(str, str); 6] = [
+    ("\nrealm.rate = 60\n", "\nrealm.rate = 20\n"),
+    ("local function pace(turns, rate)\n\tif live then return 1 / rate end\n", "local function pace(turns, rate)\n\tif live then return turns > rate * 10 and (rate < 60 and turns > rate * 20 and 0.2 or 0.1) or 1 / rate end\n"),
+    ("\tif seconds < 0.5 and not live then\n", "\tif seconds < 0.5 then\n"),
+    ("\tlocal m, s, c = item.CFrame, realm.sizeOf(item, data), item.Color\n\tif not finite(m.Position) or not finite(s) then return nil end\n", r##"	local m, s, c = item.CFrame, realm.sizeOf(item, data), item.Color
+	local now, last = win(data), win(data).robotLast if m[1] - m[1] ~= 0 or m[2] - m[2] ~= 0 or m[3] - m[3] ~= 0 or not finite(s) then return nil end if now.line and last and last[4] == solid and last[5] == clear and (last[1] == m or last[1][1] == m[1] and last[1][2] == m[2] and last[1][3] == m[3] and last[1][4] == m[4] and last[1][5] == m[5] and last[1][6] == m[6] and last[1][7] == m[7] and last[1][8] == m[8] and last[1][9] == m[9] and last[1][10] == m[10] and last[1][11] == m[11] and last[1][12] == m[12]) and last[2] == s and last[3] == c then return now.line end now.robotLast = { m, s, c, solid, clear } now.robotTurn = (now.robotTurn or 0) + 1 if solid ~= nil then return "\t" .. now.robotTurn .. "\t" .. (solid and 1 or 0) end
+"##),
+    ("\t\t\tlocal shown = vfx.lines()\n", "\n"),
+    ("\t\t\tvfx.say(shown)\n", "\n"),
+]
+/// In a large game the loops slow down after three seconds and not ten. What beats with each
+/// image, and knows how long the last one was, beats five times in a second after half
+/// a minute: `studio play` goes down to two.
+pub const SLOWER: [(str, str); 2] = [
+    ("return turns > rate * 10 and (rate < 60 and turns > rate * 20 and", "return turns > rate * 3 and (rate < 60 and turns > rate * 5 and"),
+    ("math.max(pace(link.turns, grid.rate), every / grid.rate)", "math.max(pace(link.turns, grid.rate), link.turns > 400 and 0.2 or 0, every / grid.rate)"),
+]
+fn calmed(program: str) -> str {
+    let out = program.clone()
+    let all = [one.clone() for one in EASIER]
+    if program.len() > LARGE { for one in SLOWER { all.push(one.clone()) } }
+    for one in all {
+        let (from, to) = one
+        // The first one is the engine: a script of the game comes after it.
+        let at = out.find(from) ?? continue
+        out = "${out[0..at]}$to${out[at + from.len()..out.len()]}"
+    }
+    out
+}
+
+/// The program of a play, with the probe.
+pub fn probed(source: str) -> str fails { BadPlay } {
+    let program = calmed(source)
+    let mark = "\nreturn __live("
+    let at = program.find(mark) ?? fail BadPlay { reason: "ce programme de partie n'a pas de __live" }
+    // The last one: a script of the game may hold the same words.
+    while true {
+        let next = program.find_from(mark, at + 1) ?? break
+        at = next
+    }
+    // The actions of a play are known only inside the block of `__live`.
+    let door = "\nfunction __live(files)"
+    let inside = program.find(door) ?? fail BadPlay { reason: "ce programme de partie n'a pas de __live" }
+    while true {
+        let next = program.find_from(door, inside + 1) ?? break
+        if next > at { break }
+        inside = next
+    }
+    let out = program[0..inside].clone()
+    // On the same line: the numbers of the lines of the game do not move.
+    out.push(" __actions, __locate = actions, locate")
+    out.push(program[inside..at])
+    out.push(PROBE)
+    out.push(program[at + mark.len()..program.len()])
+    out
+}

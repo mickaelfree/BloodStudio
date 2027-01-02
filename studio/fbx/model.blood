@@ -1,0 +1,596 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What an FBX means: objects, links between them, shapes, skins, forms, matters
+// and movements. The order of a place (pivots, turns before and after) and the
+// curves follow ufbx (MIT, Samuli Raivio); see README.md.
+namespace fbx
+
+@derive(Copy)
+priv struct Link { other: u64, prop: u64 }
+
+priv struct Fbx {
+    t: Tree,
+    // Each object by its place in the tree, its class and its own kind.
+    objects: Vec<u64>,
+    by_id: Map<i64, u64>,
+    // By place in `objects`: what hangs on it, and what it hangs on.
+    under: Vec<Vec<Link>>,
+    over: Vec<Vec<Link>>,
+    props: Vec<str>,
+    // What an object that says nothing has, by its class.
+    models: Map<str, u64>,
+    // The place of a property in an object: name to its leaf.
+    known: Vec<Map<str, u64>>,
+    usual: Map<str, Map<str, u64>>,
+    tick: f64,
+}
+
+fn Fbx.class(f: Fbx, o: u64) -> str { f.t.all[f.objects[o]].name.clone() }
+fn Fbx.sort(f: Fbx, o: u64) -> str { f.t.text(f.objects[o], 2) }
+fn Fbx.name(f: Fbx, o: u64) -> str {
+    let raw = f.t.text(f.objects[o], 1)
+    // `Cube\0\1Model` in a binary file, `Model::Cube` in a text.
+    if raw.contains("\0") { return raw.split("\0")[0].clone() }
+    if !f.t.binary { let at = raw.find("::") ?? return raw; return raw[at + 2..raw.len()].clone() }
+    raw
+}
+
+priv fn table_of(t: Tree, leaf: u64) -> Map<str, u64> {
+    let out = Map.new<str, u64>()
+    if t.kid(leaf, "Properties70") is .Some(p) { for k in t.kids(p, "P") { out.insert(t.text(k, 0), k) } }
+    out
+}
+
+fn Fbx.prop(f: Fbx, o: u64, name: str) -> Option<u64> {
+    if f.known[o].get_view(name) is .Some(k) { return .Some(k) }
+    if f.usual.get_view(f.class(o)) is .Some(u) { if u.get_view(name) is .Some(k) { return .Some(k) } }
+    .None
+}
+// The numbers of a property come after its name, kind, label and flags.
+fn Fbx.number(f: Fbx, o: u64, name: str, other: f64) -> f64 {
+    let .Some(k) = f.prop(o, name) else { return other }
+    if f.t.all[k].values.len() > 4 { let x = f.t.all[k].values[4].real(); if x.is_finite() { x } else { other } } else { other }
+}
+fn Fbx.vector(f: Fbx, o: u64, name: str, other: f64) -> anim.V {
+    let .Some(k) = f.prop(o, name) else { return anim.vec(other, other, other) }
+    let v = f.t.all[k].values
+    if v.len() < 7 { return anim.vec(other, other, other) }
+    let p = anim.vec(v[4].real(), v[5].real(), v[6].real())
+    if p.length().is_finite() { p } else { anim.vec(other, other, other) }
+}
+
+/// The pictures an FBX needs from beside it, by their last name.
+pub fn fbx_wants(bytes: [u8]) -> Vec<str> fails { Wrong } {
+    let t = read_tree(bytes)?
+    let out = Vec.new<str>()
+    let .Some(all) = t.kid(0, "Objects") else { return out }
+    for k in t.all[all].kids { if t.all[k].name is "Video" | "Texture" {
+        let file = last_name(t.said(k, "RelativeFilename"))
+        if file == "" { file = last_name(t.said(k, "FileName")) }
+        if file == "" { file = last_name(t.said(k, "Filename")) }
+        if file != "" && !out.contains(file) { out.push(file) }
+    } }
+    out
+}
+priv fn last_name(path: str) -> str { let all = path.replace("\\", "/").split("/"); all[all.len() - 1].clone() }
+
+priv fn open_fbx(bytes: [u8]) -> Fbx fails { Wrong } {
+    let t = read_tree(bytes)?
+    if t.version > 0 && t.version < 7000 { fail no("it is FBX ${t.version / 1000}.${t.version / 100 % 10}, from before 2011: save it again as FBX 7.4 (Blender and Autodesk's free converter do)") }
+    let .Some(list) = t.kid(0, "Objects") else { fail no("the FBX has no objects") }
+    let usual = Map.new<str, Map<str, u64>>()
+    if t.kid(0, "Definitions") is .Some(d) { for k in t.kids(d, "ObjectType") { if t.kid(k, "PropertyTemplate") is .Some(p) { usual.insert(t.text(k, 0), table_of(t, p)) } } }
+    let (by_id, objects) = (Map.new<i64, u64>(), Vec.new<u64>())
+    for k in t.all[list].kids { by_id.insert(t.whole(k, 0), objects.len()); objects.push(k) }
+    let known = [table_of(t, k) for k in objects]
+    let tick: f64 = 46186158000.0
+    if t.kid(0, "FBXHeaderExtension") is .Some(h) { if t.kid(h, "OtherFlags") is .Some(o) { let d = t.number(o, "TCDefinition", 127); if d != 127 && t.number(h, "FBXHeaderVersion", 0) >= 1004 { tick = 141120000.0 } } }
+    let n = objects.len()
+    let f = Fbx { t: move t, objects, by_id, under: [Vec.new<Link>() for _ in 0u64..n], over: [Vec.new<Link>() for _ in 0u64..n], props: [""], models: Map.new<str, u64>(), known, usual, tick }
+    if f.t.kid(0, "Connections") is .Some(c) { for k in f.t.kids(c, "C") {
+        let (.Some(a), .Some(b)) = (f.by_id.lookup(f.t.whole(k, 1)), f.by_id.lookup(f.t.whole(k, 2))) else { continue }
+        let prop = 0u64
+        if f.t.text(k, 0) == "OP" { prop = f.props.len(); f.props.push(f.t.text(k, 3)) }
+        f.under[b].push(Link { other: a, prop })
+        f.over[a].push(Link { other: b, prop })
+    } }
+    f
+}
+
+// What hangs on an object, of one class.
+fn Fbx.below(f: Fbx, o: u64, class: str) -> Vec<u64> { [l.other for l in f.under[o] if f.class(l.other) == class] }
+
+// --- Places ----------------------------------------------------------------
+
+// The six orders in which three turns follow each other: the first one first.
+priv const ORDERS: [str; 6] = ["xyz", "xzy", "yzx", "yxz", "zxy", "zyx"]
+priv fn turned_by(v: anim.V, order: u64) -> anim.Q {
+    let out = anim.still()
+    for c in ORDERS[if order < 6 { order } else { 0 }].chars() {
+        let q = if c == 'x' { anim.about(anim.vec(1.0, 0.0, 0.0), v.x) } else if c == 'y' { anim.about(anim.vec(0.0, 1.0, 0.0), v.y) } else { anim.about(anim.vec(0.0, 0.0, 1.0), v.z) }
+        out = q.after(out)
+    }
+    out
+}
+
+// The three turns of a turn, in the order of the object: for layers that mix.
+priv struct Frozen {
+    order: u64, spaced: bool,
+    roff: anim.V, rp: anim.V, soff: anim.V, sp: anim.V,
+    pre: anim.Q, post: anim.Q,
+    at: anim.V, turn: anim.V, size: anim.V,
+    // 0 and 2: the size of its holder does not reach it as it does the others.
+    inherit: i64,
+}
+
+fn Fbx.frozen(f: Fbx, o: u64) -> Frozen {
+    Frozen {
+        order: f.number(o, "RotationOrder", 0.0).to_u64(), spaced: f.number(o, "RotationActive", 1.0) != 0.0 && f.number(o, "RotationSpaceForLimitOnly", 0.0) == 0.0,
+        roff: f.vector(o, "RotationOffset", 0.0), rp: f.vector(o, "RotationPivot", 0.0), soff: f.vector(o, "ScalingOffset", 0.0), sp: f.vector(o, "ScalingPivot", 0.0),
+        pre: turned_by(f.vector(o, "PreRotation", 0.0), 0), post: turned_by(f.vector(o, "PostRotation", 0.0), 0).back(),
+        at: f.vector(o, "Lcl Translation", 0.0), turn: f.vector(o, "Lcl Rotation", 0.0), size: f.vector(o, "Lcl Scaling", 1.0),
+        inherit: f.number(o, "InheritType", 1.0).to_i64(),
+    }
+}
+
+// at · roff · rp · pre · turn · post⁻¹ · rp⁻¹ · soff · sp · size · sp⁻¹
+fn Frozen.stand(z: Frozen, at: anim.V, turn: anim.Q, size: anim.V) -> Stand {
+    let whole = if z.spaced { z.pre.after(turn).after(z.post).unit() } else { turn }
+    let inner = z.sp.minus(anim.vec(z.sp.x * size.x, z.sp.y * size.y, z.sp.z * size.z)).plus(z.soff).minus(z.rp)
+    Stand { at: whole.of(inner).plus(z.rp).plus(z.roff).plus(at), turn: whole, size }
+}
+fn Frozen.turn_at(z: Frozen, v: anim.V) -> anim.Q { turned_by(v, if z.spaced { z.order } else { 0 }) }
+
+// --- Shapes ----------------------------------------------------------------
+
+// Values of a layer, one group for each corner of each polygon.
+priv struct Layer { values: Vec<f64>, index: Vec<i64>, wide: u64, by: u64 }
+priv const BY_CORNER: u64 = 0
+priv const BY_POINT: u64 = 1
+priv const BY_FACE: u64 = 2
+priv const FOR_ALL: u64 = 3
+
+fn Fbx.layer(f: Fbx, geo: u64, list: str, nth: u64, values: str, index: str, wide: u64) -> Option<Layer> {
+    let all = f.t.kids(geo, list)
+    if nth >= all.len() { return .None }
+    let k = all[nth]
+    let by = match f.t.said(k, "MappingInformationType") { "ByPolygonVertex" => BY_CORNER, "ByVertice" | "ByVertex" => BY_POINT, "ByPolygon" => BY_FACE, "AllSame" => FOR_ALL, _ => return .None }
+    let v = f.t.reals(k, values)
+    if v.len() < wide { return .None }
+    let direct = f.t.said(k, "ReferenceInformationType") == "Direct"
+    .Some(Layer { values: move v, index: if direct { [] } else { f.t.wholes(k, index) }, wide, by })
+}
+
+// Where the numbers of this corner are. A place outside gives the first ones.
+priv fn Layer.place(l: Layer, corner: u64, point: u64, face: u64) -> u64 {
+    let i = match l.by { BY_CORNER => corner, BY_POINT => point, BY_FACE => face, _ => 0 }
+    if !l.index.is_empty() { i = if i < l.index.len() { if l.index[i] >= 0 { l.index[i].to_u64() } else { 0 } } else { 0 } }
+    if (i + 1) * l.wide <= l.values.len() { i * l.wide } else { 0 }
+}
+
+priv fn place_in(l: Option<Layer>, c: u64, p: u64, k: u64) -> u64 { if l is .Some(x) { x.place(c, p, k) } else { 0 } }
+
+@derive(Copy, Eq, Hash)
+priv struct Corner { point: u32, a: u64, b: u64, c: u64, d: u64, e: u64 }
+
+priv fn good_side(points: [anim.V], a: u64, b: u64, c: u64, way: anim.V) -> bool { points[b].minus(points[a]).cross(points[c].minus(points[a])).dot(way) > 0.0 }
+
+/// Triangles of a polygon, by places in it. Its points lie nearly flat.
+pub fn triangles_of(points: [anim.V]) -> Vec<[u64; 3]> {
+    let n = points.len()
+    if n < 3 { return [] }
+    if n == 3 { return [[0, 1, 2]] }
+    let way = anim.vec(0.0, 0.0, 0.0)
+    for i in 0u64..n { way = way.plus(points[i].minus(points[0]).cross(points[(i + 1) % n].minus(points[0]))) }
+    if n == 4 {
+        // The shorter way across, unless it would fold the face.
+        let (one, two) = (good_side(points, 0, 1, 2, way) && good_side(points, 0, 2, 3, way), good_side(points, 0, 1, 3, way) && good_side(points, 1, 2, 3, way))
+        let first = points[2].minus(points[0]).length() <= points[3].minus(points[1]).length()
+        return if one && (first || !two) || !two { [[0, 1, 2], [0, 2, 3]] } else { [[0, 1, 3], [1, 2, 3]] }
+    }
+    // Ears: a corner that turns the right way, with no other point inside. Only
+    // points that turn the wrong way can be inside one.
+    let (next, prev) = ([(i + 1) % n for i in 0u64..n], [(i + n - 1) % n for i in 0u64..n])
+    let turns = [turn_of_corner(points, prev[i], i, next[i], way) for i in 0u64..n]
+    let out = Vec.new<[u64; 3]>()
+    let (at, left) = (0u64, n)
+    while left > 3 {
+        // The roundest ear first when there are few: fewer splinters.
+        let (found, best, i) = (n, -1.0f64, at)
+        for _ in 0u64..left {
+            let (a, c) = (prev[i], next[i])
+            if turns[i] > 0.0 && is_ear(points, prev, next, turns, i, way) {
+                let (p, q, r) = (points[a], points[i], points[c])
+                let round = turns[i] / (r.minus(p).dot(r.minus(p)) + q.minus(p).dot(q.minus(p)) + r.minus(q).dot(r.minus(q)) + 1.0e-30)
+                if round > best { best = round; found = i }
+                if left > 64 { break }
+            }
+            i = next[i]
+        }
+        if found == n { found = at }
+        let (a, c) = (prev[found], next[found])
+        out.push([a, found, c])
+        next[a] = c
+        prev[c] = a
+        turns[a] = turn_of_corner(points, prev[a], a, c, way)
+        turns[c] = turn_of_corner(points, a, c, next[c], way)
+        at = c
+        left -= 1
+    }
+    out.push([prev[at], at, next[at]])
+    out
+}
+
+priv fn turn_of_corner(points: [anim.V], a: u64, b: u64, c: u64, way: anim.V) -> f64 { points[b].minus(points[a]).cross(points[c].minus(points[a])).dot(way) }
+
+priv fn is_ear(points: [anim.V], prev: [u64], next: [u64], turns: [f64], i: u64, way: anim.V) -> bool {
+    let (a, b, c) = (points[prev[i]], points[i], points[next[i]])
+    let j = next[next[i]]
+    while j != prev[i] {
+        if turns[j] <= 0.0 {
+            let p = points[j]
+            if b.minus(a).cross(p.minus(a)).dot(way) >= 0.0 && c.minus(b).cross(p.minus(b)).dot(way) >= 0.0 && a.minus(c).cross(p.minus(c)).dot(way) >= 0.0 && p.minus(a).length() > 0.0 && p.minus(c).length() > 0.0 { return false }
+        }
+        j = next[j]
+    }
+    true
+}
+
+// The shape of a geometry. `matters`: those of the object, in its order.
+fn Fbx.shape(f: Fbx, o: u64, name: str, matters: [u32], geo_to: M, mut out: Scene) -> Shape fails { Wrong } {
+    let g = f.objects[o]
+    let (points, list) = (f.t.reals(g, "Vertices"), f.t.wholes(g, "PolygonVertexIndex"))
+    let s = Shape { name: name.clone() }
+    let n = points.len() / 3
+    if n > MOST_POINTS || list.len() > MOST_POINTS * 3 { fail no("$name has more than $MOST_POINTS points") }
+    for x in points { if !x.is_finite() { fail no("$name has a point without end") } }
+    let normals = f.layer(g, "LayerElementNormal", 0, "Normals", "NormalsIndex", 3)
+    let (uv, uv2) = (f.layer(g, "LayerElementUV", 0, "UV", "UVIndex", 2), f.layer(g, "LayerElementUV", 1, "UV", "UVIndex", 2))
+    let color = f.layer(g, "LayerElementColor", 0, "Colors", "ColorIndex", 4)
+    let matter = f.layer_of_matters(g)
+    if f.t.kids(g, "LayerElementUV").len() > 2 || f.t.kids(g, "LayerElementColor").len() > 1 { out.say("$name: only two places in a picture and one colour are kept for each corner") }
+    let seen = Map.new<Corner, u32>()
+    let plain = [geo_to.of(anim.vec(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])) for i in 0u64..n]
+    let (from, face, flipped, lost) = (0u64, 0u64, geo_to.grows() < 0.0, 0u64)
+    for i in 0u64..list.len() {
+        if list[i] >= 0 && i + 1 < list.len() { continue }
+        let ring = Vec.new<u32>()
+        let places = Vec.new<anim.V>()
+        for c in from..i + 1 {
+            let raw = if list[c] < 0 { -1 - list[c] } else { list[c] }
+            if raw >= n.to_i64() { fail no("$name: a face names point $raw of $n") }
+            let p = raw.to_u64()
+            let key = Corner { point: p.to_u32(), a: place_in(normals, c, p, face), b: place_in(uv, c, p, face), c: place_in(uv2, c, p, face), d: place_in(color, c, p, face), e: 0 }
+            // The same numbers in two places are one corner, as they are seen.
+            if normals is .Some(l) { let v = l.values.view_of(); key.a = (v[key.a] + 0.0).to_f32().to_bits().to_u64() | (v[key.a + 1] + 0.0).to_f32().to_bits().to_u64() << 32; key.e = (v[place_in(normals, c, p, face) + 2] + 0.0).to_f32().to_bits().to_u64() }
+            if uv is .Some(l) { key.b = (l.values[key.b] + 0.0).to_f32().to_bits().to_u64() | (l.values[key.b + 1] + 0.0).to_f32().to_bits().to_u64() << 32 }
+            places.push(plain[p])
+            if seen.lookup(key) is .Some(id) { ring.push(id); continue }
+            let id = s.first.len().to_u32()
+            seen.insert(key, id)
+            ring.push(id)
+            s.first.push(p.to_u32())
+            put3(mut s.points, plain[p])
+            if normals is .Some(l) { let q = l.place(c, p, face); put3(mut s.normals, geo_to.normal(anim.vec(l.values[q], l.values[q + 1], l.values[q + 2]))) }
+            if uv is .Some(l) { let q = l.place(c, p, face); s.uvs.push(l.values[q].to_f32()); s.uvs.push((1.0 - l.values[q + 1]).to_f32()) }
+            if uv2 is .Some(l) { let q = l.place(c, p, face); s.uvs2.push(l.values[q].to_f32()); s.uvs2.push((1.0 - l.values[q + 1]).to_f32()) }
+            if color is .Some(l) { let q = l.place(c, p, face); for k in 0u64..4 { s.colors.push(l.values[q + k].to_f32()) } }
+        }
+        let which = if matter is .Some(l) { let k = match l.by { BY_FACE => face, _ => 0 }; if k < l.index.len() { l.index[k] } else { 0 } } else { 0 }
+        let paper = if which >= 0 && which.to_u64() < matters.len() { matters[which.to_u64()] } else { BARE }
+        if ring.len() < 3 { lost += 1 }
+        for t in triangles_of(places) {
+            let (a, b, c) = (ring[t[0]], ring[t[1]], ring[t[2]])
+            s.faces.push(a)
+            if flipped { s.faces.push(c); s.faces.push(b) } else { s.faces.push(b); s.faces.push(c) }
+            s.papers.push(paper)
+        }
+        from = i + 1
+        face += 1
+    }
+    if lost > 0 { out.say("$name: its points or lines are not a surface, they are left out") }
+    if f.t.kids(g, "LayerElementSmoothing").is_empty() == false && normals is .None { out.say("$name has no normals, only groups of smoothing: they are computed, smooth") }
+    else if normals is .None && !s.faces.is_empty() { out.say("$name has no normals: they are computed, smooth") }
+    let _ = s.mend_normals()
+    s
+}
+
+fn Fbx.layer_of_matters(f: Fbx, geo: u64) -> Option<Layer> {
+    let .Some(k) = f.t.kid(geo, "LayerElementMaterial") else { return .None }
+    .Some(Layer { values: [], index: f.t.wholes(k, "Materials"), wide: 1, by: if f.t.said(k, "MappingInformationType") == "ByPolygon" { BY_FACE } else { FOR_ALL } })
+}
+
+// Four rows, the place last: a list of sixteen numbers, one way after the other.
+priv fn M.from_list(v: Vec<f64>) -> Option<M> { if v.len() < 16 { .None } else { .Some(matrix_of(v, 0)) } }
+
+// --- All of it -------------------------------------------------------------
+
+/// A whole FBX, binary or text, version 7.0 and later. `files`: pictures that
+/// were beside it, by their last name.
+pub fn read_fbx(bytes: [u8], files: Map<str, Vec<u8>>) -> Scene fails { Wrong } {
+    let f = open_fbx(bytes)?
+    let out = Scene { kind: "FBX" }
+    let turned = f.axes(mut out)
+    let (papers, _) = f.matters(mut out, files)
+    // Every object that has a place.
+    let node_of = Map.new<u64, u64>()
+    for o in 0u64..f.objects.len() { if f.class(o) == "Model" { node_of.insert(o, out.nodes.len()); out.nodes.push(Node { name: f.name(o), rest: stand(), bone: f.sort(o) == "LimbNode" }) } }
+    let frozen = Map.new<u64, Frozen>()
+    for (o, i) in node_of.entries() {
+        for l in f.over[o] { if l.prop == 0 { if node_of.lookup(l.other) is .Some(h) { out.nodes[i].holder = h; break } } }
+        let z = f.frozen(o)
+        out.nodes[i].rest = z.stand(z.at, z.turn_at(z.turn), z.size)
+        if f.sort(o) is "Camera" | "Light" { out.say("its ${if f.sort(o) == "Camera" { "cameras" } else { "lights" }} are left out, their places are kept") }
+        frozen.insert(o, z)
+    }
+    // The size of a holder does not reach some of them as it does in glTF: it
+    // is taken out again. When it is not the same in all three ways and the
+    // object is turned, no size can say it.
+    let holders = Map.new<u64, u64>()
+    for (o, i) in node_of.entries() { for (h, k) in node_of.entries() { if k == out.nodes[i].holder { holders.insert(o, h); break } } }
+    for (o, h) in holders.entries() {
+        let (.Some(z), .Some(up)) = (frozen.get_view(o), frozen.get_view(h)) else { continue }
+        let i = node_of.lookup(o) ?? continue
+        if z.inherit != 1 && (up.size.x - up.size.y).abs() + (up.size.y - up.size.z).abs() > 1.0e-6 * up.size.length() && out.nodes[i].rest.turn.gap(anim.still()) > 0.01 { out.say("${out.nodes[i].name} hangs on a stretched object in a way that only FBX has: its own form is near, not exact") }
+        if z.inherit == 2 { out.nodes[i].rest.size = without(out.nodes[i].rest.size, up.size) }
+    }
+    let skin_of = Map.new<u64, (u64, Vec<Vec<(u32, f64)>>)>()
+    // One shape for each geometry, and for each way it is used.
+    let made = Map.new<str, u64>()
+    let channels = Map.new<u64, (u64, u64, Vec<f64>)>()
+    for (o, i) in node_of.entries() {
+        let own = f.below(o, "Geometry")
+        let some = Vec.new<u64>()
+        for g in own { if f.sort(g) == "Mesh" { some.push(g) } else if f.sort(g) != "Shape" { out.say("${f.name(o)} is a ${f.sort(g)}, not triangles: it is left out") } }
+        if some.is_empty() { continue }
+        if some.len() > 1 { out.say("${f.name(o)} has ${some.len()} shapes: only the first is kept") }
+        let g = some[0]
+        let matters = Vec.new<u32>()
+        for m in f.below(o, "Material") { matters.push((papers.lookup(m) ?? 0).to_u32()) }
+        let moved = Stand { at: f.vector(o, "GeometricTranslation", 0.0), turn: turned_by(f.vector(o, "GeometricRotation", 0.0), 0), size: f.vector(o, "GeometricScaling", 1.0) }.matrix()
+        let key = "$g ${std.text.join(["$m" for m in matters], ",")} ${moved.at.x} ${moved.at.y} ${moved.at.z} ${moved.x.x} ${moved.x.y} ${moved.x.z} ${moved.y.x} ${moved.y.y} ${moved.y.z} ${moved.z.x} ${moved.z.y} ${moved.z.z}"
+        let named = f.name(g)
+        if named == "" { named = f.name(o) }
+        let id = made.lookup(key) ?? out.shapes.len()
+        if id == out.shapes.len() {
+            let s = f.shape(g, named, matters, moved, mut out)?
+            f.forms(g, mut s, moved)
+            made.insert(key, id)
+            out.shapes.push(move s)
+        }
+        out.nodes[i].shape = id
+        // How much of each form is there, and who asks for it.
+        let nth = 0u64
+        for d in f.below(g, "Deformer") { if f.sort(d) == "BlendShape" { for c in f.below(d, "Deformer") { if f.sort(c) == "BlendShapeChannel" && !f.below(c, "Geometry").is_empty() {
+            let share = f.number(c, "DeformPercent", f.t.reals(f.objects[c], "DeformPercent").get_cloned(0) ?? 0.0) / 100.0
+            let steps = f.steps(c)
+            for x in shares_at(steps, share) { out.nodes[i].forms.push(x) }
+            let many = steps.len()
+            channels.insert(c, (i, nth, move steps))
+            nth += many
+        } } } }
+        for d in f.below(g, "Deformer") { if f.sort(d) == "Skin" {
+            if out.nodes[i].skin != NOBODY { out.say("${f.name(o)} has two skins: only the first is kept"); break }
+            if skin_of.lookup(d) is .None { let made_skin = f.skin(d, node_of, mut out); skin_of.insert(d, move made_skin) }
+            let .Some((k, held)) = skin_of.lookup(d) else { continue }
+            if k == NOBODY { continue }
+            hold_points(mut out.shapes[id], held)
+            out.nodes[i].skin = k
+        } }
+    }
+    for o in 0u64..f.objects.len() { if f.class(o) == "Pose" && f.sort(o) == "BindPose" { for k in f.t.kids(f.objects[o], "PoseNode") {
+        if f.by_id.lookup(f.t.number(k, "Node", 0)) is .Some(x) { if node_of.lookup(x) is .Some(i) { out.nodes[i].bound = M.from_list(f.t.reals(k, "Matrix")) } }
+    } } }
+    f.movements(mut out, node_of, frozen, channels, holders)?
+    // The world of the file becomes ours at its roots.
+    let all = move out
+    all.turn_world(turned)
+    all.ordered()?
+    all.mark_bones()
+    all.sound()?
+    all
+}
+
+/// Another world around a scene: other axes, another unit. Movements too.
+pub fn Scene.turn_world(mut s: Scene, world: M) {
+    if world.apart(same_place()) < 1.0e-12 { return }
+    for i in 0u64..s.nodes.len() { if s.nodes[i].holder == NOBODY { s.nodes[i].rest = world.after(s.nodes[i].rest.matrix()).stand() } }
+    for i in 0u64..s.nodes.len() { if s.nodes[i].bound is .Some(b) { s.nodes[i].bound = .Some(world.after(b)) } }
+    let w = world.stand()
+    for a in 0u64..s.motions.len() {
+        // A turn or a size alone cannot be told from the other when the world is a
+        // mirror or stretched: each track goes through what the node keeps at rest.
+        for b in 0u64..s.motions[a].tracks.len() {
+            let t = s.motions[a].tracks[b].clone()
+            if s.nodes[t.node].holder != NOBODY || t.what == .Forms { continue }
+            let n = t.values.len() / t.wide
+            for i in 0u64..n {
+                let at = i * t.wide
+                // In a cubic track, the slopes go by the same way as the value, without the place.
+                let slope = t.way == .Cubic && i % 3 != 1
+                match t.what {
+                    .At => { let p = anim.vec(t.values[at], t.values[at + 1], t.values[at + 2]); let q = if slope { world.turned(p) } else { world.of(p) }; t.values[at] = q.x; t.values[at + 1] = q.y; t.values[at + 2] = q.z }
+                    .Turn => {
+                        let q = anim.Q { w: t.values[at + 3], x: t.values[at], y: t.values[at + 1], z: t.values[at + 2] }
+                        let r = if world.grows() > 0.0 { w.turn.after(q) } else { mirrored(world, q) }
+                        t.values[at] = r.x; t.values[at + 1] = r.y; t.values[at + 2] = r.z; t.values[at + 3] = r.w
+                    }
+                    .Size => { let k = world.x.length(); for c in 0u64..3 { t.values[at + c] = t.values[at + c] * k }; if world.grows() < 0.0 { t.values[at] = -t.values[at] } }
+                    .Forms => {}
+                }
+            }
+            s.motions[a].tracks[b] = move t
+        }
+    }
+}
+// The mirror of `M.stand` is in its x: the turn is what is left.
+priv fn mirrored(world: M, q: anim.Q) -> anim.Q { world.after(Stand { at: anim.vec(0.0, 0.0, 0.0), turn: q, size: anim.vec(1.0, 1.0, 1.0) }.matrix()).stand().turn }
+
+// The axes and the unit of the file, and what brings them to ours.
+fn Fbx.axes(f: Fbx, mut out: Scene) -> M {
+    let g = Map.new<str, f64>()
+    if f.t.kid(0, "GlobalSettings") is .Some(k) { for (name, p) in table_of(f.t, k).entries() { if f.t.all[p].values.len() > 4 { g.insert(name.clone(), f.t.all[p].values[4].real()) } } }
+    else { out.say("the file does not say its axes: Y up is supposed") }
+    let unit = (g.lookup("UnitScaleFactor") ?? 1.0) / 100.0
+    if !(unit > 0.0) { unit = 0.01 }
+    let ways = [anim.vec(0.0, 0.0, 0.0), anim.vec(0.0, 0.0, 0.0), anim.vec(0.0, 0.0, 0.0)]
+    let used = 0u64
+    for (name, to, usual) in [("CoordAxis", anim.vec(1.0, 0.0, 0.0), 0.0f64), ("UpAxis", anim.vec(0.0, 1.0, 0.0), 1.0), ("FrontAxis", anim.vec(0.0, 0.0, 1.0), 2.0)] {
+        let axis = (g.lookup(name) ?? usual).max(0.0).min(2.0).to_u64()
+        let sign = if (g.lookup("${name}Sign") ?? 1.0) < 0.0 { -1.0 } else { 1.0 }
+        ways[axis] = to.scaled(sign * unit)
+        used = used | 1 << axis
+    }
+    if used != 7 { out.say("the axes of the file make no sense: Y up is supposed"); ways = [anim.vec(unit, 0.0, 0.0), anim.vec(0.0, unit, 0.0), anim.vec(0.0, 0.0, unit)] }
+    let m = M { x: ways[0], y: ways[1], z: ways[2], at: anim.vec(0.0, 0.0, 0.0) }
+    if m.grows() < 0.0 { out.say("the file counts its axes with the left hand: it is turned over") }
+    m
+}
+
+// Bones and weights of a skin, by point of the file.
+fn Fbx.skin(f: Fbx, d: u64, node_of: Map<u64, u64>, mut out: Scene) -> (u64, Vec<Vec<(u32, f64)>>) {
+    let skin = Skin { name: f.name(d), bones: [], binds: [] }
+    let held = Vec.new<Vec<(u32, f64)>>()
+    if f.t.said(f.objects[d], "SkinningType") is "DualQuaternion" | "Blend" { out.say("a skin turns by dual quaternions: Roblox and glTF do not, elbows will fold a little more") }
+    for c in f.below(d, "Deformer") {
+        if f.sort(c) != "Cluster" { continue }
+        let bone = NOBODY
+        for b in f.below(c, "Model") { bone = node_of.lookup(b) ?? NOBODY }
+        let (points, weights) = (f.t.wholes(f.objects[c], "Indexes"), f.t.reals(f.objects[c], "Weights"))
+        let .Some(bind) = M.from_list(f.t.reals(f.objects[c], "Transform")) else { continue }
+        if bone == NOBODY { if !points.is_empty() { out.say("a part of a skin has no bone: its points stay with the others") }; continue }
+        if f.t.said(f.objects[c], "Mode") == "Additive" || f.t.said(f.objects[c], "LinkMode") == "Additive" { out.say("a skin adds its bones instead of sharing them: they are shared here") }
+        let j = skin.bones.len().to_u32()
+        skin.bones.push(bone)
+        skin.binds.push(bind)
+        for i in 0u64..std.num.min(points.len(), weights.len()) {
+            if points[i] < 0 || points[i] >= MOST_POINTS.to_i64() || !(weights[i] > 0.0) { continue }
+            let p = points[i].to_u64()
+            while held.len() <= p { held.push([]) }
+            held[p].push((j, weights[i]))
+        }
+    }
+    if skin.bones.is_empty() { return (NOBODY, held) }
+    out.skins.push(move skin)
+    (out.skins.len() - 1, move held)
+}
+
+priv fn hold_points(mut s: Shape, held: Vec<Vec<(u32, f64)>>) {
+    let wide = 1u64
+    for p in s.first { if held.get_view(p.to_u64()) is .Some(l) { wide = std.num.max(wide, l.len()) } }
+    s.wide = wide
+    s.joints = Vec.filled<u32>(s.first.len() * wide, 0)
+    s.weights = Vec.filled<f32>(s.first.len() * wide, 0.0)
+    for i in 0u64..s.first.len() { if held.get_view(s.first[i].to_u64()) is .Some(l) { for k in 0u64..l.len() { s.joints[i * wide + k] = l[k].0; s.weights[i * wide + k] = l[k].1.to_f32() } } }
+}
+
+// Where each shape of a form is whole, in order, as shares of one.
+fn Fbx.steps(f: Fbx, c: u64) -> Vec<f64> {
+    let n = f.below(c, "Geometry").len()
+    let all = f.t.reals(f.objects[c], "FullWeights")
+    // As long as the points of the shape, this list says how much each one moves.
+    if all.len() != n { return Vec.filled<f64>(n, 1.0) }
+    [x / 100.0 for x in all]
+}
+
+// How much of each step there is at `share`: between two, a part of both. The
+// rest of the body is a step too, at 0.
+priv fn shares_at(steps: [f64], share: f64) -> Vec<f64> {
+    let n = steps.len()
+    let out = Vec.filled<f64>(n, 0.0)
+    let first_up = 0u64
+    for i in 0u64..n { if steps[i] < 0.0 { first_up = i + 1 } }
+    // Places in `steps`, and n for the rest.
+    let (from, to) = (if share > 0.0 { if first_up > 0 { first_up - 1 } else { n } } else { first_up }, n)
+    if share > 0.0 { for i in first_up..n { from = to; to = i; if steps[i] > share { break } } }
+    else { for k in 0u64..first_up { from = to; to = first_up - 1 - k; if steps[to] < share { break } } }
+    let (a, b) = (if from < n { steps[from] } else { 0.0 }, if to < n { steps[to] } else { 0.0 })
+    if a == b { return out }
+    let k = (share - a) / (b - a)
+    if from < n { out[from] = 1.0 - k }
+    if to < n { out[to] = k }
+    out
+}
+
+// Changes of shape: only the points that move are in the file.
+fn Fbx.forms(f: Fbx, g: u64, mut s: Shape, moved: M) {
+    for d in f.below(g, "Deformer") { if f.sort(d) == "BlendShape" { for c in f.below(d, "Deformer") {
+        if f.sort(c) != "BlendShapeChannel" { continue }
+        let all = f.below(c, "Geometry")
+        let kept = f.t.reals(f.objects[c], "FullWeights")
+        for which in 0u64..all.len() {
+            let k = f.objects[all[which]]
+            let (index, points, normals) = (f.t.wholes(k, "Indexes"), f.t.reals(k, "Vertices"), f.t.reals(k, "Normals"))
+            let weighed = all.len() == 1 && kept.len() == index.len() && kept.len() > 1
+            let place = Map.new<u32, u64>()
+            for i in 0u64..index.len() { if index[i] >= 0 && i * 3 + 2 < points.len() { place.insert(index[i].to_u32(), i) } }
+            let t = Target { name: if which + 1 == all.len() { f.name(c) } else { "${f.name(c)}_${which + 1}" }, points: [], normals: [] }
+            let none = anim.vec(0.0, 0.0, 0.0)
+            for p in s.first {
+                let (to, way) = (none, none)
+                if place.lookup(p) is .Some(i) {
+                    let w = if weighed { kept[i] / 100.0 } else { 1.0 }
+                    to = moved.turned(anim.vec(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])).scaled(w)
+                    if i * 3 + 2 < normals.len() { way = moved.turned(anim.vec(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])).scaled(w) }
+                }
+                put3(mut t.points, to)
+                if !normals.is_empty() { put3(mut t.normals, way) }
+            }
+            s.targets.push(move t)
+        }
+    } } }
+}
+
+// Matters and pictures. A program names its own properties its own way.
+fn Fbx.matters(f: Fbx, mut out: Scene, files: Map<str, Vec<u8>>) -> (Map<u64, u64>, Map<u64, u64>) {
+    let (papers, sheets) = (Map.new<u64, u64>(), Map.new<u64, u64>())
+    for o in 0u64..f.objects.len() {
+        if f.class(o) != "Texture" { continue }
+        let bytes = Vec.new<u8>()
+        let file = last_name(f.t.said(f.objects[o], "RelativeFilename"))
+        if file == "" { file = last_name(f.t.said(f.objects[o], "FileName")) }
+        for v in f.below(o, "Video") { if f.t.kid(f.objects[v], "Content") is .Some(k) {
+            for x in f.t.all[k].values { match x { .Bytes(b) => bytes.push_bytes(b), .Text(t) => { let b = std.enc.base64_decode_vec(t, .Standard) catch { std.Malformed { .. } => Vec.new<u8>() }; bytes.push_bytes(b) }, _ => {} } }
+        } }
+        if bytes.is_empty() { bytes = files.get_cloned(file) ?? [] }
+        let name = stem_of(file)
+        if mime_of(bytes) == "" { out.say(if bytes.is_empty() { "the picture $file is not beside the file: its matter has only its colour" } else { "the picture $file is neither PNG nor JPEG: it is left out" }); continue }
+        // The same picture may be named by several textures.
+        let at = out.sheets.len()
+        for i in 0u64..out.sheets.len() { if out.sheets[i].name == name && out.sheets[i].bytes == bytes { at = i } }
+        if at == out.sheets.len() { out.sheets.push(Sheet { name, mime: mime_of(bytes), bytes: move bytes }) }
+        sheets.insert(o, at)
+    }
+    for o in 0u64..f.objects.len() {
+        if f.class(o) != "Material" { continue }
+        let c = f.vector(o, "DiffuseColor", 0.8)
+        let k = f.number(o, "DiffuseFactor", 1.0)
+        let e = f.vector(o, "EmissiveColor", 0.0).scaled(f.number(o, "EmissiveFactor", 1.0))
+        let shine = f.number(o, "ShininessExponent", f.number(o, "Shininess", 20.0)).max(0.0)
+        // A file says either how clear it is or how full.
+        let clear = f.number(o, "TransparencyFactor", 0.0)
+        let alpha = if f.known[o].contains("Opacity") { f.number(o, "Opacity", 1.0) } else if clear > 0.0 && clear < 1.0 { 1.0 - clear } else { 1.0 }
+        let p = Paper { name: f.name(o), tint: [c.x * k, c.y * k, c.z * k, alpha.clamp(0.0, 1.0)], metal: f.number(o, "ReflectionFactor", 0.0).clamp(0.0, 1.0), rough: (1.0 - shine.sqrt() / 10.0).clamp(0.0, 1.0), shine: [e.x.max(0.0), e.y.max(0.0), e.z.max(0.0)] }
+        for l in f.under[o] {
+            let id = l.other
+            if f.class(id) == "LayeredTexture" { let inside = f.below(id, "Texture"); if inside.is_empty() { continue }; out.say("${p.name}: of a picture made of several, only the first is kept"); id = inside[0] }
+            let .Some(sheet) = sheets.lookup(id) else { continue }
+            let print = Print { sheet, across: if f.number(id, "WrapModeU", 0.0) == 1.0 { 33071 } else { 10497 }, down: if f.number(id, "WrapModeV", 0.0) == 1.0 { 33071 } else { 10497 } }
+            let (at, size) = (f.vector(id, "Translation", 0.0), f.vector(id, "Scaling", 1.0))
+            print.times_x = size.x; print.times_y = size.y; print.move_x = at.x
+            // Counted from the bottom in the file, from the top here.
+            print.move_y = 1.0 - size.y - at.y
+            let what = std.text.lower(f.props[l.prop])
+            if what.contains("diffusecolor") || what.contains("base_color") || what.contains("basecolor") || what.contains("tex_color") { p.color = print; p.tint = [1.0, 1.0, 1.0, p.tint[3]] }
+            else if what.contains("normal") || what.contains("bump") { p.normal = print }
+            else if what.contains("emissi") { p.glow = print; if p.shine[0] + p.shine[1] + p.shine[2] == 0.0 { p.shine = [1.0, 1.0, 1.0] } }
+            else if what == "transparentcolor" || what == "transparencyfactor" { p.mode = "BLEND" }
+            else { out.say("${p.name}: its picture for ${f.props[l.prop]} is not used: glTF and Roblox want roughness and metal together") }
+        }
+        if alpha < 1.0 { p.mode = "BLEND" }
+        papers.insert(o, out.papers.len())
+        out.papers.push(move p)
+    }
+    (papers, sheets)
+}
+
+priv fn without(size: anim.V, up: anim.V) -> anim.V { anim.vec(size.x / (if up.x.abs() < 1.0e-9 { 1.0 } else { up.x }), size.y / (if up.y.abs() < 1.0e-9 { 1.0 } else { up.y }), size.z / (if up.z.abs() < 1.0e-9 { 1.0 } else { up.z })) }

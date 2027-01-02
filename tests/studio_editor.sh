@@ -49,7 +49,9 @@ sed -i 's/64 1 40/80 1 80/' "$tmp/agent/maps/Arena.scene"
 git -C "$tmp/agent" commit -qam "Wider arena"
 git -C "$tmp/agent" push -q
 sed -i 's/64 1 40/50 1 50/' "$tmp/mine/maps/Arena.scene"
-"$build/studio" share "$tmp/mine" | grep -q "pas publié"
+# Shown first, then agreed to: what was shown, and nothing else.
+agreed="$({ "$build/studio" share "$tmp/mine" || true; } | sed -nE 's/.*"revision":"([0-9a-f]{12})".*/\1/p')"
+{ "$build/studio" share "$tmp/mine" --yes "$agreed" || true; } | grep -q "pas publié"
 grep -q '50 1 50' "$tmp/mine/maps/Arena.scene"
 test ! -d "$tmp/mine/.git/rebase-merge"
 git -C "$tmp/agent" fetch -q

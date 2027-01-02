@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Several people on one game. A request made at an older revision is done when
+// nobody touched the same things since; a change is taken back alone, under
+// those that came after it.
+namespace ops
+
+/// What becomes of a request that was made at an older revision.
+enum Meeting { Fine { next: Next, events: Vec<journal.Event> }, Refused_for { why: str } }
+
+/// What `by` did alone to these things since the revision of the request: nobody is
+/// surprised by their own work. Nothing is taken off when the journal is not sure.
+priv fn without_own(all: Vec<Wish>, events: Vec<journal.Event>, by: str) -> Vec<Wish> {
+    if by.is_empty() { return all.clone() }
+    let own = Set.new<str>()
+    let others = Set.new<str>()
+    for e in events {
+        if e.by != by && e.total > e.what.len() { return all.clone() }
+        for w in all { for row in e.what { if row.contains("\"id\":\"${w.id}\"") { for name in w.props { if row.contains("${q(name)}:") { let _ = if e.by == by { own.insert("${w.id} $name") } else { others.insert("${w.id} $name") } } } } } }
+    }
+    let out = Vec.new<Wish>()
+    for w in all {
+        let left = w.clone()
+        if w.what == "changed" { left.props = [n.clone() for n in w.props if !own.contains("${w.id} $n") || others.contains("${w.id} $n")] }
+        if !left.props.is_empty() { out.push(left) }
+    }
+    out
+}
+
+fn meet(g: Game, head: journal.Head, at: str, ops: Vec<Op>, by: str) -> Meeting needs { std.sys.Fs } fails { Refused } {
+    let past = walk_back(g, head, .Revision { at: at.clone() })
+    if !past.found { return .Refused_for { why: "" } }
+    // A change of names is done on the game of now: what others wrote since is changed too.
+    if wide_ops(ops) { return meet_wide(g, past, ops)? }
+    let then = past.game(g) catch { Refused { .. } => return .Refused_for { why: "" } }
+    let mine = try worked(then, ops)
+    let ours = try worked(g, ops)
+    // Wrong in the same way at both moments: the request itself is wrong.
+    if mine is .Err(a) { if ours is .Err(b) { if a.finding == b.finding && past.dark.is_empty() { fail refuse(b.finding, b.why) } } }
+    let .Ok(asked) = mine else { return .Refused_for { why: if past.dark.is_empty() { "" } else { "another program changed ${std.text.join(past.dark.items_view().to_vec(), ", ")}" } } }
+    let (before, now) = (look_of(then.pages, then.place), look_of(g.pages, g.place))
+    let wanted = without_own(wishes(before, look_of(asked.pages, asked.live), touched_ids(then.pages, asked.pages, asked.touched)), past.events, by)
+    if clash(before, now, wanted, false) is .Some((w, name)) { return .Refused_for { why: clash_words(w, name, now, past.events) } }
+    let next = match ours { .Ok(n) => n, .Err(r) => return .Refused_for { why: r.why.clone() } }
+    let got = without_own(wishes(now, look_of(next.pages, next.live), touched_ids(g.pages, next.pages, next.touched)), past.events, by)
+    if !same_wishes(wanted, before, got, now) { return .Refused_for { why: "the same words would not do the same thing any more" } }
+    .Fine { next, events: past.events.clone() }
+}
+
+/// Nobody of this name did anything since this revision, nor had it undone.
+fn quiet(g: Game, head: journal.Head, at: str, by: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let n = head.n
+    while n > 0 && n >= head.first {
+        let e = read_event(g.root, n)?
+        if e.after == at { return true }
+        if e.by == by || (e.of > 0 && read_event(g.root, e.of)?.by == by) { return false }
+        if e.before == at { return true }
+        n -= 1
+    }
+    false
+}
+
+// What the object must be at the end: as it is now, with these changes only.
+priv fn wanted_facts(now: Look, w: Option<Wish>, id: str) -> Option<Map<str, str>> {
+    let have = now.facts(id)
+    let .Some(wish) = w else { return have }
+    if wish.what == "deleted" { return .None }
+    let out = if wish.what == "added" { wish.now.clone() } else { have ?? return .None }
+    if wish.what == "changed" { for name in wish.props { if wish.now.lookup(name) is .Some(v) { out.insert(name.clone(), v) } else { let _ = out.remove(name) } } }
+    .Some(out)
+}
+
+priv fn facts_text(facts: Map<str, str>) -> str {
+    let names = [n.clone() for n in facts.keys_view()]
+    names.sort()
+    let out = ""
+    for n in names { out.push("${q(n)}=${q(facts.lookup(n) ?? "")}\n") }
+    out
+}
+
+priv fn by_id(all: Vec<Wish>) -> Map<str, Wish> {
+    let out = Map.new<str, Wish>()
+    for w in all { out.insert(w.id.clone(), w.clone()) }
+    out
+}
+
+// The objects of both sides, and those that must come back and may be in neither.
+priv fn every_id(a: Look, b: Look, all: Vec<Wish>) -> Vec<str> {
+    let names = Set.new<str>()
+    for id in a.ids() { let _ = names.insert(id.clone()) }
+    for id in b.ids() { let _ = names.insert(id.clone()) }
+    for w in all { let _ = names.insert(w.id.clone()) }
+    let out = [id.clone() for id in names.items_view()]
+    out.sort()
+    out
+}
+
+// Everything is as now, but for these changes.
+priv fn only_these(now: Look, all: Vec<Wish>, next: Next) -> bool {
+    let after = look_of(next.pages, next.live)
+    let wish = by_id(all)
+    for id in every_id(now, after, all) {
+        let (want, got) = (wanted_facts(now, wish.lookup(id), id), after.facts(id))
+        if want.is_some() != got.is_some() { return false }
+        if want is .Some(a) { if got is .Some(b) { if !differing(a, b).is_empty() { return false } } }
+    }
+    true
+}
+
+// Read the new text of a file, and give each object its name by what it says.
+priv fn renamed_page(path: str, text: str, now: Look, page: Page, all: Vec<Wish>) -> Option<Page> {
+    let things = read_things(path, text) catch { Refused { .. } => return .None }
+    let wish = by_id(all)
+    let free = Map.new<str, Vec<str>>()
+    let count: u64 = 0
+    for t in page.things { if wanted_facts(now, wish.lookup(t.id), t.id) is .Some(f) { free.push_entry(facts_text(f), t.id.clone()); count += 1 } }
+    for w in all { if w.what == "added" && w.now.lookup("File") == .Some(path.clone()) { free.push_entry(facts_text(w.now), w.id.clone()); count += 1 } }
+    if count != things.len() { return .None }
+    let said = look_of([Page { path: path.clone(), text: text.clone(), there: true, things: [numbered(things[i], i) for i in 0..things.len()] }], .None)
+    let used = Map.new<str, u64>()
+    for i in 0..things.len() {
+        let key = facts_text(said.facts("$i") ?? Map.new<str, str>())
+        let n = used.lookup(key) ?? 0
+        let names = free.lookup(key)?
+        if n >= names.len() { return .None }
+        things[i].id = names[n].clone()
+        used.insert(key, n + 1)
+    }
+    .Some(Page { path: path.clone(), text: text.clone(), there: true, things })
+}
+
+priv fn numbered(t: Thing, i: u64) -> Thing { let out = t.clone(); out.id = "$i"; out }
+
+priv fn touches(e: journal.Event, path: str) -> bool {
+    for f in e.files { if f.path == path { return true } }
+    false
+}
+
+priv fn page_at(pages: Vec<Page>, path: str) -> Page {
+    for p in pages { if p.path == path { return p.clone() } }
+    Page { path: path.clone(), text: "", there: false, things: [] }
+}
+
+// The value that an object has when nobody gave it one: its own, or the one of
+// its class.
+priv fn usual(goal: Look, now: Look, id: str, name: str) -> Option<str> {
+    if goal.live is .Some(l) { if l.by_id.lookup(id) is .Some(at) { if l.place.get(at, name) is .Some(v) { return .Some(v) } } }
+    let .Some(l) = now.live else { return .None }
+    let at = l.by_id.lookup(id)?
+    for other in l.all { if l.place.class_name(other) == l.place.class_name(at) && l.place.is_usual(other, name) { return l.place.get(other, name) } }
+    .None
+}
+
+// The same operations as anybody would ask, to do all this. None when there is
+// no such operation: nothing here brings a deleted object back.
+priv fn operations(all: Vec<Wish>, goal: Look, now: Look) -> Option<Vec<Op>> {
+    let out = Vec.new<Op>()
+    let leaving = Set.new<str>()
+    for w in all { if w.what == "deleted" { let _ = leaving.insert(w.id.clone()) } }
+    for first in [true, false] {
+        for w in all {
+            if w.what == "added" { return .None }
+            if w.what == "deleted" {
+                if !first && !leaving.contains(w.was.lookup("Parent") ?? "") { out.push(Op { words: ["delete", w.id.clone()] }) }
+                continue
+            }
+            for name in w.props {
+                // Where it is and its name come first: the other lines use its path.
+                let path = name == "Parent" || name == "Name"
+                if path != first || (name == "Name" && w.props.contains("Model")) { continue }
+                let v = if w.now.lookup(name) is .Some(known) { known } else if name == "Turn" { "0" } else if usual(goal, now, w.id, name) is .Some(known) { known } else { return .None }
+                out.push(Op { words: if name == "Parent" { ["into", w.id.clone(), v] } else if name == "Name" { ["rename", w.id.clone(), v] } else { ["set", w.id.clone(), name.clone(), v] } })
+            }
+        }
+    }
+    .Some(out)
+}
+
+priv fn cut(text: str, fine: bool) -> Vec<str> { if fine { journal.cut_words(text) } else { journal.cut_lines(text) } }
+
+// One way to take the event back in its files. Turn 4 follows the objects, the
+// others follow the text, from the strictest to the loosest.
+priv fn put_back(g: Game, e: journal.Event, then: Vec<Page>, goal: Vec<Page>, now: Look, all: Vec<Wish>, turn: u64) -> Option<Next> {
+    let next = Next { pages: g.pages.clone(), live: .None, touched: e.touched.clone(), notes: [] }
+    for f in e.files {
+        if g.is_beside(f.path) { continue }
+        let (a, b, c) = (page_at(then, f.path), page_at(g.pages, f.path), page_at(goal, f.path))
+        if !b.there { return .None }
+        let edits = f.path.starts_with("changes/")
+        // The file was made by this event, and others wrote in it: its first line stays.
+        if !c.there && edits { c.text = "$WRITTEN\n" }
+        let fine = turn == 2 || turn == 3 || turn > 6
+        let text = if turn == 4 { after_neighbours(b, c, all)? } else { journal.both(cut(a.text, fine), cut(b.text, fine), cut(c.text, fine), turn % 2 == 1, turn > 4)? }
+        let page = Page { path: f.path.clone(), text: text.clone(), there: true, things: [] }
+        if !edits { page = renamed_page(f.path, text, now, b, all)? }
+        else if text == "$WRITTEN\n" { page = page_at([], f.path) }
+        for i in 0..next.pages.len() { if next.pages[i].path == f.path { next.pages[i] = page.clone() } }
+    }
+    .Some(next)
+}
+
+// Objects that only come back, in a file of lines: each one goes after the one
+// that it followed.
+priv fn after_neighbours(now: Page, goal: Page, all: Vec<Wish>) -> Option<str> {
+    let kind = kind_of(now.path)
+    if !(kind is .Map) && !(kind is .Model) && !(kind is .Place) { return .None }
+    let back = Set.new<str>()
+    for w in all {
+        if (if w.what == "deleted" { w.was } else { w.now }).lookup("File") != .Some(now.path.clone()) { continue }
+        if w.what != "added" { return .None }
+        let _ = back.insert(w.id.clone())
+    }
+    let lines = journal.cut_lines(now.text)
+    let from = journal.cut_lines(goal.text)
+    // What comes before line i of the file of now.
+    let more = Map.new<u64, str>()
+    let at = if now.things.is_empty() { lines.len() } else { now.things[0].line - 1 }
+    for t in goal.things {
+        if back.contains(t.id) {
+            let own = more.lookup(at) ?? ""
+            for k in t.line - 1..std.num.min(t.end - 1, from.len()) { if !silent(from[k]) { own.push(if from[k].ends_with("\n") { from[k].clone() } else { "${from[k]}\n" }) } }
+            more.insert(at, own)
+            continue
+        }
+        for o in now.things { if o.id == t.id { at = std.num.min(o.end - 1, lines.len()) } }
+    }
+    let out = ""
+    for i in 0..lines.len() + 1 {
+        if more.lookup(i) is .Some(own) { if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }; out.push(own) }
+        if i < lines.len() { out.push(lines[i]) }
+    }
+    .Some(out)
+}
+
+// Do the objects of these files follow each other as they did?
+priv fn in_order(e: journal.Event, goal: Vec<Page>, next: Vec<Page>) -> bool {
+    for f in e.files {
+        let (a, b) = ([t.id.clone() for t in page_at(goal, f.path).things], [t.id.clone() for t in page_at(next, f.path).things])
+        let (x, y) = (Set.new<str>(), Set.new<str>())
+        for id in a { let _ = x.insert(id.clone()) }
+        for id in b { let _ = y.insert(id.clone()) }
+        if [id.clone() for id in a if y.contains(id)] != [id.clone() for id in b if x.contains(id)] { return false }
+    }
+    true
+}
+
+// How many older states are tried: each one of a big place takes half a second.
+priv const FURTHER: u64 = 12
+
+// The game as it must be, made from the files of an older moment.
+priv fn built_on(g: Game, e: journal.Event, old: Game, now: Look, all: Vec<Wish>) -> Option<Next> {
+    let under = g.clone()
+    let lost = [page.path.clone() for page in g.pages if touches(e, page.path) && !page_at(old.pages, page.path).there]
+    under.pages = [if touches(e, page.path) { page_at(old.pages, page.path) } else { page.clone() } for page in g.pages if !lost.contains(page.path)]
+    under.place = old.place.clone()
+    let (from, wish) = (look_of(under.pages, under.place), by_id(all))
+    let others = Vec.new<Wish>()
+    for id in every_id(now, from, all) { if wish_between(id, from.facts(id), wanted_facts(now, wish.lookup(id), id)) is .Some(w) { others.push(w) } }
+    let ops = operations(others, now, now)?
+    let next = Next { pages: under.pages.clone(), live: under.place.clone(), touched: [], notes: [] }
+    if !ops.is_empty() { next = worked(under, ops) catch { Refused { .. } => return .None } }
+    next.touched = e.touched.clone()
+    for path in lost { if !page_at(next.pages, path).there { next.pages.push(page_at([], path)) } }
+    if only_these(now, all, next) { .Some(next) } else { .None }
+}
+
+/// The game without this event, or with it again, and everything that came
+/// after it kept. Refused when somebody changed the same thing after it.
+fn apart_from(g: Game, head: journal.Head, n: u64, back: bool) -> Next needs { std.sys.Fs } fails { Refused } {
+    let verb = if back { "done" } else { "undone" }
+    let past = walk_back(g, head, if back { .Undo { n } } else { .Redo { n } })
+    for path in past.dark.items_view() {
+        let hit = past.blind() && g.existing
+        if past.turn is .Some(e) { for f in e.files { if f.path == path { hit = true } } }
+        if hit || !past.found { fail refuse("CONFLICT", "$path was changed by another program since event $n. Nothing was written") }
+    }
+    let .Some(e) = past.turn else { fail refuse("CONFLICT", "the journal does not say enough of what came after event $n. Nothing was written") }
+    if !walkable(g, e) { fail refuse("CONFLICT", "event $n was written by an older studio, and the same files were changed since. Nothing was written") }
+    // Words of a file were changed, not only objects: only the text can tell them back.
+    let worded = false
+    if known_event(g.root, n) is .Some(first) { for line in first.asked { if first_word(line) is "edit" | "create" | "remove" { worded = true } } }
+    let then = past.game(g)?
+    let earlier = past.clone()
+    if !earlier.step(g, e, true) || !earlier.sure() { fail refuse("JOURNAL_DAMAGED", "event ${e.n} does not give its files back. Nothing was written") }
+    let goal = earlier.game(g)?
+    let (left, now, want) = (look_of(then.pages, then.place), look_of(g.pages, g.place), look_of(goal.pages, goal.place))
+    let all = wishes(left, want, touched_ids(then.pages, goal.pages, e.touched))
+    if clash(left, now, all, true) is .Some((w, name)) { fail refuse("CONFLICT", "${clash_words(w, name, now, past.events)}, after event $n was $verb. Nothing was written: change it with studio change") }
+
+    // What goes with the fiche: as this event left it, and as it was before.
+    let sides = Vec.new<(Page, str, str)>()
+    for p in g.beside { sides.push((p.clone(), text_then(past, p), text_then(earlier, p))) }
+
+    // First the text itself, by lines then by words, so that it is the one of
+    // before. Among the right ones, the first that keeps the order of before.
+    let kept = Vec.new<Next>()
+    for turn in 0u64..(if worded { 4 } else { 9 }) {
+        let .Some(next) = put_back(g, e, then.pages, goal.pages, now, all, turn) else { continue }
+        if g.existing {
+            let names = live_rows(swapped_names(names_of(g.place), e, true))
+            next.live = .Some(open_live(g.base, g.scripts_at(next.pages), next.pages, names, true, g.stamp) catch { Refused { .. } => continue })
+        }
+        if !only_these(now, all, next) { continue }
+        next.beside = g.beside_back(sides, next.pages, n)?
+        if in_order(e, goal.pages, next.pages) { return next }
+        kept.push(next)
+    }
+    if !kept.is_empty() { return kept[0].clone() }
+    if worded { fail refuse("CONFLICT", "the words of event $n were changed since in ${std.text.join([f.path.clone() for f in e.files], ", ")}. Nothing was written: change it with studio change") }
+    if operations(all, want, now) is .Some(ops) {
+        let done = try worked(g, ops)
+        if done is .Ok(next) { if only_these(now, all, next) { next.beside = g.beside_back(sides, next.pages, n)?; return next } }
+    }
+    // Or the other way round: the files of before, then older ones, and what
+    // is missing in them done again.
+    let last = e.clone()
+    let old = goal
+    for _turn in 0..FURTHER {
+        if built_on(g, e, old, now, all) is .Some(next) { next.beside = g.beside_back(sides, next.pages, n)?; return next }
+        if last.n < 2 || !last.outside.is_empty() { break }
+        let .Some(more) = known_event(g.root, last.n - 1) else { break }
+        if more.after != last.before || !walkable(g, more) || !earlier.take_back(g, more) || !earlier.sure() { break }
+        last = more
+        old = earlier.game(g) catch { Refused { .. } => break }
+    }
+    fail refuse("CONFLICT", "what event $n did cannot be told apart from what was written after it in ${std.text.join([f.path.clone() for f in e.files], ", ")}. Nothing was written: change it with studio change")
+}
+
+priv fn text_then(past: Past, p: Page) -> str { if past.files.lookup(p.path) is .Some(old) { old.text.clone() } else { p.text.clone() } }

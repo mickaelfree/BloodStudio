@@ -8,6 +8,9 @@ priv const RUNTIME: str = r##"-- SPDX-License-Identifier: GPL-3.0-only
 local send = __bs_update
 __bs_update = nil
 local clock, queue, order = 0, {}, 0
+-- Images of one second. `paced` writes another number.
+local realm = {}
+realm.rate = 60
 local logs, checks, failures = {}, {}, 0
 local rawPrint = print
 local function show(...)
@@ -28,11 +31,24 @@ local function guard(fn, ...)
 	end
 	return thread
 end
+-- Each player has their own copy of the world. `active` is the player whose
+-- computer acts now, nil for the server.
+local active = nil
+local present = {} -- the players, in order of arrival
+local muted = nil -- players who do not hear the event of this moment
 local function at(when, fn, ...)
 	order += 1
-	table.insert(queue, { when = when, order = order, fn = fn, args = table.pack(...) })
+	table.insert(queue, { when = when, order = order, fn = fn, who = active, args = table.pack(...) })
 end
-local active = nil -- player whose LocalScripts are running
+-- Act as a player, or as the server. `fn` never waits.
+local function as(who, fn, ...)
+	local before = active
+	active = who
+	local out = table.pack(pcall(fn, ...))
+	active = before
+	if not out[1] then error(out[2], 0) end
+	return table.unpack(out, 2, out.n)
+end
 
 local function signal()
 	local self = { list = {}, waiting = {} }
@@ -49,23 +65,27 @@ local function signal()
 		return link
 	end
 	function self:Wait()
-		table.insert(self.waiting, coroutine.running())
+		table.insert(self.waiting, { coroutine.running(), active })
 		return coroutine.yield()
 	end
 	return self
 end
+-- What a player does is heard by this player only. The server is heard by all.
 local function fire(self, ...)
-	local waiting = self.waiting
+	local waiting, side, mute = self.waiting, active, muted
 	self.waiting = {}
-	for _, link in table.clone(self.list) do
-		if link.Connected then
-			local before = active
-			active = link.owner
-			guard(link.fn, ...)
-			active = before
-		end
+	local function hears(who) return (side == nil or who == side) and not (who and mute and mute[who]) end
+	local function call(who, fn, ...)
+		active, muted = who, nil
+		guard(fn, ...)
+		active, muted = side, mute
 	end
-	for _, thread in waiting do guard(thread, ...) end
+	for _, link in table.clone(self.list) do
+		if link.Connected and hears(link.owner) then call(link.owner, link.fn, ...) end
+	end
+	for _, one in waiting do
+		if hears(one[2]) then call(one[2], one[1], ...) else table.insert(self.waiting, one) end
+	end
 end
 
 local vector = {}
@@ -136,8 +156,9 @@ BrickColor = table.freeze({ new = function(name) return table.freeze({ Name = to
 NumberRange = table.freeze({ new = function(a, b) return table.freeze({ Min = a, Max = b or a }) end })
 TweenInfo = table.freeze({ new = function(seconds) return table.freeze({ Time = seconds or 1 }) end })
 local function enums(path)
-	return setmetatable({}, { __index = function(_, key) return enums(path .. "." .. key) end,
-		__tostring = function() return path end, __eq = function(a, b) return tostring(a) == tostring(b) end })
+	-- Frozen: a message carries it as it is.
+	return table.freeze(setmetatable({}, { __index = function(_, key) return key == "Name" and string.match(path, "[^.]+$") or enums(path .. "." .. key) end,
+		__tostring = function() return path end, __eq = function(a, b) return tostring(a) == tostring(b) end }))
 end
 Enum = enums("Enum")
 
@@ -157,49 +178,173 @@ local signals = {
 	MouseClick = { ClickDetector = true },
 }
 local common = { ChildAdded = true, ChildRemoved = true, AncestryChanged = true, Changed = true, Destroying = true }
-local methods, state = {}, setmetatable({}, { __mode = "k" })
+local methods = {}
+-- The data of each object, for the side that acts. All sides share one table
+-- until a player changes the object alone: `own` then gives this player a copy.
+local copies = setmetatable({}, { __mode = "k" }) -- object -> { [0] = the server, [player] = a copy }
+local state = setmetatable({}, { __mode = "k", __index = function(_, item)
+	local all = item ~= nil and copies[item]
+	return all and (active and all[active] or all[0]) or nil
+end })
+local function core(item) return copies[item] and copies[item][0] or state[item] end
+local function own(item)
+	local data = state[item]
+	if not active or data.home or data.copy then return data end
+	data.watch = data.watch or {}
+	local new = table.clone(data)
+	new.props, new.children, new.attributes = table.clone(data.props), table.clone(data.children), table.clone(data.attributes)
+	new.copy = true
+	if not copies[item] then
+		copies[item] = { [0] = data }
+		rawset(state, item, nil)
+	end
+	copies[item][active] = new
+	table.insert(core(active).split, item)
+	return new
+end
+-- The server writes in every copy, over what a player changed.
+local function spread(item, data, list, key)
+	if active then return end
+	for _, view in copies[item] or {} do view[list][key] = data[list][key] end
+end
+local gone = setmetatable({}, { __mode = "k" }) -- the players who left
 local world = {} -- parts in creation order, so a replay numbers them the same way
 local known = 0
 local make
 
-local function set(item, key, value)
-	local data = state[item]
-	if data.locked and key == "Parent" then error("The Parent property of " .. data.props.Name .. " is locked", 3) end
-	if key == "Parent" then
-		local old = data.parent
-		if old == value then return end
-		if value ~= nil then
-			assert(state[value], "Parent must be an Instance")
-			local up = value
-			while up do
-				assert(up ~= item, "An instance cannot be its own ancestor")
-				up = state[up].parent
-			end
-		end
-		if old then
+-- What a container keeps from a player: the server's own things, and the screen
+-- of another player.
+local function veiled(up, class, who)
+	local kind = state[up].class
+	return kind == "ServerStorage" or kind == "ServerScriptService" or (class == "PlayerGui" and kind == "Player" and up ~= who)
+end
+-- Take the object from `old` and put it under `value`, for the side that acts.
+-- `again`: the server did it, and this player has copies that did not follow.
+local function move(item, old, value, again)
+	local function has(up) return not again or (copies[up] and copies[up][active]) ~= nil or state[up].home ~= nil end
+	local mine = not again or state[item].copy or state[item].home
+	if old then
+		if has(old) then
 			local list = state[old].children
-			table.remove(list, table.find(list, item))
-			if state[old].events.ChildRemoved then fire(state[old].events.ChildRemoved, item) end
+			local i = table.find(list, item)
+			if i then table.remove(list, i) end
 		end
-		data.parent = value
-		if value then
-			table.insert(state[value].children, item)
-			if state[value].events.ChildAdded then fire(state[value].events.ChildAdded, item) end
+		if mine then state[item].parent = nil end
+		if state[old].events.ChildRemoved then fire(state[old].events.ChildRemoved, item) end
+	end
+	if mine then state[item].parent = value end
+	if value then
+		-- A copy made during this move has it already.
+		if has(value) and not (again and table.find(state[value].children, item)) then table.insert(state[value].children, item) end
+		if state[value].events.ChildAdded then fire(state[value].events.ChildAdded, item) end
+	end
+end
+local put
+local function within(item, top)
+	while item and item ~= top do item = state[item].parent end
+	return item ~= nil
+end
+-- This player put `to` somewhere under `item`, and the server puts `item` under
+-- `to`. The server has the last word: what was moved goes back to its place.
+local function untie(item, to)
+	while to and within(to, item) do
+		local up = to
+		while state[up].home or state[up].parent == core(up).parent do up = state[up].parent end
+		local home = core(up).parent
+		if home and (veiled(home, state[up].class, active) or state[home].locked) then home = nil end
+		untie(up, home)
+		put(up, home)
+	end
+end
+local function follow(item, old, value)
+	local data = state[item]
+	if data.copy and data.locked then
+		-- This player destroyed it: it is not in its new place either.
+		if value and not veiled(value, data.class, active) then
+			local list = own(value).children
+			local i = table.find(list, item)
+			if i then table.remove(list, i) end
 		end
 		return
 	end
+	if data.copy then old = data.parent elseif old and veiled(old, data.class, active) then old = nil end
+	if value and veiled(value, data.class, active) then value = nil
+	elseif value and state[value].locked then
+		-- This player destroyed the new place: the object is nowhere here.
+		own(item).parent = old
+		value = nil
+	end
+	if old == value then return end
+	if value and within(value, item) then
+		-- The list that this player shared with the server has it already.
+		local list = own(value).children
+		local i = table.find(list, item)
+		if i then table.remove(list, i) end
+		own(item).parent = old
+		untie(item, value)
+	end
+	move(item, old, value, true)
+end
+function put(item, value)
+	local data = state[item]
+	local old = data.parent
+	if old == value then return end
+	if value ~= nil then
+		assert(state[value], "Parent must be an Instance")
+		local up = value
+		while up do
+			assert(up ~= item, "An instance cannot be its own ancestor")
+			up = state[up].parent
+		end
+	end
+	if active then
+		own(item)
+		if old then own(old) end
+		if value then own(value) end
+		return move(item, old, value, false)
+	end
+	-- Who has a copy of one of them follows apart.
+	local apart = {}
+	for _, one in { item, old or item, value or item } do
+		if one ~= item and veiled(one, data.class, nil) and state[one].class ~= "Player" then continue end
+		for who in copies[one] or {} do if who ~= 0 then apart[who] = true end end
+	end
+	local before = muted
+	muted = apart
+	move(item, old, value, false)
+	muted = before
+	for _, who in table.clone(present) do if apart[who] then as(who, follow, item, old, value) end end
+end
+-- Roblox takes the name of an item, and gives back the item:
+-- https://create.roblox.com/docs/luau/enums
+local named = { Material = "Material", Font = "Font", TextXAlignment = "TextXAlignment", TextYAlignment = "TextYAlignment", Shape = "PartType" }
+local moves = { Position = true, CFrame = true, AssemblyLinearVelocity = true }
+local function set(item, key, value)
+	local data = state[item]
+	if data.home and active ~= data.home then return as(data.home, set, item, key, value) end
+	if data.locked and key == "Parent" then error("The Parent property of " .. data.props.Name .. " is locked", 3) end
+	if key == "Parent" then return put(item, value) end
+	if active and not data.home then
+		-- A player moves their own character, and can die: the server receives it.
+		-- https://create.roblox.com/docs/physics/network-ownership
+		local body = data.parent
+		if body and state[body].owner == active and (moves[key] or (data.class == "Humanoid" and key == "Health" and value <= 0)) then return as(nil, set, item, key, value) end
+		data = own(item)
+	end
+	local old = data.props[key]
+	if named[key] and type(value) == "string" then value = Enum[named[key]][value] end
+	if key == "Health" then value = math.clamp(value, 0, data.props.MaxHealth or 100) end
+	data.props[key] = value
 	if key == "CFrame" then data.props.Position = value.Position end
 	if key == "Position" and solids[data.class] then data.props.CFrame = cf(value) end
 	if key == "BrickColor" then data.props.Color = value.Color end
-	if key == "Health" then value = math.clamp(value, 0, data.props.MaxHealth or 100) end
-	local old = data.props[key]
-	data.props[key] = value
 	if old ~= value then
+		for _, name in { key, key == "CFrame" and "Position" or key, key == "Position" and "CFrame" or key, key == "BrickColor" and "Color" or key } do spread(item, data, "props", name) end
 		if data.events.Changed then fire(data.events.Changed, parents[data.class] == "ValueBase" and value or key) end
 		if data.watch and data.watch[key] then fire(data.watch[key]) end
 		if key == "Health" then
 			if data.events.HealthChanged then fire(data.events.HealthChanged, value) end
-			if value == 0 and data.events.Died then fire(data.events.Died) end
+			if value == 0 and data.events.Died and (not active or data.home) then fire(data.events.Died) end
 		end
 	end
 end
@@ -212,7 +357,10 @@ local meta = {
 	end,
 	__index = function(item, key)
 		local data = state[item]
-		if key == "Parent" then return data.parent end
+		if key == "Parent" then
+			if active and not data.home and not data.copy and data.parent and veiled(data.parent, data.class, active) then return nil end
+			return data.parent
+		end
 		if key == "ClassName" then return data.class end
 		if methods[key] then return methods[key] end
 		if (signals[key] and signals[key][data.class]) or common[key] then
@@ -241,11 +389,11 @@ function make(class, name, parent)
 	local props = defaults[class] and defaults[class]() or {}
 	if solids[class] then
 		props = { Position = vec(), CFrame = cf(vec()), Size = vec(4, 1, 2), Color = rgb(0.64, 0.64, 0.65), Anchored = false,
-			CanCollide = true, CanTouch = true, Transparency = 0, Material = "Plastic", Orientation = vec(), AssemblyLinearVelocity = vec() }
+			CanCollide = true, CanTouch = true, Transparency = 0, Material = Enum.Material.Plastic, Orientation = vec(), AssemblyLinearVelocity = vec() }
 	end
 	props.Name = name or class
 	local item = setmetatable({}, meta)
-	state[item] = { class = class, props = props, children = {}, events = {}, attributes = {} }
+	state[item] = { class = class, props = props, children = {}, events = {}, attributes = {}, tags = {}, home = active }
 	if solids[class] then
 		table.insert(world, item)
 		state[item].id = #world
@@ -320,21 +468,30 @@ function methods:GetFullName()
 	return (up and up ~= game) and up:GetFullName() .. "." .. state[self].props.Name or state[self].props.Name
 end
 function methods:Destroy()
-	if state[self].events.Destroying then fire(state[self].events.Destroying) end
+	if state[self].home and active ~= state[self].home then return as(state[self].home, methods.Destroy, self) end
+	if state[self].locked then return end
+	local data = own(self)
+	if data.events.Destroying then fire(data.events.Destroying) end
 	set(self, "Parent", nil)
-	state[self].locked = true
-	for _, child in table.clone(state[self].children) do child:Destroy() end
-	for _, event in state[self].events do for _, link in event.list do link.Connected = false end end
+	data.locked = true
+	if not active then for _, view in copies[self] or {} do view.locked = true end end
+	for _, child in table.clone(data.children) do child:Destroy() end
+	for _, event in data.events do for _, link in event.list do if not active or link.owner == active then link.Connected = false end end end
 end
 function methods:ClearAllChildren() for _, child in table.clone(state[self].children) do child:Destroy() end end
 function methods:Clone()
 	local copy = make(state[self].class)
 	for key, value in state[self].props do state[copy].props[key] = value end
 	for key, value in state[self].attributes do state[copy].attributes[key] = value end
+	for tag in state[self].tags do copy:AddTag(tag) end
 	for _, child in state[self].children do set(child:Clone(), "Parent", copy) end
 	return copy
 end
-function methods:SetAttribute(key, value) state[self].attributes[key] = value end
+function methods:SetAttribute(key, value)
+	local data = own(self)
+	data.attributes[key] = value
+	spread(self, data, "attributes", key)
+end
 function methods:GetAttribute(key) return state[self].attributes[key] end
 function methods:GetPropertyChangedSignal(key)
 	local data = state[self]
@@ -354,41 +511,89 @@ function methods:MoveTo(where) if self:IsA("Model") then self:PivotTo(CFrame.new
 function methods:TakeDamage(n) self.Health -= n end
 function methods:LoadCharacter() __spawn(self) end
 function methods:Kick(reason) log("kick " .. self.Name .. " " .. tostring(reason or "")) set(self, "Parent", nil) end
+-- What crosses between the server and a player: tables are copied without their
+-- metatable, functions are lost, an object that only the sender has is nil.
+-- https://create.roblox.com/docs/scripting/events/remote#argument-limitations
+local function wire(v, to)
+	if type(v) == "function" or type(v) == "thread" then return nil end
+	if type(v) ~= "table" then return v end
+	if state[v] then
+		if active then return not state[v].home and v or nil end
+		local up = v
+		while up and up ~= game do
+			if veiled(state[up].parent or up, state[up].class, to) then return nil end
+			up = state[up].parent
+		end
+		return up and v or nil
+	end
+	if table.isfrozen(v) then return v end
+	local out = {}
+	for key, item in v do out[type(key) ~= "number" and tostring(key) or key] = wire(item, to) end
+	return out
+end
+local function wired(to, ...)
+	local out = table.pack(...)
+	for i = 1, out.n do out[i] = wire(out[i], to) end
+	return out
+end
 function methods:FireServer(...)
 	assert(active, "FireServer runs only in a LocalScript")
-	local who, packed = active, table.pack(...)
-	at(clock, function() fire(self.OnServerEvent, who, table.unpack(packed, 1, packed.n)) end)
+	local who, packed = active, wired(nil, ...)
+	as(nil, at, clock, function() fire(self.OnServerEvent, who, table.unpack(packed, 1, packed.n)) end)
 end
 local function client(self, who, ...)
-	local packed = table.pack(...)
-	at(clock, function()
-		for _, link in table.clone(self.OnClientEvent.list) do
-			if link.Connected and (who == nil or link.owner == who) then
-				local before = active
-				active = link.owner
-				guard(link.fn, table.unpack(packed, 1, packed.n))
-				active = before
-			end
-		end
-	end)
+	local packed = wired(who, ...)
+	at(clock, function() if table.find(present, who) then as(who, fire, self.OnClientEvent, table.unpack(packed, 1, packed.n)) end end)
 end
 function methods:FireClient(who, ...) assert(state[who] and state[who].class == "Player", "FireClient needs a Player") client(self, who, ...) end
-function methods:FireAllClients(...) client(self, nil, ...) end
-function methods:Fire(...) fire(self.Event, ...) end
+function methods:FireAllClients(...) for _, who in present do client(self, who, ...) end end
+-- A BindableEvent stays on its computer.
+function methods:Fire(...)
+	local before = muted
+	muted = {}
+	for _, who in present do muted[who] = true end
+	if active then muted = nil end
+	fire(self.Event, ...)
+	muted = before
+end
 function methods:InvokeServer(...)
 	assert(active, "InvokeServer runs only in a LocalScript")
-	local who, answer = active, self.OnServerInvoke
+	local who, packed = active, wired(nil, ...)
 	active = nil
-	local out = table.pack(answer(who, ...))
+	local out = table.pack(pcall(self.OnServerInvoke, who, table.unpack(packed, 1, packed.n)))
+	local answer = out[1] and wired(who, table.unpack(out, 2, out.n))
 	active = who
-	return table.unpack(out, 1, out.n)
+	if not answer then error(out[2], 0) end
+	return table.unpack(answer, 1, answer.n)
+end
+-- Which tween moves a property, for each computer.
+local glides = setmetatable({}, { __mode = "k" })
+local function halt(tween, how)
+	local data = state[tween]
+	for key in data.goal do if data.mine[key] == tween then data.mine[key] = nil end end
+	data.plays = nil
+	fire(tween.Completed, how)
 end
 function methods:Play()
 	if state[self].class == "Tween" then
-		local item, goal = state[self].item, state[self].goal
-		at(clock + state[self].seconds, function()
-			for key, value in goal do set(item, key, value) end
-			fire(self.Completed)
+		local data, who = state[self], active or 0
+		if data.plays then return end
+		local item, lost = data.item, {}
+		glides[item] = glides[item] or {}
+		glides[item][who] = glides[item][who] or {}
+		local mine = glides[item][who]
+		-- The last tween of a property wins: the one before is cancelled.
+		for key in data.goal do
+			if mine[key] then lost[mine[key]] = true end
+		end
+		for other in lost do other:Cancel() end
+		for key in data.goal do mine[key] = self end
+		local turn = {}
+		data.plays, data.mine = turn, mine
+		at(clock + data.seconds, function()
+			if data.plays ~= turn then return end
+			for key, value in data.goal do set(item, key, value) end
+			if data.plays == turn then halt(self, Enum.PlaybackState.Completed) end
 		end)
 	else
 		self.Playing = true
@@ -396,7 +601,7 @@ function methods:Play()
 	end
 end
 function methods:Stop() self.Playing = false end
-function methods:Cancel() end
+function methods:Cancel() if state[self].plays then halt(self, Enum.PlaybackState.Cancelled) end end
 
 game = make("DataModel", "Game")
 workspace = make("Workspace", "Workspace", game)
@@ -426,14 +631,32 @@ end
 local tags = {}
 function methods:AddTag(item, tag)
 	if self ~= services.CollectionService then item, tag = self, item end
+	local data = own(item)
+	data.tags = table.clone(data.tags)
+	data.tags[tag] = true
+	if not active then for _, view in copies[item] or {} do view.tags = table.clone(view.tags) view.tags[tag] = true end end
 	tags[tag] = tags[tag] or {}
 	if not table.find(tags[tag], item) then table.insert(tags[tag], item) end
 end
 function methods:HasTag(item, tag)
 	if self ~= services.CollectionService then item, tag = self, item end
-	return tags[tag] ~= nil and table.find(tags[tag], item) ~= nil
+	return state[item].tags[tag] == true
 end
-function methods:GetTagged(tag) return table.clone(tags[tag] or {}) end
+function methods:GetTagged(tag)
+	local out = {}
+	for _, item in tags[tag] or {} do
+		-- Only what is in the game, and that this side can see.
+		local data, up, hidden = state[item], item, false
+		while up and up ~= game and not hidden do
+			local class = state[up].class
+			up = state[up].parent
+			hidden = up ~= nil and active ~= nil and not data.home and veiled(up, class, active)
+		end
+		hidden = hidden or not up
+		if (not data.home or data.home == active) and data.tags[tag] and not hidden then table.insert(out, item) end
+	end
+	return out
+end
 local stores = {}
 local faults = { fail = 0, slow = 0 } -- what the play asks of the data stores
 local function reach()
@@ -444,6 +667,7 @@ local function reach()
 	end
 end
 function methods:GetDataStore(name)
+	assert(not active, "a player cannot reach the data stores: only a script of the server can")
 	stores[name] = stores[name] or {}
 	local data = stores[name]
 	return {
@@ -489,7 +713,7 @@ task = {
 	wait = function(seconds)
 		local thread, who = coroutine.running(), active
 		local start = clock
-		at(clock + math.max(seconds or 0, 0.03), function() active = who guard(thread, clock - start) active = nil end)
+		at(clock + math.max(seconds or 0, 1 / realm.rate), function() active = who guard(thread, clock - start) active = nil end)
 		return coroutine.yield()
 	end,
 	spawn = function(fn, ...) return guard(fn, ...) end,
@@ -510,12 +734,19 @@ require = function(item)
 	end
 	return entry.value
 end
-function __part(id, folder, name, class, x, y, z, w, h, d, r, g, b)
+local leaning = false
+function __part(id, folder, name, class, x, y, z, w, h, d, r, g, b, yaw, pitch, roll, form)
 	local home = workspace:FindFirstChild(folder) or make("Folder", folder, workspace)
 	local item = make(class, name)
 	local p = state[item].props
 	p.Position, p.CFrame, p.Size = vec(x, y, z), cf(vec(x, y, z)), vec(w, h, d)
 	p.Color, p.Anchored = Color3.fromRGB(r, g, b), true
+	if pitch then
+		-- Rotation is not simulated here: what the script reads, and a word for who plays.
+		p.Orientation, p.Shape = vec(pitch, yaw, roll), ({ [0] = "Ball", "Block", "Cylinder", "Wedge", "CornerWedge" })[form]
+		if not leaning then log("warn: " .. name .. " is turned or is not a block: this engine keeps it straight. A game with //! luau has it right") end
+		leaning = true
+	end
 	assert(state[item].id == id, "map order")
 	state[item].first = { x, y, z, w, h, d, r, g, b }
 	known = id
@@ -547,6 +778,7 @@ function __spawn(who)
 	end
 	body.PrimaryPart = body.HumanoidRootPart
 	set(body, "Parent", workspace)
+	state[body].owner = who
 	who.Character = body
 	fire(who.CharacterAdded, body)
 end
@@ -556,6 +788,11 @@ local function person(name)
 	return players:FindFirstChild(name) or error("no player named " .. tostring(name))
 end
 local function find(target)
+	if type(target) == "string" and string.find(target, "/", 1, true) then
+		local item = game
+		for name in string.gmatch(target, "[^/]+") do item = item and item:FindFirstChild(name) end
+		return item
+	end
 	if type(target) == "number" then return world[target] end
 	local item = workspace
 	for name in string.gmatch(target, "[^.]+") do
@@ -575,6 +812,18 @@ function actions.join(name)
 	p.UserId, p.DisplayName = count, name
 	local screen = make("PlayerGui", "PlayerGui", who)
 	for _, item in state[services.StarterGui].children do set(item:Clone(), "Parent", screen) end
+	state[who].split = {}
+	-- No player sees what the server hides, nor the screen of another.
+	local function strip(other)
+		local list = own(other).children
+		for i = #list, 1, -1 do if state[list[i]].class == "PlayerGui" then table.remove(list, i) end end
+	end
+	for _, other in present do
+		as(other, strip, who)
+		as(who, strip, other)
+	end
+	as(who, function() for _, title in { "ServerStorage", "ServerScriptService" } do own(services[title]).children = {} end end)
+	table.insert(present, who)
 	set(who, "Parent", players)
 	fire(players.PlayerAdded, who)
 	__spawn(who)
@@ -589,16 +838,29 @@ function actions.leave(name)
 	local who = person(name)
 	fire(players.PlayerRemoving, who)
 	if who.Character then who.Character:Destroy() end
+	-- The computer of the player leaves with its copies and what it made.
+	table.remove(present, table.find(present, who))
+	gone[who] = true
+	for _, item in core(who).split do
+		if not copies[item] then continue end
+		copies[item][who] = nil
+		if next(copies[item]) == 0 and next(copies[item], 0) == nil then
+			local data = copies[item][0]
+			copies[item] = nil
+			rawset(state, item, data)
+		end
+	end
 	set(who, "Parent", nil)
 end
 function actions.touch(name, target)
-	local item = find(target)
-	local body = person(name).Character
+	local who = person(name)
+	local item = as(who, find, target) -- what is there on the screen of this player
+	local body = who.Character
 	if not item or not body or not state[item].parent then
 		if type(target) == "string" then error("nothing named " .. target .. " to touch") end
 		return
 	end
-	if not item.CanTouch then return end
+	if not as(who, function() return item.CanTouch end) then return end
 	body:PivotTo(CFrame.new(item.Position))
 	if #moves < 40 then
 		table.insert(moves, string.format("@move %.2f %s %.2f %.2f %.2f", clock, name, item.Position.X, item.Position.Y, item.Position.Z))
@@ -606,12 +868,11 @@ function actions.touch(name, target)
 	if state[item].events.Touched then fire(state[item].events.Touched, body.HumanoidRootPart) end
 end
 function actions.click(name, path)
-	local item = gui(name, path) or error("no button named " .. path)
-	assert(item.Visible, path .. " is hidden")
-	active = person(name)
+	local who = person(name)
+	local item = as(who, gui, name, path) or error("no button named " .. path)
+	assert(as(who, function() return item.Visible end), path .. " is hidden")
 	if state[item].events.Activated then fire(state[item].events.Activated) end
 	if state[item].events.MouseButton1Click then fire(state[item].events.MouseButton1Click) end
-	active = nil
 end
 local function check(ok, text) table.insert(checks, (ok and "@pass " or "@fail ") .. text) end
 -- The server stops: each function given to BindToClose has 30 seconds, together.
@@ -632,6 +893,15 @@ function actions.close()
 	end)
 end
 function actions.datastore(how, value) faults[how] = tonumber(value) end
+-- Scores are the only money this engine knows.
+function actions.give(name, stat, amount)
+	local board = person(name):FindFirstChild("leaderstats")
+	local item = board and board:FindFirstChild(stat) or error(name .. " has no score named " .. stat)
+	item.Value += tonumber(amount)
+end
+function actions.language() error("this game is in the older Blood: only a game in exact Blood or Luau has languages") end
+function actions.friends() error("this game is in the older Blood: only a game in exact Blood or Luau has friends") end
+actions.invited = actions.friends
 function actions.policy(name, rule, value)
 	if not string.find(" ArePaidRandomItemsRestricted IsPaidItemTradingAllowed IsSubjectToChinaPolicies AreAdsAllowed ", " " .. rule .. " ", 1, true) then error("the simulator has no policy " .. rule) end
 	rules[name] = rules[name] or {}
@@ -642,11 +912,44 @@ actions["expect-log"] = function(_, text)
 	for _, line in logs do if string.find(line, text, 1, true) then ok = true end end
 	check(ok, "log " .. text)
 end
-actions["expect-part"] = function(_, name) check(find(name) ~= nil, "part " .. name) end
-actions["expect-missing"] = function(_, name) check(find(name) == nil, "missing " .. name) end
+-- Who has this object: the server, else the first player who has it alone.
+local function whoHas(name)
+	if find(name) then return "the server has it" end
+	for _, who in present do if as(who, find, name) then return "only " .. who.Name .. " has it" end end
+	return nil
+end
+actions["expect-part"] = function(_, name)
+	local found = whoHas(name)
+	check(found ~= nil, "part " .. name .. (found and string.find(found, "only", 1, true) and " (" .. found .. ")" or ""))
+end
+actions["expect-missing"] = function(_, name)
+	local found = whoHas(name)
+	check(not found, "missing " .. name .. (found and " (" .. found .. ")" or ""))
+end
 actions["expect-text"] = function(who, path, text)
-	local item = gui(who, path)
-	check(item ~= nil and item.Text == text, "text " .. path .. " = " .. text .. (item and item.Text ~= text and " (found " .. item.Text .. ")" or ""))
+	as(person(who), function()
+		local item = gui(who, path)
+		check(item ~= nil and item.Text == text, "text " .. path .. " = " .. text .. (item and item.Text ~= text and " (found " .. item.Text .. ")" or ""))
+	end)
+end
+-- What one side sees: a player, or `server`.
+local function lookAs(name, path, fn)
+	if name == "server" then return fn(services[path] or find(path)) end
+	as(person(name), function() fn(services[path] or gui(name, path) or find(path)) end)
+end
+actions["expect-seen"] = function(name, path, key, value)
+	lookAs(name, path, function(item)
+		local words = "seen " .. name .. " " .. path .. (key and " " .. key .. " = " .. value or "")
+		if not item then return check(false, words .. " (not found)") end
+		if not key then return check(true, words) end
+		local now
+		if string.sub(key, 1, 1) == "@" then now = item:GetAttribute(string.sub(key, 2)) else now = item[key] end
+		now = tostring(now)
+		check(now == value, words .. (now ~= value and " (found " .. now .. ")" or ""))
+	end)
+end
+actions["expect-unseen"] = function(name, path)
+	lookAs(name, path, function(item) check(item == nil, "unseen " .. name .. " " .. path) end)
 end
 actions["expect-stat"] = function(who, name, value)
 	local board = person(who):FindFirstChild("leaderstats")
@@ -654,16 +957,32 @@ actions["expect-stat"] = function(who, name, value)
 	check(item ~= nil and tostring(item.Value) == value, "stat " .. name .. " = " .. value .. (item and " (found " .. tostring(item.Value) .. ")" or ""))
 end
 
-for _, name in { "use", "key", "say", "buy", "reset" } do
+actions["end"] = function() end -- a wait on the last line
+actions.images = function() end -- read by `finish`
+for _, name in { "use", "open", "key", "say", "buy", "reset", "network", "go", "send", "console", "date", "save", "expect-save", "config" } do
 	actions[name] = function() error(name .. " only works with an existing Roblox game") end
 end
+--@always
 local function short(text) return #text > 160 and string.sub(text, 1, 160) or text end
 function __run(events, stop)
 	for _, entry in servers do script = entry[1] guard(entry[2]) end
-	for _, event in events do at(event[1], actions[event[2]], table.unpack(event, 3)) end
+	for _, event in events do
+		at(event[1], function(...)
+			if event[2] ~= "always" and string.sub(event[2], 1, 7) ~= "expect-" then always.last = table.concat(event, " ", 2) end
+			actions[event[2]](...)
+		end, table.unpack(event, 3))
+	end
 	local beat = services.RunService
-	local nextBeat = 0.1
-	local steps = 0
+	-- The images, sixty per second as on Roblox, for a game that listens to them.
+	local image, steps = 0, 0
+	local function nextImage()
+		for _, name in { "Heartbeat", "Stepped", "RenderStepped" } do
+			local event = state[beat].events[name]
+			for _, link in event and event.list or {} do if link.Connected then return math.max(image + 1, math.ceil(clock * realm.rate - 1e-6)) / realm.rate end end
+			if event and #event.waiting > 0 then return math.max(image + 1, math.ceil(clock * realm.rate - 1e-6)) / realm.rate end
+		end
+		return math.huge
+	end
 	local function advance(stop)
 		while true do
 			if closing and stop == math.huge and closed() then break end
@@ -671,21 +990,29 @@ function __run(events, stop)
 			for i, job in queue do
 				if not best or job.when < queue[best].when or (job.when == queue[best].when and job.order < queue[best].order) then best = i end
 			end
-			local due = best and queue[best].when or math.huge
+			local due, nextBeat = best and queue[best].when or math.huge, nextImage()
+			if due == math.huge and nextBeat == due then break end
 			if nextBeat < due then
 				if nextBeat > stop then break end
 				clock = nextBeat
-				nextBeat += 0.1
-				for _, name in { "Heartbeat", "Stepped", "RenderStepped" } do
-					if state[beat].events[name] then fire(state[beat].events[name], 0.1) end
+				image = math.round(clock * realm.rate)
+				for _, name in { "RenderStepped", "Stepped", "Heartbeat" } do
+					if state[beat].events[name] then fire(state[beat].events[name], 1 / realm.rate) end
 				end
+				always.look()
 			else
 				if due > stop then break end
 				steps += 1
 				assert(steps < 200000, "the game schedules too much work")
 				clock = math.max(clock, due)
 				local job = table.remove(queue, best)
-				guard(job.fn, table.unpack(job.args, 1, job.args.n))
+				-- The computer of a player who left does nothing more.
+				if not (job.who and gone[job.who]) then
+					active = job.who
+					guard(job.fn, table.unpack(job.args, 1, job.args.n))
+					active = nil
+				end
+				always.look()
 			end
 		end
 	end
@@ -693,10 +1020,13 @@ function __run(events, stop)
 	-- The server stops: what the game bound to its end still runs.
 	actions.close()
 	advance(math.huge)
+	always.check()
 	local function byte(v) return math.round(v * 255) end
 	local shown = 0
+	active = present[1] -- the picture is the one of the first player
 	for id, item in world do
 		local data = state[item]
+		if data.home and data.home ~= active then continue end
 		local visible = item:IsDescendantOf(workspace) and not data.body and data.props.Transparency < 1
 		local p, s, c = data.props.Position, data.props.Size, data.props.Color
 		if visible then shown += 1 end
@@ -711,15 +1041,18 @@ function __run(events, stop)
 			send(id, p.X, p.Y, p.Z, s.X, s.Y, s.Z, byte(c.R), byte(c.G), byte(c.B))
 		end
 	end
+	active = nil
 	rawPrint(string.format("@end %d %d %d", failures, shown, #checks))
 	for _, line in checks do rawPrint(short(line)) end
 	for _, line in moves do rawPrint(line) end
-	for _, who in state[players].children do
-		for _, item in who.PlayerGui:GetDescendants() do
-			if item:IsA("GuiObject") and state[item].props.Text and item.Visible then
-				rawPrint(short("@text " .. who.Name .. " " .. item.Name .. " " .. item.Text))
+	for _, who in present do
+		as(who, function()
+			for _, item in who.PlayerGui:GetDescendants() do
+				if item:IsA("GuiObject") and state[item].props.Text and item.Visible then
+					rawPrint(short("@text " .. who.Name .. " " .. item.Name .. " " .. item.Text))
+				end
 			end
-		end
+		end)
 	end
 	local total, from = 0, #logs + 1
 	while from > 1 and total + #short(logs[from - 1]) < 1500 do

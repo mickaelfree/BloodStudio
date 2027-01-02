@@ -7,11 +7,20 @@ priv fn beside(name: str) -> str needs { std.sys.Fs } {
     "$dir/$name"
 }
 
+// The Luau machine: the official one, or ours in Blood where it is not built.
+priv fn machine() -> str needs { std.sys.Fs } {
+    let official = beside("bloodstudio-luau")
+    if std.sys.Fs.exists(official) catch { std.sys.IoError { .. } => false } { official } else { beside("bloodstudio-vm") }
+}
+
 /// The game of a folder as one program, made by `studio play`.
 priv fn program_of(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, BadPlay } {
     let temp = std.r#test.TempDir.with_prefix("studio-ux")?
     let out = "${temp.path()}/play.luau"
-    let cmd = std.sys.argv_command(["env", "STUDIO_PLAY_PROGRAM=$out", "STUDIO_PLAY_PARTS=", "STUDIO_PLAY_PLACE=", beside("studio"), "play", root.clone()])
+    let cmd = std.sys.argv_command([beside("studio"), "play", root.clone()])
+    let env: Vec<str> = ["STUDIO_PLAY_PROGRAM=$out", "STUDIO_PLAY_PARTS=", "STUDIO_PLAY_PLACE="]
+    for (name, value) in std.sys.Env.vars() { if !name.starts_with("STUDIO_PLAY_") { env.push("$name=$value") } }
+    cmd.env = .Some(env)
     std.sys.timeout(mut cmd, 120_000_000_000)
     let told = try { std.sys.Process.run_status(cmd)?.stdout }
     let text = std.sys.Fs.read_text(out) ?? ""
@@ -21,29 +30,68 @@ priv fn program_of(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sy
     text
 }
 
-const USAGE: str = "usage: studio ux DOSSIER [--json] [--images DIR] [--appareil NOM]\n       studio ux DOSSIER --fix ECRAN [--write]\n"
+const USAGE: str = "usage: studio ux DOSSIER [--json] [--images DIR] [--appareil NOM] [--etats | --etat NOM]\n       studio ux DOSSIER --fix ECRAN [--write]\n       studio ux DOSSIER --touches [--kit NOM,NOM] [--json]\n"
 
-/// Play the game on every device, or on one, and find its faults.
-fn judged(root: str, only: str) -> Vec<Visit> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadPlay } {
+/// Play the game on every device, or on one, and find its faults. Several states
+/// share one reading of the game, and every play is one task for the cores.
+fn judged(root: str, only: str) -> Vec<Visit> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadPlay } { judged_in(root, only, [""])? }
+fn judged_in(root: str, only: str, states: Vec<str>) -> Vec<Visit> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadPlay } {
     let program = program_of(root)?
-    let engine = beside("bloodstudio-luau")
-    let some = [d.clone() for d in devices() if only.is_empty() || only == d.name]
+    let engine = machine()
+    let scripts = scripts_of(root)
+    let keys = keys_of(scripts)
+    let pressed = heard(scripts, kit_list(root)?)
+    let some = Vec.new<Device>()
+    for state in states { for d in devices() { if only.is_empty() || only == d.name { some.push(Device { state: state.clone(), ..d.clone() }) } } }
     // One play for each device, at the same time. The order of the answers stays.
-    let told = std.tasks.par_map(some, { d => try { let v = visit(engine, program, d)?; judge(mut v); v } })
+    let told = std.tasks.par_map(some, { d => try { let v = visit(engine, program, d, keys)?; judge(mut v); for f in key_faults(pressed, d) { v.findings.push(f.clone()) }; v } })
     let all = Vec.new<Visit>()
     for one in move told { match move one { .Ok(v) => all.push(v), .Err(e) => fail e } }
+    give_places(mut all)
     if all.is_empty() { fail BadPlay { reason: "appareils : ${std.text.join([d.name.clone() for d in devices()], ", ")}" } }
     all
 }
 
+/// The kits of a game and the files that they gave.
+fn kit_list(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { if std.sys.Fs.exists("$root/studio.kits")? { std.sys.Fs.read_text("$root/studio.kits")? } else { "" } }
+
+/// The keys and the buttons of the kits, read and not played: a few milliseconds.
+fn quick(root: str, only: Vec<str>, json: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let scripts = scripts_of(root)
+    let list = kit_list(root)?
+    let files = Vec.new<Script>()
+    if std.sys.Fs.exists("$root/ui")? { for e in std.sys.Fs.list("$root/ui")? { if e.name.ends_with(".ui") { files.push(Script { file: "ui/${e.name}", text: std.sys.Fs.read_text("$root/ui/${e.name}")? }) } } }
+    files.sort_by({ (a: Script, b: Script) -> std.Ordering => a.file.cmp(b.file) })
+    let (k, over) = (heard(scripts, list), covers(stands(files, scripts, list)))
+    let name = leaf(std.path.normalize(root))
+    if json { keys_json(name, k, over, only) } else { keys_text(name, k, over) }
+}
+
+/// A picture of the game already on this computer, for an SVG. Empty: none.
+fn shown_file(folder: str, number: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded("$folder/$number", 2_000_000) catch { std.sys.IoError { .. } => return "" }
+    let kind = if std.bytes.starts_with(data, [0x89u8, 0x50, 0x4e, 0x47]) { "png" } else if std.bytes.starts_with(data, [0xffu8, 0xd8, 0xff]) { "jpeg" } else { return "" }
+    "data:image/$kind;base64,${std.enc.base64_str(data, .Standard)}"
+}
+
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadPlay } {
     let (root, only, pictures, screen, json, write) = ("", "", "", "", false, false)
+    let (touches, kits) = (false, Vec.new<str>())
+    let states: Vec<str> = [""]
     let n: u64 = 0
     while n < args.len() {
         let more = n + 1 < args.len()
         if args[n] == "--appareil" && more { only = args[n + 1].clone(); n += 1 }
         else if args[n] == "--images" && more { pictures = args[n + 1].clone(); n += 1 }
         else if args[n] == "--fix" && more { screen = args[n + 1].clone(); n += 1 }
+        else if args[n] == "--touches" { touches = true }
+        else if args[n] == "--kit" && more { kits = args[n + 1].split(","); n += 1 }
+        else if args[n] == "--etats" { states = [s.0.clone() for s in STATES] }
+        else if args[n] == "--etat" && more {
+            states = [s.0.clone() for s in STATES if !s.0.is_empty() && s.0 == args[n + 1]]
+            n += 1
+            if states.is_empty() { fail BadPlay { reason: "états : ${std.text.join([s.0.clone() for s in STATES if !s.0.is_empty()], ", ")}" } }
+        }
         else if args[n] == "--write" { write = true }
         else if args[n] == "--json" { json = true }
         else if args[n].starts_with("--") || !root.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2 }
@@ -51,24 +99,40 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proc
         n += 1
     }
     // A correction is judged on every device.
-    if root.is_empty() || (write && screen.is_empty()) || (!screen.is_empty() && (!only.is_empty() || json)) { std.sys.Stdio.eprintln(USAGE); return 2 }
-    let all = judged(root, only)?
+    if root.is_empty() || (write && screen.is_empty()) || (!screen.is_empty() && (!only.is_empty() || json || states != [""])) { std.sys.Stdio.eprintln(USAGE); return 2 }
+    if !kits.is_empty() && !touches { std.sys.Stdio.eprintln(USAGE); return 2 }
+    if touches {
+        if write || !screen.is_empty() || !only.is_empty() || !pictures.is_empty() || states != [""] { std.sys.Stdio.eprintln(USAGE); return 2 }
+        if !(std.sys.Fs.exists("$root/studio.game")?) { fail BadPlay { reason: "$root n'est pas un jeu du studio" } }
+        std.sys.Stdio.write_out(quick(root, kits, json)?)?
+        return 0
+    }
+    let every = judged_in(root, only, states)?
+    let all = [v.clone() for v in every if v.device.state == states[0]]
     if !screen.is_empty() { std.sys.Stdio.write_out(fix(root, all, screen, write)?)?; return 0 }
     let name = leaf(std.path.normalize(root))
     let faults = faults_of(all)
+    let known = places(all, scripts_of(root))
+    let more = [told_of(s, all, faults, [v.clone() for v in every if v.device.state == s]) for s in states if s != states[0]]
     if !pictures.is_empty() {
         std.sys.Fs.make_dir_all(pictures)?
-        for v in all {
+        let assets = std.sys.Env.var("BLOODSTUDIO_ASSETS") ?? "${std.sys.Env.var("HOME") ?? "."}/.cache/blood-studio/assets"
+        for v in 0..every.len() { for s in 0..every[v].screens.len() { for i in 0..every[v].screens[s].shot.items.len() {
+            let file = every[v].screens[s].shot.items[i].file.clone()
+            if !file.is_empty() { every[v].screens[s].shot.items[i].file = shown_file(assets, file) }
+        } } }
+        for v in every {
+            let state = if v.device.state.is_empty() { "" } else { "-${v.device.state}" }
             let k: u64 = 0
             for s in v.screens {
                 k += 1
-                std.sys.write_text("$pictures/${v.device.name}-$k-${file_name(s.name)}.svg", picture(v.device, s, on_screen(v, s), "p"))?
+                std.sys.write_text("$pictures/${v.device.name}$state-$k-${file_name(s.name)}.svg", picture(v.device, s, on_screen(v, s), "p"))?
             }
         }
-        std.sys.write_text("$pictures/index.html", page(name, all, faults))?
-        std.sys.write_text("$pictures/rapport.json", json_report(name, all, faults))?
+        std.sys.write_text("$pictures/index.html", page(name, all, faults, known, more))?
+        std.sys.write_text("$pictures/rapport.json", json_report(name, all, faults, known, more))?
     }
-    std.sys.Stdio.write_out(if json { json_report(name, all, faults) } else { text_report(name, all, faults) })?
+    std.sys.Stdio.write_out(if json { json_report(name, all, faults, known, more) } else { text_report(name, all, faults, known, more) })?
     0
 }
 

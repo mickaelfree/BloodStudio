@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The movements in a game: put there (installe), and seen as its own scripts
+// play them (joue), on a copy that is thrown away.
+namespace anim_cli
+
+priv const KIT: str = "kits/mouvements"
+
+// The folder of the programs, and the one of the studio.
+priv fn programs() -> str needs { std.sys.Process, std.sys.Env } {
+    if std.sys.Env.var("BLOODSTUDIO_BUILD") is .Some(dir) { return dir.clone() }
+    std.path.parent(std.sys.Process.self_path() ?? "build/bloodstudio-anim") ?? "build"
+}
+
+// `env`: its whole environment, ours when empty.
+priv fn run_for(words: Vec<str>, seconds: u64, env: Vec<str> = []) -> (bool, str) needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(words)
+    if !env.is_empty() { cmd.env = .Some(env.clone()) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return (false, "${words[0]}: $kind") }
+    (if out.status is .Code { code } { code == 0 } else { false }, if out.stdout.is_empty() { out.stderr.clone() } else { out.stdout.clone() })
+}
+
+priv fn copy_all(from: str, to: str, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > 20 { return }
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        if depth == 0 && e.name is "build" | ".studio" | ".git" { continue }
+        if e.kind == .Dir { copy_all("$from/${e.name}", "$to/${e.name}", depth + 1)? } else if e.kind == .File { let _ = std.sys.Fs.copy_file("$from/${e.name}", "$to/${e.name}")? }
+    }
+}
+
+// What could be put in the game, and what was left out with the reason.
+priv struct Put { files: Vec<str>, names: Vec<str>, left: Vec<str> }
+
+/// The kit when it is missing, the movements of the game with those of the kit,
+/// and the script of their moments. `all`: even those that the check refuses.
+priv fn put_in(game: str, all: bool) -> Put needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Told, std.sys.IoError } {
+    let build = programs()
+    let out = Put { files: [], names: [], left: [] }
+    let poses = "$game/code/shared/MouvementsPoses.blood"
+    if !(std.sys.Fs.exists(poses) ?? false) {
+        let (ok, text) = run_for(["$build/studio", "add", game.clone(), "mouvements"], 60)
+        if !ok { fail told("NO_KIT", "le kit mouvements ne s'ajoute pas : $text") }
+        out.files.push("le kit mouvements")
+    }
+    let clips = Map.new<str, anim.Clip>()
+    let order = Vec.new<str>()
+    for (dir, mine) in [("$build/../$KIT", false), (game.clone(), true)] {
+        for e in std.sys.Fs.list("$dir/anims") ?? Vec.new<std.sys.DirEntry>() {
+            if !e.name.ends_with(".anim") || e.name.starts_with(".") { continue }
+            let name = e.name[0..e.name.len() - 5].clone()
+            let c = open_clip("$dir/anims/${e.name}") catch { Told { text, .. } => { if mine { out.left.push("$name : ${said_why(text)}") }; continue } }
+            if mine && !all {
+                let faults = anim.check(c)
+                if !faults.is_empty() { out.left.push("$name : ${faults[0].rule}, ${faults[0].text}"); continue }
+            }
+            if c.length > anim.TIME_REACH { out.left.push("$name : plus de 8 secondes"); continue }
+            if mine { out.names.push(name.clone()) }
+            if !order.contains(name) { order.push(name.clone()) }
+            clips.insert(name, move c)
+        }
+    }
+    order.sort()
+    let list = Vec.new<anim.Clip>()
+    for n in order { if clips.remove(n) is .Some(c) { list.push(move c) } }
+    for (path, text) in [("code/shared/MouvementsPoses.blood", anim.module_of(list)), ("code/client/GestesMoments.blood", anim.moments_script())] {
+        if (std.sys.Fs.read_text("$game/$path") ?? "") == text { continue }
+        std.sys.Fs.make_dir_all(std.path.parent("$game/$path") ?? ".")?
+        std.sys.Fs.write_atomic("$game/$path", text)?
+        out.files.push(path.clone())
+    }
+    out.names.sort()
+    out.left.sort()
+    out
+}
+
+priv fn said_why(json: str) -> str { let v = std.json.Value.parse(json.trim()) ?? return json.clone(); let .Some(e) = v.get_view("error") else { return json.clone() }; e.as_str() ?? "" }
+
+/// studio anim installe GAME
+pub fn installe(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Told, std.sys.IoError } {
+    if args.len() != 1 || args[0].starts_with("-") { fail told("BAD_REQUEST", "anim installe JEU : met les gestes de JEU/anims dans le jeu, avec le kit mouvements et ce que leurs moments lancent") }
+    if !(std.sys.Fs.exists("${args[0]}/studio.game") ?? false) { fail told("NOT_FOUND", "${args[0]} n'est pas un jeu : il n'a pas de fichier studio.game") }
+    let p = put_in(args[0], false)?
+    std.sys.Stdio.write_out("{\"ok\":true,\"finding\":\"${if p.files.is_empty() { "NO_CHANGE" } else { "CHANGED" }}\",\"names\":${std.json.encode(p.names)},\"left\":${std.json.encode(p.left)},\"files\":${std.json.encode(p.files)},\"then\":\"Un script du serveur les joue avec Mouvements.play(personnage, NOM) ; une touche, avec Actions dans MouvementsSettings.\"}\n")?
+    0
+}
+
+// Gives a body with joints, which the simulator has not, and plays what is asked.
+priv fn server_probe(kind: str) -> str { "//! luau
+namespace gestes_essai
+
+pub fn main() {
+    let Mouvements = require(script.Parent.Mouvements)
+    let Bodies = require(game.GetService(\"ReplicatedStorage\").GestesCorps)
+    let body = Bodies.make(\"$kind\", 1)
+    body.Name = \"StarterCharacter\"
+    let old = game.GetService(\"StarterPlayer\").FindFirstChild(\"StarterCharacter\")
+    if old { old.Destroy() }
+    body.Parent = game.GetService(\"StarterPlayer\")
+    let ask = Instance.new(\"RemoteEvent\")
+    ask.Name = \"GestesEssai\"
+    ask.Parent = game.GetService(\"ReplicatedStorage\")
+    ask.OnServerEvent.Connect({ player, name => Mouvements.play(player.Character, name) })
+}
+" }
+
+// Keeps where each part is, at each picture, as `anim --suite` reads it.
+priv fn client_probe(first: str, next: str, begins: f64, last: f64) -> str { "//! luau
+namespace gestes_regard
+
+pub fn main() {
+    let ReplicatedStorage = game.GetService(\"ReplicatedStorage\")
+    let Bodies = require(ReplicatedStorage.WaitForChild(\"GestesCorps\"))
+    let Corps = require(ReplicatedStorage.WaitForChild(\"MouvementsCorps\"))
+    let Poses = require(ReplicatedStorage.WaitForChild(\"MouvementsPoses\"))
+    let ask = ReplicatedStorage.WaitForChild(\"GestesEssai\")
+    let player = game.GetService(\"Players\").LocalPlayer
+    let names = Table {
+        R15: [\"HumanoidRootPart\", \"LowerTorso\", \"UpperTorso\", \"Head\", \"RightUpperArm\", \"RightLowerArm\", \"RightHand\", \"LeftUpperArm\", \"LeftLowerArm\", \"LeftHand\", \"RightUpperLeg\", \"RightLowerLeg\", \"RightFoot\", \"LeftUpperLeg\", \"LeftLowerLeg\", \"LeftFoot\"],
+        R6: [\"HumanoidRootPart\", \"Torso\", \"Head\", \"Right Arm\", \"Left Arm\", \"Right Leg\", \"Left Leg\"],
+    }
+    fn digits(value, reach) {
+        let n = math.clamp(math.floor(value / reach * 3612 + 3612.5), 0, 7224)
+        let (high, low) = (math.floor(n / 85), n % 85)
+        return luau.concat(string.sub(Poses.Digits, high + 1, high + 1), string.sub(Poses.Digits, low + 1, low + 1))
+    }
+    ReplicatedStorage.WaitForChild(\"MouvementsMoment\").Event.Connect({ character, name, moment => if character == player.Character && (name == \"$first\" || name == \"$next\") { print(\"# moment $${name} $${moment}\") } })
+    let (base, asked, clock, gone, second) = ((), false, 0, 0, false)
+    let line = \"\"
+    game.GetService(\"RunService\").Heartbeat.Connect({ dt =>
+        let model = player.Character
+        let root = model && model.FindFirstChild(\"HumanoidRootPart\")
+        if !root { return () }
+        clock += dt
+        if !asked {
+            if clock > 1 {
+                asked = true
+                ask.FireServer(\"$first\")
+            }
+            return ()
+        }
+        let act = Corps.playing(model)
+        if !base {
+            if !act || act.Name != \"$first\" { return () }
+            base = (root.CFrame * CFrame.new(0, -3, 0)).Inverse()
+        } else { gone += dt }
+        // What the physics of Roblox does with the speed that the kit gives: the
+        // simulator leaves it to the window.
+        let speed = root.AssemblyLinearVelocity
+        if act { root.CFrame = root.CFrame + Vector3.new(speed.X, 0, speed.Z) * dt } else { root.AssemblyLinearVelocity = Vector3.zero }
+        if !second && \"$next\" != \"\" && gone >= $begins {
+            second = true
+            ask.FireServer(\"$next\")
+        }
+        if gone > $last {
+            if line != \"\" { print(luau.concat(\"# suite \", line)) }
+            line = \"\"
+            return ()
+        }
+        // The hour of the movement itself, as the kit has it.
+        let hour = if act && act.Name == \"$next\" && second { $begins + act.Time } else if act && !second { act.Time } else { gone }
+        let text = string.format(\"%.3f \", hour)
+        let places = Bodies.places(model)
+        let kind = if model.FindFirstChild(\"Torso\") { \"R6\" } else { \"R15\" }
+        for (i, name) in names[kind] {
+            let own = base * root.CFrame * places[name]
+            let (axis, angle) = own.ToAxisAngle()
+            let half = axis * math.sin(angle / 2) * (if math.cos(angle / 2) < 0 { -1 } else { 1 })
+            text = luau.concat(text, string.char((if kind == \"R6\" { 96 } else { 64 }) + i))
+            for (_, n) in [own.Position.X, own.Position.Y, own.Position.Z] { text = luau.concat(text, digits(n, 16)) }
+            for (_, n) in [half.X, half.Y, half.Z] { text = luau.concat(text, digits(n, 1)) }
+        }
+        // A line says 2000 letters at most.
+        if string.len(line) + string.len(text) > 1900 {
+            print(luau.concat(\"# suite \", line))
+            line = \"\"
+        }
+        line = luau.concat(line, text, \" \")
+    })
+}
+" }
+
+/// studio anim joue GAME NAME [--suite NAME] [--r6] [--film]: the movement as the scripts
+/// of the game show it, one picture each sixtieth of a second.
+pub fn joue(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Told, std.sys.IoError } {
+    let (names, six, film, next) = (Vec.new<str>(), false, false, "")
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--r6" { six = true } else if args[i] == "--film" { film = true } else if args[i] == "--suite" && i + 1 < args.len() { i += 1; next = args[i].clone() } else if args[i].starts_with("-") { fail told("BAD_REQUEST", "anim joue JEU NOM [--suite NOM] [--r6] [--film]") } else { names.push(args[i].clone()) }
+        i += 1
+    }
+    if names.len() != 2 { fail told("BAD_REQUEST", "anim joue JEU NOM [--suite NOM] [--r6] [--film]") }
+    let (game, name) = (names[0].clone(), names[1].clone())
+    let a = open_clip("$game/anims/$name.anim")?
+    let b: Option<anim.Clip> = if next.is_empty() { .None } else { .Some(open_clip("$game/anims/$next.anim")?) }
+    let build = programs()
+    let temp = std.r#test.TempDir.with_prefix("studio-gestes")?
+    let made = play_in("${temp.path()}/jeu", temp.path(), game, a, b, six, film, build) catch {
+        Told { code, text } => { temp.close_quiet(); fail Told { code, text } }
+        std.sys.IoError { kind, path } => { temp.close_quiet(); fail std.sys.IoError { kind, path } }
+    }
+    temp.close_quiet()
+    std.sys.Stdio.write_out(made)?
+    0
+}
+
+priv fn play_in(copy: str, work: str, game: str, a: anim.Clip, b: Option<anim.Clip>, six: bool, film: bool, build: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Told, std.sys.IoError } {
+    copy_all(game, copy, 0)?
+    let _ = put_in(copy, true)?
+    let bodies = text_of("$build/../kits/tests/mouvements/code/shared/Bodies.blood")?
+    let begins = if b.is_some() { a.leaves() } else { 0.0 }
+    let (next, more) = if b is .Some(c) { (c.name.clone(), begins + c.length) } else { ("", a.length) }
+    let last = more.min(20.0)
+    for (path, text) in [("code/shared/GestesCorps.blood", bodies.replace("namespace bodies", "namespace gestes_corps")), ("code/server/GestesEssai.blood", server_probe(if six { "R6" } else { "R15" })), ("code/client/GestesRegard.blood", client_probe(a.name, next, begins, last))] { std.sys.Fs.write("$copy/$path", std.bytes.of_str(text))? }
+    let (_, said) = run_for(["$build/studio", "play", copy.clone()], 60, tied.around(std.sys.Env.vars(), ["STUDIO_PLAY_PROGRAM=$work/play.luau", "STUDIO_PLAY_PLACE=$work/place.rbxl", "STUDIO_PLAY_PARTS="]))
+    let program = std.sys.Fs.read_text("$work/play.luau") catch { _ => fail told("NOT_PLAYED", "le jeu ne se lance pas : ${said_why(said)}") }
+    let orders = "join\tLea\t0\t10\t0\n"
+    for _ in 0u64..((last + 1.6) * 60.0).ceil().to_u64() { orders.push("step\t0.016667\n") }
+    let cmd = std.sys.argv_command(["$build/bloodstudio-vm", "--live", "--game"])
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+    let sent = try { child.write_all(std.bytes.of_str("program ${program.len()}\n"))?; child.write_all(std.bytes.of_str(program))?; child.write_all(std.bytes.of_str(orders))? }
+    let out = std.sys.IoChild.close(move child)?
+    if sent.is_err() { fail told("NOT_PLAYED", "la machine du jeu s'est arrêtée") }
+    let text = "${out.stdout}"
+    let (frames, moments, errors) = (Vec.new<(f64, Shot)>(), Vec.new<str>(), Vec.new<str>())
+    for line in text.lines() {
+        if line.starts_with("log\terror") { if errors.len() < 5 { errors.push(line[10..line.len()].trim()) }; continue }
+        let told_at = line.find("# moment ") ?? line.len()
+        if told_at < line.len() { let at = told_at; moments.push(line[at + 9..line.len()].trim()); continue }
+        let at = line.find("# suite ") ?? continue
+        let w = std.text.split_whitespace(line[at + 8..line.len()].clone())
+        for k in 0u64..w.len() / 2 { let s = Shot { time: w[k * 2].clone(), marks: [], frames: [], sizes: [] }; s.add(w[k * 2 + 1]); frames.push((std.num.parse_f64(w[k * 2]) ?? 0.0, move s)) }
+    }
+    if frames.is_empty() { fail told("NOT_PLAYED", if errors.is_empty() { "le jeu n'a pas joué ce geste" } else { errors[0].clone() }) }
+    // What is held is drawn in the hand, as the movement has it at this moment.
+    let hand = if six { anim.ARM6_R } else { anim.ARM_R + 2 }
+    let seen = Vec.new<anim.Seen>()
+    for (time, s) in frames {
+        let now = if b is .Some(c) { if time >= begins { c.seen(time - begins, six) } else { a.seen(time, six) } } else { a.seen(time.min(a.length), six) }
+        if s.frames.len() <= hand { continue }
+        let held: Option<anim.Frame> = if now.held is .Some(w) { .Some(s.frames[hand].after(now.parts[hand].back().after(w))) } else { .None }
+        seen.push(anim.Seen { time, parts: s.frames.clone(), held })
+    }
+    // How far the game is from the workshop: hands and feet, seen from the hips.
+    // Two pictures more or less are not a difference: the eye does not see them.
+    let (far, limb, when) = (0.0f64, "", 0.0f64)
+    if b.is_none() { for s in seen { if s.time > 0.2 && s.time < a.length - 0.04 {
+        let near = [1.0e9f64, 1.0e9, 1.0e9, 1.0e9]
+        for shift in 0i64..5 {
+            let want = a.seen(s.time + (shift - 2).to_f64() / 60.0, six)
+            for n in 0u64..4 { let k = if six { n + 3 } else { 6 + n * 3 }; near[n] = near[n].min(s.parts[k].at.minus(s.parts[1].at).minus(want.parts[k].at.minus(want.parts[1].at)).length()) }
+        }
+        for n in 0u64..4 { if near[n] > far { far = near[n]; when = s.time; limb = ["main droite", "main gauche", "pied droit", "pied gauche"][n].clone() } }
+    } } }
+    let answer = "{\"ok\":true,\"finding\":\"PLAYED\",\"name\":\"${a.name}\",\"next\":\"$next\",\"pictures\":${seen.len()},\"far\":${anim.said(far)},\"limb\":\"$limb\",\"at\":${anim.said(when)},\"moments\":${std.json.encode(moments)},\"errors\":${std.json.encode(errors)}"
+    if film { reel(mut answer, if b is .Some(c) { if a.bladed() || a.armed() { a } else { c } } else { a }, seen, 60, six) }
+    answer.push("}\n")
+    answer
+}

@@ -1,0 +1,338 @@
+//! luau
+// Kit cinematique: who sees which scene, and the safety of who watches. The screen
+// of the player moves the camera; here the player is held and protected, for as long
+// as the shots last and no more, whatever the client says or forgets to say. The
+// others go on playing.
+//
+//   let Cinematique = require(game.GetService("ServerScriptService").Cinematique)
+//   Cinematique.play(player, "Boss", Table { Boss: model }, Table { Name: "King", Key: "King" })
+//                                        the scene Boss of CinematiqueSettings. The
+//                                        table gives the names used by At: a model, a
+//                                        block, a Vector3 or a CFrame. Name replaces %s.
+//                                        With Key, seen once for each Key.
+//                                        true: asked. Or false, and why: "scene" (no
+//                                        such scene) "loading" "seen" "busy" "dead"
+//                                        "places" (nothing to look at)
+//   Cinematique.stop(player)             the camera comes back at once
+//   Cinematique.active(player)           is a scene under way for this player?
+//   Cinematique.seen(player, "Boss", "King")
+//   Cinematique.on_end({ player, id, why => … })
+//                                        "end", "skip", "dead", "screen", "gone", "stop",
+//                                        "late", "error", "camera"
+//
+// During a scene the attribute Scene of the player is the name of the scene.
+namespace cinematique
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let CollectionService = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.CinematiqueSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Cinematique = Table {}
+    let listeners = Table {}
+    // Id → how long the scene lasts, for the scenes without a mistake.
+    let scenes = Table {}
+    // Player → the scene asked or under way.
+    let states = Table {}
+    let count = 0
+    let reasons = ["end", "skip", "dead", "screen", "gone", "stop", "late", "error", "camera"]
+
+    Sauvegarde.add("Cinematique", Table { Seen: Table {} })
+
+    let remote = Instance.new("RemoteEvent")
+    remote.Name = "CinematiqueScene"
+
+    fn within(value, low, high) {
+        // NaN fails the comparison.
+        return typeof(value) == "number" && value >= low && value <= high
+    }
+
+    // What is wrong with this shot, or nil.
+    fn mistake(shot) {
+        if typeof(shot) != "table" || typeof(shot.At) != "string" || shot.At == "" { return "needs an At" }
+        if typeof(shot.From) != "Vector3" || !(shot.From.Magnitude > 0.1) { return "needs a From: Vector3.new(side, height, in front)" }
+        if shot.To != () && (typeof(shot.To) != "Vector3" || !(shot.To.Magnitude > 0.1)) { return "has a To that is not a Vector3" }
+        if !within(shot.Seconds, 0.2, 20) { return "needs Seconds from 0.2 to 20" }
+        if shot.Fade != () && !within(shot.Fade, 0, 2) { return "has a Fade that is not from 0 to 2" }
+        if shot.Text != () && typeof(shot.Text) != "string" { return "has a Text that is not a text" }
+        return ()
+    }
+
+    for (id, scene) in if typeof(Settings.Scenes) == "table" { Settings.Scenes } else { Table {} } {
+        let long = 0
+        let why = if typeof(scene) != "table" || typeof(scene.Shots) != "table" || luau.len(scene.Shots) == 0 { "needs Shots" } else { () }
+        if !why {
+            for (number, shot) in scene.Shots {
+                let wrong = mistake(shot)
+                if wrong {
+                    why = "shot ${number} ${wrong}"
+                    break
+                }
+                // The black before it, and as much after the last one.
+                long += shot.Seconds + (shot.Fade || 0) * 2
+            }
+        }
+        if !why && long > 30 { why = "lasts more than 30 seconds" }
+        if why { warn("CinematiqueSettings: the scene ${id} ${why}") } else { scenes[id] = long }
+    }
+
+    fn setting(name, low, high, usual) {
+        if within(Settings[name], low, high) { return Settings[name] }
+        warn("CinematiqueSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let near = setting("Near", 0, 5000, 0)
+    let after = setting("After", 0, 10, 1)
+
+    // The scene that plays alone at this moment of the game, or nil.
+    fn moment(name) {
+        let id = Settings[name]
+        if id == () || id == "" { return () }
+        if scenes[id] { return id }
+        if typeof(Settings.Scenes) != "table" || !Settings.Scenes[id] { warn("CinematiqueSettings: ${name} is ${id}, which is not in Scenes") }
+        return ()
+    }
+
+    fn living(player) {
+        let character = player.Character
+        let human = character && character.FindFirstChildOfClass("Humanoid")
+        let root = character && character.FindFirstChild("HumanoidRootPart")
+        if !human || !root || human.Health <= 0 { return () }
+        return (character, human, root)
+    }
+
+    fn key_of(id, key) {
+        return if key { "${id}_${key}" } else { id }
+    }
+
+    // Held in place, and out of reach. What was already anchored, or sits with others
+    // in a vehicle, is left as it is.
+    fn protect(player, state) {
+        let (character, human, root) = living(player)
+        if !character { return }
+        let shield = Instance.new("ForceField")
+        shield.Name = "CinematiqueAbri"
+        shield.Visible = false
+        shield.Parent = character
+        state.shield = shield
+        player.SetAttribute("Scene", state.id)
+        // Who is in the air comes down first: nobody hangs there.
+        let begun = os.clock()
+        while human.FloorMaterial == Enum.Material.Air && os.clock() - begun < 1.5 { task.wait() }
+        if states[player] == state && !root.Anchored && !human.SeatPart {
+            root.Anchored = true
+            state.held = root
+        }
+    }
+
+    // Every scene ends here, once.
+    fn finish(player, state, why) {
+        if states[player] != state { return }
+        states[player] = ()
+        for (_, link) in state.links { link.Disconnect() }
+        if !state.playing { return }
+        if state.held { state.held.Anchored = false }
+        if state.shield { task.delay(after, { => state.shield.Destroy() }) }
+        player.SetAttribute("Scene", ())
+        for (_, f) in listeners { task.spawn(f, player, state.id, why) }
+    }
+
+    // The block or the model of the map that has this name, or nil.
+    fn thing_named(name) {
+        let found = workspace.FindFirstChild(name, true)
+        if !found || found.IsA("BasePart") || found.IsA("Model") { return found }
+        // The folder of a map may have the name of what is asked: it is further.
+        for (_, item) in workspace.GetDescendants() { if item.Name == name && (item.IsA("BasePart") || item.IsA("Model")) { return item } }
+        return ()
+    }
+
+    // What a shot looks at: an object, or a place.
+    fn resolve(player, at, places) {
+        let thing = places && places[at]
+        if typeof(thing) == "Vector3" { thing = CFrame.new(thing) }
+        if typeof(thing) == "CFrame" { return Table { Place: thing, Size: Vector3.new(4, 4, 4) } }
+        if !thing { thing = if at == "Player" { player.Character } else { thing_named(at) } }
+        if typeof(thing) != "Instance" || !(thing.IsA("BasePart") || thing.IsA("Model")) || !thing.IsDescendantOf(workspace) { return () }
+        return Table { Thing: thing }
+    }
+
+    fn Cinematique.active(player) {
+        return states[player] != () && states[player].playing
+    }
+
+    fn Cinematique.seen(player, id, key) {
+        let saved = Sauvegarde.get(player, "Cinematique")
+        return saved != () && saved.Seen[key_of(id, key)] == true
+    }
+
+    fn Cinematique.stop(player) {
+        let state = states[player]
+        if !state { return false }
+        remote.FireClient(player, "stop", state.number)
+        finish(player, state, "stop")
+        return true
+    }
+
+    fn Cinematique.on_end(f) {
+        table.insert(listeners, f)
+    }
+
+    fn Cinematique.play(player, id, places, about) {
+        let more = about || Table {}
+        if !scenes[id] { return (false, "scene") }
+        if !Sauvegarde.get(player, "Cinematique") { return (false, "loading") }
+        if Settings.Scenes[id].Again != true && Cinematique.seen(player, id, more.Key) { return (false, "seen") }
+        if states[player] { return (false, "busy") }
+        let (character, human) = living(player)
+        if !character { return (false, "dead") }
+        let shots = Table {}
+        let others = 0
+        for (number, shot) in Settings.Scenes[id].Shots {
+            let found = resolve(player, shot.At, places)
+            if !found { continue }
+            found.Number = number
+            if shot.At != "Player" { others += 1 }
+            table.insert(shots, found)
+        }
+        // A scene about the map is nothing without it.
+        for (_, shot) in Settings.Scenes[id].Shots { if shot.At != "Player" && others == 0 { return (false, "places") } }
+
+        count += 1
+        // A little more than the shots, for the way of the messages.
+        let most = scenes[id] + 2
+        let state = Table { number: count, id: id, key: key_of(id, more.Key), playing: false, most: most, links: Table {} }
+        states[player] = state
+        state.links = [
+            human.Died.Connect({ => finish(player, state, "dead") }),
+            player.CharacterRemoving.Connect({ => finish(player, state, "dead") }),
+        ]
+        // A client that does not answer. It may hear of this scene later: it knows until when.
+        task.delay(3, { => if !state.playing { finish(player, state, "late") } })
+        remote.FireClient(player, "play", count, id, shots, tostring(more.Name || more.Key || ""), most, workspace.GetServerTimeNow() + 3)
+        return true
+    }
+
+    remote.OnServerEvent.Connect({ player, what, number, why =>
+        if !Demandes.allow(player, "Cinematique", 10) { return }
+        let state = states[player]
+        if !state || state.number != number {
+            // The answer came too late: nobody watches a scene without the shelter.
+            if what == "start" && within(number, 1, count) { remote.FireClient(player, "stop", number) }
+            return
+        }
+        if what == "start" && !state.playing {
+            state.playing = true
+            let saved = Sauvegarde.get(player, "Cinematique")
+            if saved { saved.Seen[state.key] = true }
+            task.delay(state.most + 1, { => finish(player, state, "late") })
+            protect(player, state)
+        } else if what == "over" {
+            finish(player, state, if table.find(reasons, why) { why } else { "stop" })
+        } else if what == "busy" && !state.playing {
+            finish(player, state, "stop")
+        }
+    })
+    remote.Parent = ReplicatedStorage
+    Players.PlayerRemoving.Connect({ player => if states[player] { finish(player, states[player], "left") } })
+
+    // The first visit --------------------------------------------------------------
+
+    fn look(block) {
+        if !string.match(block.Name, "^Vue_%d+$") || !block.IsA("BasePart") { return }
+        block.Transparency = 1
+        block.CanCollide = false
+        block.CanQuery = false
+        block.CanTouch = false
+    }
+    let visit = moment("Visite")
+    if visit {
+        // A script may give the name just after the parent.
+        workspace.DescendantAdded.Connect({ block => task.defer(look, block) })
+        for (_, block) in workspace.GetDescendants() { look(block) }
+        Sauvegarde.on_ready({ player =>
+            let visits = Sauvegarde.get(player, "Visits")
+            // Nothing says that this player is new: better no scene than twice.
+            if !Sauvegarde.kept(player) || !visits || visits.Count > 1 { return }
+            // The body may come later, and a screen may be open.
+            for _ in 1..=30 {
+                let (_ok, why) = Cinematique.play(player, visit)
+                if why == "seen" || why == "places" || player.Parent != Players { return }
+                task.wait(1)
+            }
+        })
+    }
+
+    // A boss -------------------------------------------------------------------------
+
+    fn kit(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { require(found) } else { () }
+    }
+
+    // The boss of the waves, for who is in the arena. The kit vagues has already asked
+    // if its zone is open.
+    fn in_waves(player, kind) {
+        let state = ReplicatedStorage.FindFirstChild("VaguesEtat")
+        return state != () && state.GetAttribute("Boss") == true && player.GetAttribute("InWaves") == true && require(ReplicatedStorage.VaguesSettings).Boss == kind
+    }
+
+    // Behind the barrier of a closed zone, a boss waits for who opens it.
+    fn open(player, kind, at, Kinds) {
+        let Zones = kit("Zones")
+        if !Zones { return true }
+        // It does not go further from its place than this.
+        let (spot, best) = ((), (Kinds[kind].Leash || 0) + 20)
+        for (_, block) in workspace.GetDescendants() {
+            if block.Name != "Ennemi_${kind}" || !block.IsA("BasePart") { continue }
+            let far = (block.Position - at).Magnitude
+            if far < best {
+                spot = block
+                best = far
+            }
+        }
+        return !spot || (Zones.allows)(player, spot)
+    }
+
+    let boss_scene = moment("Boss")
+    let Ennemis = kit("Ennemis")
+    if Ennemis && Ennemis.add_rule {
+        // Who watches is not chased, and hits nobody.
+        (Ennemis.add_rule)({ player, _model => return !Cinematique.active(player) })
+    }
+    let about_foes = ReplicatedStorage.FindFirstChild("EnnemisSettings")
+    if about_foes && boss_scene {
+        let Kinds = require(about_foes).Kinds
+        fn greet(model, kind) {
+            let at = model.GetPivot().Position
+            for (_, player) in Players.GetPlayers() {
+                let (_body, _human, root) = living(player)
+                if !root || states[player] || Cinematique.seen(player, boss_scene, kind) { continue }
+                let wave = in_waves(player, kind)
+                if !wave && ((root.Position - at).Magnitude > near || !open(player, kind, at, Kinds)) { continue }
+                let asked = Cinematique.play(player, boss_scene, Table { Boss: model }, Table { Key: kind, Name: Kinds[kind].Name || kind })
+                // It comes for them: the first picture shows its face.
+                let way = (root.Position - at) * Vector3.new(1, 0, 1)
+                if asked && wave && way.Magnitude > 1 { model.PivotTo(CFrame.lookAt(at, at + way)) }
+            }
+        }
+        fn look_around() {
+            for (_, model) in CollectionService.GetTagged("Ennemi") {
+                let kind = model.GetAttribute("Kind")
+                if kind && typeof(Kinds[kind]) == "table" && Kinds[kind].Boss == true { greet(model, kind) }
+            }
+        }
+        // At the very moment of a wave, before its boss has made a step. Then again: a
+        // screen may have been open.
+        if kit("Vagues") { ReplicatedStorage.VaguesEtat.GetAttributeChangedSignal("Phase").Connect(look_around) }
+        task.spawn({ =>
+            while true {
+                task.wait(0.5)
+                look_around()
+            }
+        })
+    }
+    return Cinematique
+}

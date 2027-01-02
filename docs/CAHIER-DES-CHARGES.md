@@ -1,5 +1,7 @@
 # Ce qui reste à intégrer
 
+> **Page ancienne**, gardée pour ses mesures et ses sources. Presque tout ce qu'elle demande est fait : quêtes, rebirth, styles, genres, `plan usine`, chiffres des jeux. Ce qui manque aujourd'hui est dans [MANQUES](MANQUES.md), et le travail dans `swarm/tasks/`.
+
 Le produit est le studio. Une petite IA, rapide et peu chère, doit faire de bons jeux : **elle choisit, le studio fabrique et vérifie.**
 
 ## La mesure
@@ -10,14 +12,14 @@ Le refaire à chaque version avec cinq demandes. Objectif : moins de 20 000 toke
 
 ## Ordre
 
-1. **Fiche et kits** : `studio game FICHE`, récolte, zones, quêtes, rebirth.
+1. **Fiche et kits** : `studio game FICHE`, récolte et zones sont faits. Restent quêtes et rebirth.
 2. **Juge** : `studio robot` joue seul, `studio note` juge, `studio next` donne la prochaine commande, `studio fix` corrige ce qui est sûr.
 3. **Beauté** : `studio theme`, `studio map`, `studio find` et les écrans courants.
 4. **Équilibre et genres** : `studio balance`, combat, tycoon, obby.
 5. **Vrai Roblox et métriques.**
 6. **Vidéos et usine.**
 
-Vu pendant l'essai, à corriger d'abord : `studio model` ne dit pas que le fichier source manque ; une partie ne sait pas répéter une action ni donner de la monnaie ; les écrans des kits ne passent pas `studio ux` ; un jeu muet ou un modèle inutilisé n'est pas signalé.
+Vu pendant l'essai, encore à faire : un jeu muet ou un modèle inutilisé n'est pas signalé.
 
 Chaque étape a sa tâche dans `swarm/tasks/`. Le détail par domaine suit ; l'ordre ci-dessus commande.
 

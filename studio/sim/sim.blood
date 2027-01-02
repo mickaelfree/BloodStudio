@@ -22,6 +22,104 @@ pub struct Move { pub at: f32, pub who: str, pub x: f32, pub y: f32, pub z: f32 
 
 pub struct Bad { pub line: u64, pub reason: str }
 
+// The same words for both engines: what `always` looks at, and when. It goes where
+// each one has the line ALWAYS_MARK, with its own actions, clock, checks and log.
+priv const ALWAYS_MARK: str = "--@always\n"
+priv const ALWAYS: str = r##"
+-- Rules that hold at every instant. Each one is looked at after all that the game does.
+-- In a function of their own: the engine has no more room for local names.
+local always = (function()
+local always, rules = {}, {}
+always.rules = rules
+local function valueFor(who, name)
+	local board = who:FindFirstChild("leaderstats")
+	local item = board and board:FindFirstChild(name)
+	if item then return item.Value end
+	local value = who:GetAttribute(name)
+	if value ~= nil then return value end
+	item = who:FindFirstChild(name)
+	if item and item:IsA("ValueBase") then return item.Value end
+	local body = name == "HP" and who.Character
+	local human = body and body:FindFirstChildOfClass("Humanoid")
+	return human and human.Health or nil
+end
+local function holds(value, sign, limit)
+	if sign == "=" then return tostring(value) == tostring(limit) end
+	value, limit = tonumber(value), tonumber(limit)
+	if not value or not limit then return false end
+	if sign == "<" then return value < limit elseif sign == "<=" then return value <= limit
+	elseif sign == ">" then return value > limit end
+	return value >= limit
+end
+-- The value of this player that breaks the rule, or nil.
+local function brokenStat(rule)
+	for _, who in players:GetPlayers() do
+		if rule.who ~= "*" and who.Name ~= rule.who then continue end
+		local value, limit = valueFor(who, rule.name), rule.limit
+		if value == nil then continue end
+		if not tonumber(limit) then
+			local other = valueFor(who, limit)
+			if other ~= nil then limit = other elseif rule.sign ~= "=" then continue end
+		end
+		rule.seen = true
+		if not holds(value, rule.sign, limit) then return who.Name .. " has " .. tostring(value) end
+	end
+end
+-- Who arrives brings a sum, and who leaves takes it away: neither makes money.
+local function brokenSum(rule)
+	local sum, now = 0, {}
+	for _, who in players:GetPlayers() do
+		local value = tonumber(valueFor(who, rule.name))
+		if not value then continue end
+		rule.seen = true
+		if rule.start and rule.last[who] == nil then rule.start += value end
+		now[who] = value
+		sum += value
+	end
+	for who, value in rule.last do if now[who] == nil then rule.start -= value end end
+	rule.last = now
+	if not rule.start then rule.start = sum end
+	if not (math.abs(sum - rule.start) <= math.abs(rule.start) * 1e-9) then return "the sum is " .. tostring(sum) .. " and was " .. tostring(rule.start) end
+end
+function always.look()
+	for _, rule in rules do
+		if rule.first and not rule.live then continue end
+		local bad = (rule.sign and brokenStat or brokenSum)(rule)
+		if bad and not rule.bad then
+			local words = bad .. " at " .. string.format("%.2f", clock) .. " s" .. (always.last and ", after " .. always.last or "")
+			rule.first = rule.first or words
+			if rule.live then log("promise broken: " .. rule.words .. ": " .. words) end
+		end
+		rule.bad = bad ~= nil
+	end
+end
+-- `quiet`: a promise of the whole game, that one play may not meet. `live`: told at once, each time.
+function __always(mode, kind, ...)
+	local rule = { mode = mode, live = mode == "live", last = {}, words = "always " .. kind .. " " .. table.concat({ ... }, " ") }
+	if kind == "sum" then rule.name = ... else rule.who, rule.name, rule.sign, rule.limit = ... end
+	table.insert(rules, rule)
+	always.look()
+end
+actions.always = __always
+-- A gift of the play is not money made by the game.
+local give = actions.give
+function actions.give(...)
+	give(...)
+	for _, rule in rules do rule.start = nil end
+	always.look()
+end
+function always.check()
+	for _, rule in rules do
+		if rule.first then check(false, rule.words .. ": " .. rule.first)
+		elseif rule.seen then check(true, rule.words)
+		elseif rule.mode == "quiet" then log("warn: " .. rule.words .. " was not tried: nobody had " .. rule.name)
+		else check(false, rule.words .. " (nobody had " .. rule.name .. ")") end
+	end
+end
+return always
+end)()
+"##
+
 /// The place where a caller inserts its `__part` lines.
 pub const PARTS_MARK: str = "--@parts\n"
 
@@ -47,7 +145,7 @@ priv fn body(source: str) -> str {
 
 /// `gui` holds `__gui` lines. Scripts keep the order of the caller.
 pub fn program(move modules: Vec<Script>, move servers: Vec<Script>, move clients: Vec<Script>, gui: str) -> str {
-    let out = RUNTIME.clone()
+    let out = RUNTIME.replace(ALWAYS_MARK, ALWAYS)
     out.push(PARTS_MARK)
     out.push(gui)
     for (kind, list) in [("module", modules), ("server", servers), ("client", clients)] {
@@ -56,9 +154,35 @@ pub fn program(move modules: Vec<Script>, move servers: Vec<Script>, move client
     out
 }
 
+/// The same program with this many images in a second. A server of Roblox makes
+/// 60, a screen may show 30, 120, 144 or 240. 60 changes nothing.
+pub fn paced(program: str, images: u32) -> str { program.replace(RATE, "realm.rate = $images\n") }
+
+// The line of both engines that gives the images of one second.
+priv const RATE: str = "realm.rate = 60\n"
+
+/// The images in a second that a play asks for: `images 144` on its first line. 60 else.
+pub fn images(steps: Vec<Step>) -> u32 {
+    if steps.is_empty() || steps[0].action != "images" { return 60 }
+    std.num.parse_u32(steps[0].args[0]) ?? 60
+}
+
+// The program with empty lines in the place of a part, then `last` on the last one.
+priv fn without(program: str, part: str, last: str) -> str {
+    let at = program.find(part) catch { std.NotFound => return program.clone() }
+    let lines: u64 = 0
+    for i in 0u64..part.len() { if part.byte(i) == 10 { lines += 1 } }
+    "${program[0..at]}${std.text.repeat("\n", lines - 1)}$last\n${program[at + part.len()..program.len()]}"
+}
+
 pub fn finish(program: str, parts: str, steps: Vec<Step>, stop: f32) -> str {
+    if !steps.is_empty() && steps[0].action == "images" {
+        return finish(paced(program, images(steps)), parts, steps[1..steps.len()].to_vec(), stop)
+    }
     let calls = Vec.new<str>()
+    let places = Vec.new<str>()
     for s in steps {
+        if s.action == "servers" { places = s.args.clone(); continue }
         let args = Vec.new<str>()
         args.push("${s.at}")
         args.push(quote(s.action))
@@ -68,7 +192,12 @@ pub fn finish(program: str, parts: str, steps: Vec<Step>, stop: f32) -> str {
         }
         calls.push("{ ${std.text.join(args, ", ")} }")
     }
-    "${program.replace(PARTS_MARK, parts)}__run({ ${std.text.join(calls, ", ")} }, $stop)\n"
+    // The screens and the orders of a window are only for a window: without them, a play
+    // starts sooner. The empty lines keep the line of each script. The second part also
+    // closes the block of the one before. A caller who asks for the screens has them.
+    let plain = if parts.contains("__gui") { program.clone() } else { without(without(program, EXISTING_LIVE, "end"), EXISTING_GUI, "") }
+    if !places.is_empty() { return clustered(plain.replace(PARTS_MARK, parts), std.text.join(calls, ", "), stop, places) }
+    "${plain.replace(PARTS_MARK, parts)}__run({ ${std.text.join(calls, ", ")} }, $stop)\n"
 }
 
 /// The same game for `bloodstudio-luau --live`: it waits for the orders of the
@@ -89,6 +218,49 @@ priv fn rest(words: Vec<str>, from: u64) -> str {
     std.text.join(tail, " ")
 }
 
+priv const ALWAYS_HELP: str = "write: always stat WHO NAME SIGN VALUE, such as: always stat Ana Coins >= 0 (WHO is a player, or * for each; SIGN is < <= > >= or =; VALUE is a number or another name; HP is the health), or: always sum NAME same"
+// The words of a rule, without the first one.
+priv fn always_of(words: Vec<str>) -> Option<Vec<str>> {
+    if words.len() == 4 && words[1] == "sum" && words[3] == "same" { return .Some(words[1..4].to_vec()) }
+    if words.len() != 6 || words[1] != "stat" { return .None }
+    for sign in ["<", "<=", ">", ">=", "="] { if words[4] == sign { return .Some(words[1..6].to_vec()) } }
+    .None
+}
+
+priv const PROMISE_HELP: str = "a promise is one of: always stat * Coins >= 0, limit Bag 10, price Sword 25 Coins, gives Rock 2 Coins, lasts Shield 30, kept Coins, lost Score, death kept Coins, death lost Score, shared Score, own Coins"
+priv fn sum_word(s: str) -> bool { let n = std.num.parse_f64(s) ?? -1.0; n >= 0.0 && n < 1.0e15 }
+
+/// `play/promesses.txt`, one promise per line: what the game holds in each of its plays, put at
+/// the start of this one. A play checks `always` and `limit`; `studio robot` tries all of them.
+pub fn promised(steps: Vec<Step>, promises: str) -> Vec<Step> fails { Bad } {
+    let (out, rest) = (Vec.new<Step>(), steps.clone())
+    if !rest.is_empty() && rest[0].action == "images" { out.push(rest[0].clone()); rest = rest[1..rest.len()].to_vec() }
+    let number: u64 = 0
+    for line in promises.lines() {
+        number += 1
+        let w = std.text.split_whitespace(line)
+        if w.is_empty() || w[0].starts_with("#") { continue }
+        if w[0] == "limit" && w.len() == 3 && sum_word(w[2]) { w = ["always", "stat", "*", w[1].clone(), "<=", w[2].clone()] }
+        if w[0] == "always" {
+            let args: Vec<str> = ["quiet"]
+            let rule = always_of(w) ?? fail Bad { line: number, reason: ALWAYS_HELP }
+            for a in rule { args.push(a.clone()) }
+            out.push(Step { at: 0.0, action: "always", args })
+            continue
+        }
+        let good = match w[0] {
+            "price" | "gives" => (w.len() == 3 || w.len() == 4) && sum_word(w[2]),
+            "lasts" => w.len() == 3 && sum_word(w[2]),
+            "kept" | "lost" | "shared" | "own" => w.len() == 2,
+            "death" => w.len() == 3 && (w[1] == "kept" || w[1] == "lost"),
+            _ => false,
+        }
+        if !good { fail Bad { line: number, reason: PROMISE_HELP } }
+    }
+    for s in rest { out.push(s.clone()) }
+    out
+}
+
 /// A play script: one action per line. Each touch, click or arrival takes
 /// one second, so the script is also the storyboard of the video.
 pub fn parse(text: str) -> Vec<Step> fails { Bad } {
@@ -99,48 +271,263 @@ pub fn parse(text: str) -> Vec<Step> fails { Bad } {
         number += 1
         if line.trim().is_empty() || line.trim().starts_with("#") { continue }
         let words = std.text.split_whitespace(line)
-        let verb = words[0].clone()
-        let args = Vec.new<str>()
-        if verb == "wait" {
-            need(words, 2, number)?
-            let seconds = std.num.parse_f32(words[1]) catch { _ => fail Bad { line: number, reason: "wait needs a number" } }
-            if !(seconds > 0.0 && seconds <= 600.0) { fail Bad { line: number, reason: "wait between 0 and 600 seconds" } }
-            clock += seconds
-            continue
+        let times: u64 = 1
+        // At the same instant as the action before: two players, or two hands.
+        let also = false
+        if words[0] == "repeat" {
+            let help = "write: repeat TIMES ACTION, such as: repeat 10 touch Ana Rock1 (200 times at most)"
+            if words.len() < 4 { fail Bad { line: number, reason: help } }
+            times = std.num.parse_u64(words[1]) catch { _ => fail Bad { line: number, reason: help } }
+            words = words[2..words.len()].to_vec()
+            if times == 0 || times > 200 || words[0] == "repeat" { fail Bad { line: number, reason: help } }
+            if words[0].starts_with("expect-") || words[0] == "always" { fail Bad { line: number, reason: "a check is made once, not repeated" } }
         }
-        if verb == "join" || verb == "leave" || verb == "reset" { need(words, 2, number)?; args.push(words[1].clone()); clock += 1.0 }
-        else if verb == "touch" || verb == "click" || verb == "use" || verb == "key" || verb == "say" || verb == "buy" {
-            need(words, 3, number)?
-            args.push(words[1].clone()); args.push(rest(words, 2)); clock += 1.0
+        if words[0] == "also" {
+            if words.len() < 3 || words[1] == "wait" || words[1] == "also" || words[1] == "always" || words[1].starts_with("expect-") { fail Bad { line: number, reason: "write: also ACTION, such as: also touch Bob Rock1" } }
+            also = true
+            words = words[1..words.len()].to_vec()
         }
-        else if verb == "expect-log" || verb == "expect-part" || verb == "expect-missing" {
-            need(words, 2, number)?
-            args.push(""); args.push(rest(words, 1))
-        }
-        else if verb == "expect-text" || verb == "expect-stat" {
-            need(words, 4, number)?
-            args.push(words[1].clone()); args.push(words[2].clone()); args.push(rest(words, 3))
-        }
-        else if verb == "close" { clock += 1.0 }
-        else if verb == "datastore" {
-            need(words, 3, number)?
-            let most: f32 = if words[1] == "fail" { 1000.0 } else { 60.0 }
-            let help = "write: datastore fail CALLS, or: datastore slow SECONDS (60 at most)"
-            let value = std.num.parse_f32(words[2]) catch { _ => fail Bad { line: number, reason: help } }
-            if (words[1] != "fail" && words[1] != "slow") || !(value >= 0.0 && value <= most) { fail Bad { line: number, reason: help } }
-            args.push(words[1].clone()); args.push(words[2].clone())
-        }
-        else if verb == "policy" {
-            need(words, 4, number)?
-            if words[3] != "true" && words[3] != "false" { fail Bad { line: number, reason: "a policy is true or false" } }
-            args.push(words[1].clone()); args.push(words[2].clone()); args.push(words[3].clone())
-        }
-        else { fail Bad { line: number, reason: "unknown action $verb" } }
-        // Checks look half a second later, once the game has reacted.
-        let when = if verb.starts_with("expect-") { clock + 0.5 } else { clock }
-        out.push(Step { at: when, action: verb, args })
+        for _i in 0..times { if also { let _ = act(words, number, clock - 1.0, mut out)? } else { clock = act(words, number, clock, mut out)? } }
+        if clock > 86400.0 { fail Bad { line: number, reason: "a play lasts one day at most" } }
+    }
+    let several = false
+    for s in out {
+        if s.action == "servers" { several = true }
+        if !several && ["server", "on", "travel", "expect-server", "expect-together"].to_vec().contains(s.action) { fail Bad { line: 1, reason: "${s.action} needs several servers: write servers on the first line of the play" } }
+    }
+    // A wait on the last line is played too: a promise holds until then.
+    if !out.is_empty() && clock > out[out.len() - 1].at + 1.0 { out.push(Step { at: clock, action: "end", args: [] }) }
+    out
+}
+
+// `+8h`, or `2027-10-31 20:00` with a day that exists.
+priv fn is_date(t: str) -> bool {
+    if t.starts_with("+") && t.len() > 2 {
+        let many = std.num.parse_u64(t[1..t.len() - 1]) ?? 0
+        let unit: u64 = match t[t.len() - 1..t.len()] { "s" => 1, "m" => 60, "h" => 3600, "d" => 86400, _ => 0 }
+        return many > 0 && many <= 34_560_000 && unit > 0 && many * unit <= 34_560_000
+    }
+    if t.len() != 16 { return false }
+    for i in 0u64..16 {
+        let (c, sign) = (t.byte(i), match i { 4 | 7 => 45u8, 10 => 32, 13 => 58, _ => 0 })
+        if sign != 0 && c != sign || sign == 0 && (c < 48 || c > 57) { return false }
+    }
+    let n = [std.num.parse_u64(t[a..b]) ?? 0 for (a, b) in [(0u64, 4u64), (5, 7), (8, 10), (11, 13), (14, 16)]]
+    let (y, m, d) = (n[0], n[1], n[2])
+    let days: u64 = match m { 2 => if y % 4 == 0 && y % 100 != 0 || y % 400 == 0 { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+    y >= 2023 && m >= 1 && m <= 12 && d >= 1 && d <= days && n[3] < 24 && n[4] < 60
+}
+
+/// The examples of `saves/` that a play names: `save Ana v1`.
+pub fn saves_of(play: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for line in play.lines() {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 3 && w[0] == "save" && !w[2].starts_with("{") && !out.contains(w[2]) { out.push(w[2].clone()) }
     }
     out
+}
+
+/// The same play, with the text of an example in the place of its name.
+pub fn with_save(play: str, name: str, json: str) -> str {
+    // One word: a space of JSON is only written in another way.
+    let (text, inside, back) = ("", false, false)
+    for c in json.chars() {
+        let u: u32 = c
+        if back { back = false } else if inside && u == 92 { back = true } else if u == 34 { inside = !inside }
+        if u <= 32 { if inside { text.push("\\u0020") } } else { text.push_char(c) }
+    }
+    std.text.join([{ let w = std.text.split_whitespace(line); if w.len() == 3 && w[0] == "save" && w[2] == name { "save ${w[1]} $text" } else { line.clone() } } for line in play.lines()], "\n")
+}
+
+// Adds one action, and answers the time after it.
+priv fn act(words: Vec<str>, number: u64, now: f32, mut out: Vec<Step>) -> f32 fails { Bad } {
+    let clock = now
+    let verb = words[0].clone()
+    let args = Vec.new<str>()
+    if verb == "wait" {
+        need(words, 2, number)?
+        let seconds = std.num.parse_f32(words[1]) catch { _ => fail Bad { line: number, reason: "wait needs a number" } }
+        if !(seconds > 0.0 && seconds <= 600.0) { fail Bad { line: number, reason: "wait between 0 and 600 seconds" } }
+        return clock + seconds
+    }
+    if verb == "join" || verb == "leave" || verb == "reset" { need(words, 2, number)?; args.push(words[1].clone()); clock += 1.0 }
+    else if verb == "touch" || verb == "click" || verb == "open" || verb == "use" || verb == "key" || verb == "say" || verb == "buy" || verb == "console" {
+        need(words, 3, number)?
+        args.push(words[1].clone()); args.push(rest(words, 2)); clock += 1.0
+    }
+    else if verb == "expect-log" || verb == "expect-part" || verb == "expect-missing" {
+        need(words, 2, number)?
+        args.push(""); args.push(rest(words, 1))
+    }
+    else if verb == "expect-unseen" || (verb == "expect-seen" && words.len() == 3) {
+        let help = "write: $verb WHO OBJECT, such as: $verb Mia Workspace/Door (WHO is a player, or server)"
+        if words.len() != 3 { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push(words[2].clone())
+    }
+    else if verb == "expect-seen" {
+        let help = "write: expect-seen WHO OBJECT PROPERTY VALUE, such as: expect-seen Mia Workspace/Door Transparency 0.5 (WHO is a player or server, @Name is an attribute)"
+        if words.len() < 5 { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push(words[2].clone()); args.push(words[3].clone()); args.push(rest(words, 4))
+    }
+    else if verb == "network" {
+        let help = "write: network WHO slow SECONDS (60 at most), or: network WHO lose, miss or repeat MESSAGES (1000 at most)"
+        if words.len() != 4 { fail Bad { line: number, reason: help } }
+        let how = words[2].clone()
+        if how == "slow" {
+            let seconds = std.num.parse_f32(words[3]) catch { _ => fail Bad { line: number, reason: help } }
+            if !(seconds >= 0.0 && seconds <= 60.0) { fail Bad { line: number, reason: help } }
+        } else {
+            let count = std.num.parse_u64(words[3]) catch { _ => fail Bad { line: number, reason: help } }
+            if (how != "lose" && how != "miss" && how != "repeat") || count > 1000 { fail Bad { line: number, reason: help } }
+        }
+        args.push(words[1].clone()); args.push(how); args.push(words[3].clone())
+    }
+    else if verb == "expect-text" || verb == "expect-stat" {
+        need(words, 4, number)?
+        args.push(words[1].clone()); args.push(words[2].clone()); args.push(rest(words, 3))
+    }
+    else if verb == "give" {
+        let help = "write: give WHO MONEY AMOUNT, such as: give Ana Cash 500"
+        if words.len() != 4 { fail Bad { line: number, reason: help } }
+        let amount = std.num.parse_u64(words[3]) catch { _ => fail Bad { line: number, reason: help } }
+        if amount == 0 || amount > 9_007_199_254_740_992 { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push(words[2].clone()); args.push("$amount"); clock += 1.0
+    }
+    else if verb == "hold" {
+        let help = "write: hold WHO KEYS*IMAGES, such as: hold Ana Right+Space*6 Right*18 -*6 (keys held together, in sixtieths of a second; - is no key)"
+        if words.len() < 3 { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone())
+        let total: u64 = 0
+        for n in 2..words.len() {
+            let w = words[n].split("*")
+            let long = if w.len() == 2 { std.num.parse_u64(w[1]) ?? 0 } else { 0 }
+            if long == 0 || w[0].is_empty() || w[0].starts_with("+") || w[0].ends_with("+") || w[0].contains("++") { fail Bad { line: number, reason: help } }
+            total += long
+            if total > 36000 { fail Bad { line: number, reason: "keys are held for ten minutes at most" } }
+        }
+        args.push(rest(words, 2))
+        out.push(Step { at: clock + 1.0, action: verb, args })
+        return clock + 1.0 + (total.to_f32() / 60.0).ceil()
+    }
+    else if verb == "close" { clock += 1.0 }
+    else if verb == "date" {
+        let when = rest(words, 1)
+        if !is_date(when) { fail Bad { line: number, reason: "write: date 2027-10-31 20:00 (UTC), or: date +8h (s, m, h or d; 400 days at most). On the first line, the game starts at this date" } }
+        args.push(when)
+    }
+    else if verb == "save" {
+        if words.len() < 3 || (words.len() > 3 && !words[2].starts_with("{")) { fail Bad { line: number, reason: "write: save ANA v1 (the example saves/v1.json of studio sauve), or: save ANA {\"Money\":{\"Amount\":7}}, before join" } }
+        args.push(words[1].clone()); args.push(rest(words, 2))
+    }
+    else if verb == "expect-save" {
+        if words.len() < 4 { fail Bad { line: number, reason: "write: expect-save ANA PART.NAME VALUE, such as: expect-save Ana Money.Amount 50 (what is written once she left, or after an autosave)" } }
+        args.push(words[1].clone()); args.push(words[2].clone()); args.push(rest(words, 3))
+    }
+    else if verb == "always" {
+        let rule = always_of(words) ?? fail Bad { line: number, reason: ALWAYS_HELP }
+        args.push("play")
+        for w in rule { args.push(w.clone()) }
+    }
+    else if verb == "images" {
+        let help = "write on the first line of the play: images NUMBER, such as: images 144 (15 to 240 images in a second)"
+        let images = if words.len() == 2 { std.num.parse_u32(words[1]) ?? 0 } else { 0 }
+        if images < 15 || images > 240 || !out.is_empty() || clock > 0.0 { fail Bad { line: number, reason: help } }
+        args.push("$images")
+    }
+    else if verb == "go" {
+        let help = "write: go WHO X Y Z, such as: go Ana 10 3.5 -8 (then `fly`, for a cheater who stays in the air)"
+        // `fly`: a cheater who stays in the air, where anybody else falls.
+        let flies = words.len() == 6 && words[5] == "fly"
+        if words.len() != 5 && !flies { fail Bad { line: number, reason: help } }
+        for n in 1u64..words.len() { if n > 1 && n < 5 { let _ = std.num.parse_f32(words[n]) catch { _ => fail Bad { line: number, reason: help } } }; args.push(words[n].clone()) }
+        clock += 1.0
+    }
+    else if verb == "send" {
+        need(words, 3, number)?
+        for n in 1..words.len() { args.push(words[n].clone()) }
+        clock += 1.0
+    }
+    else if verb == "datastore" {
+        need(words, 3, number)?
+        let most: f32 = if words[1] == "fail" { 1000.0 } else { 60.0 }
+        let help = "write: datastore fail CALLS, or: datastore slow SECONDS (60 at most)"
+        let value = std.num.parse_f32(words[2]) catch { _ => fail Bad { line: number, reason: help } }
+        if (words[1] != "fail" && words[1] != "slow") || !(value >= 0.0 && value <= most) { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push(words[2].clone())
+    }
+    else if verb == "servers" {
+        let help = "write on the first line of the play: servers, or: servers 20 30 (the numbers of the other places of the game; 1 is where players arrive)"
+        for s in out { if s.action != "images" { fail Bad { line: number, reason: help } } }
+        if clock > 0.0 { fail Bad { line: number, reason: help } }
+        args.push("1")
+        for n in 1..words.len() { let place = std.num.parse_u64(words[n]) ?? 0; if place < 2 || place > 9_007_199_254_740_992 { fail Bad { line: number, reason: help } }; args.push(words[n].clone()) }
+    }
+    else if verb == "server" || verb == "expect-server" {
+        let help = "write: $verb WHO NUMBER, such as: $verb Ana 2 (1 is the first server)"
+        let server = if words.len() == 3 { std.num.parse_u32(words[2]) ?? 0 } else { 0 }
+        if server < 1 || server > 50 { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push("$server")
+    }
+    else if verb == "expect-together" {
+        if words.len() < 3 { fail Bad { line: number, reason: "write: expect-together ANA BOB (in the same server)" } }
+        for n in 1..words.len() { args.push(words[n].clone()) }
+    }
+    else if verb == "travel" {
+        let help = "write: travel WHO HOW NUMBER, such as: travel Ana fail 1. HOW: fail, stuck, lost, cross or error (trips), late (seconds). WHO: a player, or all"
+        if words.len() != 4 || !["fail", "stuck", "lost", "cross", "error", "late"].to_vec().contains(words[2]) || (words[2] == "error" && words[1] != "all") { fail Bad { line: number, reason: help } }
+        let amount = std.num.parse_u32(words[3]) catch { _ => fail Bad { line: number, reason: help } }
+        if amount > 600 { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push(words[2].clone()); args.push("$amount")
+    }
+    else if verb == "memory" {
+        let help = "write: memory fail CALLS, or: memory slow SECONDS (60 at most)"
+        let value = if words.len() == 3 { std.num.parse_f32(words[2]) ?? -1.0 } else { -1.0 }
+        if !(value >= 0.0 && ((words[1] == "fail" && value <= 1000.0) || (words[1] == "slow" && value <= 60.0))) { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push(words[2].clone())
+    }
+    else if verb == "on" {
+        let help = "write: on SERVER ACTION, such as: on 2 close, or: on 2 expect-part Door"
+        let server = if words.len() > 2 { std.num.parse_u32(words[1]) ?? 0 } else { 0 }
+        if server < 1 || server > 50 || !["close", "restart", "expect-part", "expect-missing", "expect-seen", "expect-unseen"].to_vec().contains(words[2]) { fail Bad { line: number, reason: help } }
+        let inner = Vec.new<Step>()
+        let after = act(words[2..words.len()].to_vec(), number, clock, mut inner)?
+        args.push("$server"); args.push(inner[0].action.clone())
+        for a in inner[0].args { args.push(a.clone()) }
+        out.push(Step { at: inner[0].at, action: verb, args })
+        return after
+    }
+    else if verb == "config" {
+        let help = "write: config NAME VALUE, such as: config prix 50 (- removes it), or: config off, then: config on"
+        if words.len() == 2 && (words[1] == "off" || words[1] == "on") { args.push(words[1].clone()) }
+        else if words.len() < 3 { fail Bad { line: number, reason: help } }
+        else { args.push(words[1].clone()); args.push(rest(words, 2)) }
+    }
+    else if verb == "restart" {
+        let help = "write: restart SECONDS, or: restart SECONDS RobloxMaintenance"
+        let seconds = if words.len() > 1 { std.num.parse_u32(words[1]) ?? 0 } else { 0 }
+        if seconds < 1 || seconds > 3600 || words.len() > 3 || (words.len() == 3 && words[2] != "DeveloperUpdate" && words[2] != "RobloxMaintenance") { fail Bad { line: number, reason: help } }
+        for n in 1..words.len() { args.push(words[n].clone()) }
+    }
+    else if verb == "policy" {
+        need(words, 4, number)?
+        if words[3] != "true" && words[3] != "false" { fail Bad { line: number, reason: "a policy is true or false" } }
+        args.push(words[1].clone()); args.push(words[2].clone()); args.push(words[3].clone())
+    }
+    else if verb == "friends" || verb == "invited" {
+        let help = "write: friends ANA BOB (two friends), or: invited BOB ANA (Bob comes by the invitation of Ana)"
+        if words.len() != 3 || words[1] == words[2] { fail Bad { line: number, reason: help } }
+        args.push(words[1].clone()); args.push(words[2].clone())
+    }
+    else if verb == "language" {
+        need(words, 3, number)?
+        args.push(words[1].clone()); args.push(words[2].clone())
+    }
+    else { fail Bad { line: number, reason: unknown_word(verb) } }
+    // Checks look half a second later, once the game has reacted.
+    let when = if verb.starts_with("expect-") { clock + 0.5 } else { clock }
+    out.push(Step { at: when, action: verb, args })
+    clock
 }
 
 pub fn read_log(text: str) -> Outcome {
@@ -169,6 +556,8 @@ pub fn read_log(text: str) -> Outcome {
         else if !line.is_empty() { out.log.push(line.clone()) }
     }
     if out.passed.len() + out.failed.len() != checks { out.finished = false }
+    // Nothing failed, yet the end is missing: say why.
+    if !out.finished && out.log.contains("[output truncated]") { out.failed.push("too much text to read the end: cut this play in two, or print less") }
     out
 }
 
@@ -184,7 +573,43 @@ test "a play script becomes timed actions" {
     assert (try parse("datastore fail\n")).is_err() && (try parse("datastore break 3\n")).is_err()
     assert (try parse("datastore slow 90\n")).is_err() && (try parse("policy Ana X maybe\n")).is_err()
     assert (try parse("dance Ana\n")).is_err()
+    assert parse("friends Ana Bob\ninvited Bob Ana\njoin Ana\n")?[2].at == 1.0
+    assert (try parse("friends Ana\n")).is_err() && (try parse("invited Ana Ana\n")).is_err()
     assert (try parse("wait soon\n")).is_err()
+}
+
+test "a play looks at one side, and changes the network of one player" {
+    let steps = parse("join Mia\nexpect-seen Mia Workspace/Door Size 1, 2, 3\nexpect-seen server Door\nexpect-unseen server Local\nnetwork Mia slow 0.5\nnetwork Mia repeat 2\n")?
+    assert steps[1].at == 1.5 && steps[1].args == ["Mia", "Workspace/Door", "Size", "1, 2, 3"]
+    assert steps[2].args == ["server", "Door"] && steps[3].args == ["server", "Local"]
+    assert steps[4].at == 1.0 && steps[4].args == ["Mia", "slow", "0.5"] && steps[5].args == ["Mia", "repeat", "2"]
+    for bad in ["expect-seen Mia\n", "expect-seen Mia Door Size\n", "expect-unseen Mia Door Size 1\n", "network Mia slow 90\n", "network Mia slow\n",
+        "network Mia lose 0.5\n", "network Mia lose 2000\n", "network Mia break 1\n", "network slow 1\n", "repeat 2 expect-seen Mia Door\n"] {
+        assert (try parse(bad)).is_err()
+    }
+}
+
+test "an action is repeated, and money is given" {
+    let steps = parse("join Ana\nrepeat 3 touch Ana Rock1\ngive Ana Cash 500\nrepeat 2 wait 5\nexpect-stat Ana Cash 500\n")?
+    assert steps.len() == 6
+    assert steps[3].at == 4.0 && steps[3].args == ["Ana", "Rock1"]
+    // A check written above looks before the gift.
+    assert steps[4].at == 5.0 && steps[4].args == ["Ana", "Cash", "500"]
+    assert steps[5].at == 15.5
+    for bad in ["repeat 3\n", "repeat 0 touch Ana A\n", "repeat 201 touch Ana A\n", "repeat x touch Ana A\n", "repeat 2 repeat 2 touch Ana A\n",
+        "repeat 2 expect-stat Ana Cash 5\n", "repeat 2 dance Ana now\n", "give Ana 5\n", "give Ana Cash -5\n", "give Ana Cash 0\n", "give Ana Cash 5 now\n"] {
+        assert (try parse(bad)).is_err()
+    }
+}
+
+test "a rule is one line of a play, and a promise is a line of the game" {
+    let steps = parse("join Ana\nwait 3\nalways stat Ana Coins >= 0\nalways sum Coins same\n")?
+    assert steps[1].at == 4.0 && steps[1].args == ["play", "stat", "Ana", "Coins", ">=", "0"] && steps[2].args == ["play", "sum", "Coins", "same"]
+    for bad in ["always\n", "always stat Ana Coins 0\n", "always stat Ana Coins => 0\n", "always sum Coins\n", "always sum Coins same now\n", "repeat 2 always sum Coins same\n", "also always sum Coins same\n"] { assert (try parse(bad)).is_err() }
+    let all = promised(parse("images 30\njoin Ana\n")?, "# words\nalways stat * Coins >= 0\nlimit Bag 10\nprice Sword 25 Coins\nlasts Shield 30\ndeath lost Score\nshared Score\n")?
+    assert all.len() == 4 && all[0].action == "images" && all[1].args[0] == "quiet" && all[2].args == ["quiet", "stat", "*", "Bag", "<=", "10"] && all[3].action == "join"
+    assert promised(steps, "")?.len() == steps.len()
+    for bad in ["price Sword\n", "price Sword free\n", "kept\n", "death Coins\n", "promise Coins\n", "limit Bag ten\n", "always stat * Coins\n"] { assert (try promised(steps, bad)).is_err() }
 }
 
 test "a cut result never counts as a success" {
@@ -192,4 +617,43 @@ test "a cut result never counts as a success" {
     assert good.finished && good.parts == 7 && good.log == ["hello"]
     assert !read_log("@end 0 7 2\n@pass a\n").finished
     assert !read_log("hello\n").finished
+    assert read_log("@pass a\n@te\n[output truncated]\n").failed.len() == 1
+}
+
+test "keys are held together, and the play lasts as long" {
+    let steps = parse("join Ana\nhold Ana Right+Space*6 Right*84 -*6\nexpect-log hi\n")?
+    assert steps[1].at == 2.0 && steps[1].args == ["Ana", "Right+Space*6 Right*84 -*6"] && steps[2].at == 4.5
+    for bad in ["hold Ana\n", "hold Ana Right\n", "hold Ana Right*0\n", "hold Ana *5\n", "hold Ana Right+*5\n", "hold Ana Right*99999\n"] { assert (try parse(bad)).is_err() }
+}
+
+test "a play chooses its images in a second, on its first line" {
+    let steps = parse("# fast screen\nimages 144\njoin Ana\n")?
+    assert images(steps) == 144 && steps[1].at == 1.0 && images([]) == 60 && images(parse("join Ana\n")?) == 60
+    let program = "a\nrealm.rate = 60\n$PARTS_MARK"
+    assert finish(program, "", steps, 2.0) == "a\nrealm.rate = 144\n__run({ { 1.0, \"join\", \"Ana\" } }, 2.0)\n"
+    assert paced(program, 60) == program && RUNTIME.contains(RATE) && existing([]).contains(RATE)
+    for bad in ["images\n", "images 14\n", "images 241\n", "images fast\n", "join Ana\nimages 144\n", "wait 1\nimages 144\n", "images 30\nimages 60\n"] { assert (try parse(bad)).is_err() }
+}
+
+test "a play leaves the screens out, and no script changes its line" {
+    let program = existing([Item { id: 0, parent: -1, class_name: "ServerScriptService", name: "ServerScriptService", source: "", props: [] }])
+    let (short, whole) = (finish(program, "", [], 1.0), finish(program, "-- __gui\n", [], 1.0))
+    assert short.split("\n").len() + 1 == whole.split("\n").len() && short.len() + 50000 < whole.len()
+    assert live(program, "", []).contains(EXISTING_GUI)
+}
+
+test "three words for two players and for a modified client" {
+    let steps = parse("join Ana\njoin Bob\ntouch Ana Rock\nalso touch Bob Rock\nrepeat 3 also use Bob Rock\ngo Ana 1 2.5 -3\nsend Ana ReplicatedStorage/Buy \"x\" nan\n")?
+    assert steps[2].at == 3.0 && steps[3].at == 3.0 && steps[6].at == 3.0
+    assert steps[7].at == 4.0 && steps[7].args == ["Ana", "1", "2.5", "-3"]
+    assert steps[8].at == 5.0 && steps[8].args == ["Ana", "ReplicatedStorage/Buy", "\"x\"", "nan"]
+    assert parse("go Ana 1 2.5 -3 fly\n")?[0].args == ["Ana", "1", "2.5", "-3", "fly"] && (try parse("go Ana 1 2 3 far\n")).is_err()
+    for bad in ["also\n", "also wait 3\n", "also expect-part A\n", "go Ana 1 2\n", "go Ana a b c\n", "send Ana\n"] { assert (try parse(bad)).is_err() }
+}
+
+test "a wait on the last line is played, so that a promise holds until then" {
+    let steps = parse("join Ana\nalways stat Ana Coins >= 0\nwait 4\n")?
+    assert steps.len() == 3 && steps[2].action == "end" && steps[2].at == 5.0
+    assert parse("join Ana\nwait 4\nexpect-log hi\n")?.len() == 2
+    assert parse("join Ana\n")?.len() == 1
 }

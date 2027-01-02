@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The plays of a kit. What they must see is worked out from the sheet, here, and not read
+// in the scripts: a script that does something else makes them fail.
+namespace kit
+
+/// What a player has after some actions, as the sheet says it.
+pub struct World {
+    pub saved: Map<str, f64>, pub common: Map<str, f64>, pub money: f64
+    pub next: Map<str, f64>, pub clock: f64
+    /// Names whose value is not known: a hole written by hand, or something that runs by itself.
+    pub unsure: Set<str>
+}
+
+priv const PURSE: str = "$$"
+
+pub fn World.new(s: Sheet, money: f64) -> World {
+    let w = World { saved: Map.new<str, f64>(), common: Map.new<str, f64>(), money, next: Map.new<str, f64>(), clock: 0.0, unsure: Set.new<str>() }
+    for x in s.kept { if x.each { for l in s.lines { w.saved.insert("${x.name}_${l.id}", 0.0) } } else { w.saved.insert(x.name.clone(), x.value) } }
+    for x in s.common { w.common.insert(x.name.clone(), x.value) }
+    for h in s.holes { if !h.code.is_empty() {
+        w.unsure.insert(h.name.clone())
+        for c in h.code { if c.contains("saved") { for x in s.kept { w.unsure.insert(x.name.clone()) } }; if c.contains("Monnaie") { w.unsure.insert(PURSE.clone()) } }
+    } }
+    // What runs by itself may have run or not.
+    for (_, name) in s.timers { if s.action(name) is .Some(a) { for x in a.steps {
+        if x.does is .Put { w.unsure.insert(x.name.clone()) }
+        if x.does is .Win | .Pay { w.unsure.insert(PURSE.clone()) }
+    } } }
+    w
+}
+
+priv fn World.names(w: World, s: Sheet, line: str) -> Map<str, f64> {
+    let out = Map.new<str, f64>()
+    for x in s.settings { out.insert(x.name.clone(), std.num.parse_f64(x.value) ?? 0.0) }
+    for x in s.kept { out.insert(x.name.clone(), w.saved.lookup(if x.each { "${x.name}_$line" } else { x.name.clone() }) ?? 0.0) }
+    for x in s.common { out.insert(x.name.clone(), w.common.lookup(x.name) ?? 0.0) }
+    for h in s.holes { out.insert(h.name.clone(), std.num.parse_f64(h.value) ?? 0.0) }
+    out
+}
+
+priv fn World.doubts(w: World, sum: Sum) -> bool { for n in sum.names() { if w.unsure.contains(n) { return true } }; false }
+
+/// One action. Its answer, or "" when it cannot be known.
+pub fn World.act(mut w: World, s: Sheet, a: Action, line: str) -> str {
+    let fields = Map.new<str, f64>()
+    for l in s.lines { if l.id == line { for (n, v) in l.fields { fields.insert(n.clone(), std.num.parse_f64(v) ?? 0.0) } } }
+    let (answer, rest, sure) = (a.name.clone(), -1.0f64, true)
+    for x in a.steps {
+        let names = w.names(s, line)
+        if x.when is .Some(q) {
+            if w.doubts(q) { w.lose(x); if x.does is .Say { sure = false }; continue }
+            if q.worth(names, fields) == 0.0 { continue }
+        }
+        let (value, unknown) = if x.sum is .Some(v) { (tamed(v.worth(names, fields)), w.doubts(v)) } else { (0.0f64, false) }
+        match x.does {
+            .Wait => {
+                if unknown { sure = false; continue }
+                rest = if value > 0.0 { value } else { 0.0 }
+                if (w.next.lookup(a.name) ?? 0.0) > w.clock { return "early" }
+            },
+            .Ask => if unknown { sure = false } else if value == 0.0 { return if sure { x.key.clone() } else { "" } },
+            .Pay => {
+                let price = if value > 0.0 { value.floor() } else { 0.0 }
+                if unknown || w.unsure.contains(PURSE) || !x.money.is_empty() { sure = false; w.unsure.insert(PURSE.clone()) }
+                else if w.money < price { return if sure { "poor" } else { "" } }
+                else if sure { w.money -= price }
+            },
+            .Put => {
+                if unknown || !sure { w.lose(x); continue }
+                let each = false
+                for k in s.kept { if k.name == x.name { each = k.each } }
+                if w.common.contains(x.name) { w.common.insert(x.name.clone(), value) } else { w.saved.insert(if each { "${x.name}_$line" } else { x.name.clone() }, value) }
+            },
+            .Win => if unknown || !sure { w.unsure.insert(PURSE.clone()) } else if x.money.is_empty() && value > 0.0 { w.money += value.floor() },
+            .Say => answer = x.key.clone(),
+            .Do => {},
+        }
+    }
+    if rest >= 0.0 { w.next.insert(a.name.clone(), w.clock + rest) }
+    if !sure { for x in a.steps { w.lose(x) }; return "" }
+    answer
+}
+
+priv fn World.lose(mut w: World, x: Step) { if x.does is .Put { let _ = w.unsure.insert(x.name.clone()) }; if x.does is .Win | .Pay { let _ = w.unsure.insert(PURSE.clone()) } }
+
+priv struct Play { lines: Vec<str>, w: World }
+
+priv fn Play.say(mut p: Play, line: str, seconds: f64) { p.lines.push(line.clone()); p.w.clock += seconds }
+
+// The numbers that a play compares: short ones, as Roblox writes them.
+priv fn plain(v: f64) -> bool { v == v.floor() && v < 1000000.0 && v > -1000000.0 }
+
+priv fn Play.numbers(mut p: Play, s: Sheet, who: str) {
+    for x in s.kept { if !p.w.unsure.contains(x.name) {
+        for (name, v) in p.w.each_of(x, s) { if plain(v) { p.say("expect-seen server Players/$who @${s.name}_$name ${number_of(v)}", 0.5) } }
+    } }
+    // Staying in the game pays too, after a minute.
+    if s.pays() && !p.w.unsure.contains(PURSE) && p.w.clock < 45.0 && plain(p.w.money) { p.say("expect-stat $who Cash ${number_of(p.w.money)}", 0.5) }
+}
+
+priv fn World.each_of(w: World, x: Kept, s: Sheet) -> Vec<(str, f64)> {
+    if !x.each { return [(x.name.clone(), w.saved.lookup(x.name) ?? 0.0)] }
+    [("${x.name}_${l.id}", w.saved.lookup("${x.name}_${l.id}") ?? 0.0) for l in s.lines]
+}
+
+priv fn Sheet.saying(s: Sheet, key: str) -> str { for (k, w) in s.answers() { if k == key { return w.en.clone() } }; "" }
+
+// How long before this action can be asked again.
+priv fn Play.ready(mut p: Play, a: Action) {
+    let left = (p.w.next.lookup(a.name) ?? 0.0) - p.w.clock
+    if left > -1.0 { let n = (left + 2.0).ceil(); p.say("wait ${number_of(n)}", n) }
+}
+
+priv fn Sheet.longest(s: Sheet) -> f64 {
+    let (out, w) = (0.0f64, World.new(s, 0.0))
+    for a in s.actions { for x in a.steps { if x.does is .Wait { if x.sum is .Some(v) { let t = v.worth(w.names(s, ""), Map.new<str, f64>()); if t > out { out = t } } } } }
+    out
+}
+
+priv fn Play.rich(mut p: Play) { p.say("give Ana Cash 500", 1.0); p.w.money += 500.0 }
+
+/// Arrives, does each thing twice, leaves and comes back.
+pub fn main_play(s: Sheet) -> str {
+    let p = Play { lines: ["# ${s.about}", "# Written by `studio kit neuf` from kit.fiche, which says what must be seen here.", "join Ana", "wait 4"], w: World.new(s, 50.0) }
+    p.w.clock = 5.0
+    let long = s.longest() > 60.0
+    // Money makes other kits speak: a block that needs none is touched first.
+    let early = false
+    for (_, does) in s.blocks { if s.action(does) is .Some(a) { for x in a.steps { if x.does is .Pay { early = true } } } }
+    if early { p.rich(); p.say("wait 6", 6.0) }
+    for (block, does) in s.blocks {
+        let .Some(a) = s.action(does) else { continue }
+        for turn in 0..(if long { 1u64 } else { 2 }) {
+            p.ready(a)
+            p.say("touch Ana $block", 1.0)
+            let answer = p.w.act(s, a, "")
+            let text = s.saying(answer)
+            if !text.is_empty() && answer != "early" && (turn == 0 || answer != a.name) { p.say("expect-text Ana ${s.name}.Toast $text", 0.5) }
+        }
+        p.numbers(s, "Ana")
+    }
+    if s.pays() && !early { p.rich() }
+    if s.window() {
+        p.say("open Ana ${s.name}", 1.0)
+        for a in s.actions {
+            if a.words.en.is_empty() { continue }
+            let line = if a.line { "${s.lines[0].id}" } else { "" }
+            for turn in 0..(if long { 1u64 } else { 2 }) {
+                p.ready(a)
+                p.say(if a.line { "click Ana ${s.name}.Panel.Rows.$line.Go" } else { "click Ana ${s.name}.Panel.${press_name(a.name)}" }, 1.0)
+                let text = s.saying(p.w.act(s, a, line))
+                if !text.is_empty() { p.say("expect-text Ana ${s.name}.Panel.Hint $text", 0.5) }
+                let _ = turn
+            }
+            p.numbers(s, "Ana")
+        }
+        for i in 0..s.shows.len() {
+            let x = s.shows[i]
+            let v = x.sum.worth(p.w.names(s, ""), Map.new<str, f64>())
+            if !p.w.doubts(x.sum) && v == v.floor() && v < 1000.0 && v > -1000.0 { p.say("expect-text Ana ${s.name}.Panel.Show${i + 1} ${x.words.en.replace("%s", number_of(v))}", 0.5) }
+        }
+    }
+    if !s.kept.is_empty() {
+        p.say("leave Ana", 1.0)
+        p.say("wait 5", 5.0)
+        p.say("join Ana", 1.0)
+        p.say("wait 4", 4.0)
+        p.numbers(s, "Ana")
+    }
+    "${std.text.join(p.lines, "\n")}\n"
+}
+
+/// A client that sends anything, as fast as it can.
+pub fn cheat_play(s: Sheet) -> str {
+    let asked = [a.clone() for a in s.actions if !a.words.en.is_empty()]
+    if asked.is_empty() { return "" }
+    let ask = "send Eve ReplicatedStorage/${s.name}Ask"
+    let p = Play { lines: ["# Eve sends words that do not exist, then the same request thirty times at once.", "join Eve", "wait 4"], w: World.new(s, 50.0) }
+    if s.pays() { p.say("always stat Eve Cash >= 0", 0.0) }
+    p.w.clock = 5.0
+    for junk in ["$ask \"nothing\"", "$ask 12 -5", "$ask \"on_done\"", "$ask \"${asked[0].name}\" -1"] {
+        // The last one is a real request, with a word too many.
+        if junk.contains("\"${asked[0].name}\"") && !asked[0].line { continue }
+        p.say(junk, 1.0)
+    }
+    for a in asked { if a.line { p.say("$ask \"${a.name}\" \"Nothing\"", 1.0); p.say("$ask \"${a.name}\"", 1.0) } }
+    p.numbers(s, "Eve")
+    for a in asked {
+        let line = if a.line { "${s.lines[0].id}" } else { "" }
+        let whole = "$ask \"${a.name}\"${if a.line { " \"$line\"" } else { "" }}"
+        p.say("wait 2", 2.0)
+        p.say(whole, 1.0)
+        for _ in 0..29u64 { p.lines.push("also $whole") }
+        let first = p.w.act(s, a, line)
+        // Done again at once: refused for its rest, or for what it asks. Otherwise as often as allowed.
+        let again = p.w.clone()
+        let second = again.act(s, a, line)
+        if first == a.name && second == a.name || first.is_empty() || second.is_empty() { for x in a.steps { p.w.lose(x) } }
+        p.numbers(s, "Eve")
+    }
+    "${std.text.join(p.lines, "\n")}\n"
+}

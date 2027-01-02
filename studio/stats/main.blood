@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio stats : les chiffres d’un jeu publié. Lecture seule. Voir README.md.
+namespace stats
+
+priv const USAGE: str = "usage: studio stats DOSSIER [PLACE_ID] [--days 1..14] [--until AAAA-MM-JJ]\n       studio stats DOSSIER --offline\n       studio stats --all DOSSIER_DES_JEUX [--read] [--compare A,B]   (un tableau pour tous les jeux)\n       studio stats --try JEU ETAPE   (essayer une idée sur une copie)\n       studio stats --essai JEU ID --du AAAA-MM-JJ   (deux valeurs du kit enligne : laquelle gagne)\n"
+priv const LIMIT: u64 = 67_108_864
+
+priv struct Stop { reason: str }
+
+priv struct Order { root: str = "", place: str = "", days: i64 = 7, until: Option<i64> = Option.None, offline: bool = false }
+
+priv fn parse_order(args: Vec<str>) -> Order fails { Stop } {
+    let o = Order {}
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        if word == "--days" {
+            o.days = std.num.parse_i64(next) catch { _ => fail Stop { reason: "--days attend un nombre de 1 à 14" } }
+            if o.days < 1 || o.days > 14 { fail Stop { reason: "--days attend un nombre de 1 à 14" } }
+            i += 1
+        } else if word == "--until" {
+            let day: Option<i64> = if next.len() == 10 { day_of(next) } else { .None }
+            if day.is_none() { fail Stop { reason: "--until attend un jour comme 2027-01-31" } }
+            o.until = day
+            i += 1
+        } else if word == "--offline" { o.offline = true }
+        else if word.starts_with("-") { fail Stop { reason: USAGE.trim().clone() } }
+        else if o.root.is_empty() { o.root = word }
+        else if o.place.is_empty() && valid_id(word) { o.place = word }
+        else { fail Stop { reason: USAGE.trim().clone() } }
+        i += 1
+    }
+    if o.root.is_empty() { fail Stop { reason: USAGE.trim().clone() } }
+    o
+}
+
+// The name and the place of `studio.game`.
+priv fn game_file(root: str) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Stop } {
+    let file = "$root/studio.game"
+    if !std.sys.Fs.exists(file)? { fail Stop { reason: "$root n'est pas un jeu : studio.game manque" } }
+    let (name, place) = ("", "")
+    for line in std.sys.Fs.read_regular_bounded(file, 4096)?.to_str()?.lines() {
+        if line.starts_with("name ") { name = line[5..line.len()].trim().clone() }
+        if line.starts_with("place ") { place = line[6..line.len()].trim().clone() }
+    }
+    for b in std.bytes.of_str(name) {
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) { fail Stop { reason: "studio.game : nom invalide" } }
+    }
+    if name.is_empty() { fail Stop { reason: "studio.game : nom manquant" } }
+    (name, place)
+}
+
+// What `studio make` left, read before any request: a damaged file stops here.
+priv fn old_metrics(root: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+    let file = "$root/build/metrics.json"
+    if !std.sys.Fs.exists(file)? { return std.json.Value.parse("{}") catch { _ => fail Stop { reason: "JSON" } } }
+    let found = std.json.Value.parse_bytes(std.sys.Fs.read_regular_bounded(file, LIMIT)?) catch { _ => fail Stop { reason: "build/metrics.json est abîmé : relancez studio make" } }
+    if !found.is_object() { fail Stop { reason: "build/metrics.json est abîmé : relancez studio make" } }
+    found
+}
+
+// Write the figures in the files of the game, and say which ones.
+priv fn put(root: str, name: str, old: std.json.Value, figures: std.json.Value) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Stop } {
+    let merged = with_figures(old, figures) ?? fail Stop { reason: "build/metrics.json est abîmé : relancez studio make" }
+    std.sys.Fs.write_atomic("$root/build/metrics.json", merged)?
+    let out: Vec<str> = ["build/metrics.json"]
+    let page = "$root/build/$name.html"
+    if std.sys.Fs.exists(page)? {
+        std.sys.Fs.write_atomic(page, with_section(std.sys.Fs.read_regular_bounded(page, LIMIT)?.to_str()?, section(figures)))?
+        out.push("build/$name.html")
+    }
+    out
+}
+
+priv fn answer(ok: bool, name: str, files: Vec<str>, figures: str) -> str {
+    let names = [quote(f) for f in files]
+    "{\"ok\":$ok,\"game\":${quote(name)},\"files\":[${std.text.join(names, ",")}],\"roblox\":$figures}\n"
+}
+
+priv fn read_all(site: Site, place: str, universe: str, o: Order, yesterday: i64) -> Report needs { std.sys.Process, std.sys.Clock } {
+    let until = o.until ?? yesterday
+    let r = Report { place: place.clone(), universe: universe.clone(), read: "${std.time.format_rfc3339(std.sys.Clock.wall())[0..19]}Z", trial: site.local, first: until - o.days + 1, last: until }
+    try {
+        let g = game_of(site, universe)?
+        for (id, label, value) in [("visits", "Visites", g.visits), ("playing", "Joueurs en ce moment", g.playing), ("favorites", "Favoris", g.favoritedCount)] {
+            if value is .Some(n) { r.now.push((id.clone(), label.clone(), n)) } else { r.empty.push(label.clone()) }
+        }
+    } catch { Failure { reason, .. } => { r.missing.push(Miss { id: "Visites et joueurs", reason }); for id in ["visits", "playing", "favorites"] { r.unread.push(id.clone()) } } }
+    try {
+        let v = votes_of(site, universe)?
+        for (id, label, value) in [("up_votes", "Votes pour", v.upVotes), ("down_votes", "Votes contre", v.downVotes)] {
+            if value is .Some(n) { r.now.push((id.clone(), label.clone(), n)) } else { r.empty.push(label.clone()) }
+        }
+    } catch { Failure { reason, .. } => { r.missing.push(Miss { id: "Votes", reason }); for id in ["up_votes", "down_votes"] { r.unread.push(id.clone()) } } }
+    if site.key.is_empty() {
+        r.note = "Chiffres publics seulement : sans clé, les revenus et le retour des joueurs ne sont pas lus. Page « Compte Roblox » de la fenêtre, ou build/studio compte cle."
+        for m in metrics() { r.unread.push(m.id.clone()) }
+        return r
+    }
+    r.private_read = r.read.clone()
+    let over = false
+    for m in metrics() {
+        if over { r.unread.push(m.id.clone()); continue }
+        let p = period_of(m, until, o.days, yesterday)
+        if p.before > p.first {
+            r.note = "Roblox garde 28 jours les images par seconde, la mémoire et les plantages : trop tard pour cette période."
+            continue
+        }
+        try {
+            if measure(site, universe, m, p)? is .Some(f) { r.figures.push(f) } else { r.empty.push(m.id.clone()) }
+        } catch { Failure { reason, stop, .. } => { r.missing.push(Miss { id: if stop { "Chiffres réservés au créateur" } else { m.id.clone() }, reason }); r.unread.push(m.id.clone()); over = stop } }
+    }
+    r
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, Stop, Failure } {
+    if !args.is_empty() && args[0] == "--all" { return table(args[1..args.len()].to_vec())? }
+    if !args.is_empty() && args[0] == "--try" {
+        if args.len() != 3 { fail Stop { reason: TABLE_USAGE } }
+        let t = try_one(args[1], args[2])?
+        std.sys.Stdio.write_out("${lean_text(std.json.encode(t))}\n")?
+        return if t.ok { 0 } else { 2 }
+    }
+    if !args.is_empty() && args[0] == "--essai" { return judge_test(args[1..args.len()].to_vec())? }
+    let o = parse_order(args)?
+    let (name, place) = game_file(o.root)?
+    let old = old_metrics(o.root)?
+    let saved = "${o.root}/build/stats.json"
+    if o.offline {
+        if !std.sys.Fs.exists(saved)? { fail Stop { reason: "aucun chiffre gardé : lancez d'abord studio stats ${shell(o.root)}" } }
+        let figures = std.json.Value.parse_bytes(std.sys.Fs.read_regular_bounded(saved, LIMIT)?) catch { _ => fail Stop { reason: "build/stats.json est abîmé : relancez studio stats" } }
+        let asked = if o.place.is_empty() { place } else { o.place.clone() }
+        if !asked.is_empty() && !same_or_old(figures, "place", asked) { fail Stop { reason: "les chiffres gardés sont ceux d'une autre place : relancez studio stats ${shell(o.root)}" } }
+        std.sys.Stdio.write_out(answer(true, name, put(o.root, name, old, figures)?, figures.encode()))?
+        return 0
+    }
+    if !o.place.is_empty() && !place.is_empty() && o.place != place { fail Stop { reason: "ce dossier suit la place $place" } }
+    let wanted = if o.place.is_empty() { place.clone() } else { o.place.clone() }
+    if !valid_id(wanted) { fail Stop { reason: "indiquez le Place ID : studio stats ${shell(o.root)} PLACE_ID" } }
+    let yesterday = std.time.days_from_civil(std.time.utc(std.sys.Clock.wall()).date) - 1
+    if (o.until ?? yesterday) > yesterday { fail Stop { reason: "--until : le dernier jour complet est ${day_text(yesterday)}" } }
+    let site = connect()?
+    let universe = universe_of(site, wanted)?
+    let r = read_all(site, wanted, universe, o, yesterday)
+    let ok = r.missing.is_empty()
+    // Nothing was read: the figures of the last time stay.
+    if r.now.is_empty() && r.figures.is_empty() {
+        std.sys.Stdio.write_out(answer(ok, name, [], report_json(r)))?
+        return if ok { 0 } else { 2 }
+    }
+    // The folder or the place may have moved to another game in the meantime.
+    let moved = "Le jeu a changé pendant la lecture. Rien n'a été gardé : relancez."
+    let (name_now, place_now) = game_file(o.root)?
+    if name_now != name || place_now != place { fail Stop { reason: moved } }
+    let after = universe_of(site, wanted) catch { Failure { .. } => universe.clone() }
+    if after != universe { fail Stop { reason: moved } }
+    std.sys.Fs.make_dir_all("${o.root}/build")?
+    if std.sys.Fs.exists(saved)? {
+        // A damaged file has nothing to keep: this reading replaces it.
+        let bytes = std.sys.Fs.read_regular_bounded(saved, LIMIT)?
+        if (try std.json.Value.parse_bytes(bytes)) is .Ok(last) { keep_last(mut r, last) }
+    }
+    let text = report_json(r)
+    let figures = std.json.Value.parse(text) catch { _ => fail strange() }
+    std.sys.Fs.write_atomic(saved, "$text\n")?
+    let files: Vec<str> = ["build/stats.json"]
+    // `studio make` may have ended during the questions: its new measures stay.
+    for f in put(o.root, name, old_metrics(o.root)?, figures)? { files.push(f.clone()) }
+    std.sys.Stdio.write_out(answer(ok, name, files, text))?
+    if ok { 0 } else { 2 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let all = std.os.args()
+    // `studio` gives its own word first.
+    let args = if !all.is_empty() && all[0] == "stats" { all[1..all.len()].to_vec() } else { all }
+    let code: u8 = 0
+    let message = try { code = run(args)?; "" } catch {
+        Stop { reason } => { code = 2; reason },
+        Failure { reason, .. } => { code = 2; reason },
+        std.Malformed { .. } => { code = 2; "fichier illisible : texte UTF-8 attendu" },
+        std.sys.IoError { kind, .. } => { code = 1; "erreur de fichier : $kind" },
+    }
+    if !message.is_empty() {
+        std.sys.Stdio.write_out("{\"ok\":false,\"error\":${quote(message)}}\n") catch { std.sys.IoError { .. } => { code = 1 } }
+    }
+    code
+}
+
+/// A word as it is typed in a terminal: a folder with a space keeps its name.
+fn shell(text: str) -> str {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let safe = (c >= 45 && c <= 58) || (c >= 64 && c <= 90) || c == 95 || (c >= 97 && c <= 122) || c >= 128
+        if !safe { return "'${text.replace("'", "'\\''")}'" }
+    }
+    if text.is_empty() { "''" } else { text.clone() }
+}
+
+test "a folder with a space is quoted" {
+    assert shell("games/Forêt") == "games/Forêt"
+    assert shell("Forêt à moi") == "'Forêt à moi'"
+    assert shell("l'île") == "'l'\\''île'"
+}

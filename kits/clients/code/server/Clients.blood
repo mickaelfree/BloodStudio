@@ -1,0 +1,617 @@
+//! luau
+// Kit clients: who comes, what they want, what lies on each station and who is paid.
+// A player only presses at a station or a counter: the server looks at where they
+// stand, what they hold and how long it took. One loop moves everybody.
+//
+//   let Clients = require(game.GetService("ServerScriptService").Clients)
+//   Clients.on_serve({ player, wants, stars, gained => … })   for each who prepared it
+//   Clients.on_leave({ wants => … })      a client went away with nothing
+//   Clients.level(player)                 from 1; Clients.stars(player), Clients.served(player)
+//   Clients.give_stars(player, 5)         may open a level
+//   Clients.hold(player, "Bun")           puts it in their hands; nil empties them
+//   Clients.add_pay({ player => return 2 })    multiplies what this player is paid
+//   Clients.rush(30)                      a rush hour now, for 30 seconds
+namespace clients
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.ClientsSettings)
+    let Regles = require(ReplicatedStorage.ClientsRegles)
+    let Money = require(ReplicatedStorage.MonnaieSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Clients = Table {}
+    let (on_serve, on_leave, pays) = (Table {}, Table {}, Table {})
+    // Each block Poste_ID: its line of the settings, and the things that lie there.
+    let posts = Table {}
+    let counters = Table {}
+    // Everybody in the shop, the first who came first.
+    let crowd = Table {}
+    // Player → the thing they hold: Id, Good (0 to 1), More (levels of the stations)
+    // and Hands, the players who had a part in it.
+    let held = Table {}
+    let random = Random.new()
+    let number = 0
+    let (next_client, opened, forced) = ((), (), 0)
+    let (door, front, along, places) = ((), (), (), 0)
+
+    for (_, words) in Regles.Mistakes { warn(words) }
+    let money = if Settings.Money == "" { () } else { Settings.Money }
+    if !Monnaie.known(money) {
+        warn("ClientsSettings: ${tostring(money)} is not in MonnaieSettings; the first money is used")
+        money = ()
+    }
+
+    Sauvegarde.add("Clients", Table { Stars: 0, Served: 0, Levels: Table {} })
+
+    let folder = Instance.new("Folder")
+    folder.Name = "ClientsFoule"
+    folder.Parent = workspace
+    // To the screens: ("pay", money, stars, client), ("level", level), ("no", word of
+    // the settings) and ("lost").
+    let show = Instance.new("RemoteEvent")
+    show.Name = "ClientsShow"
+    show.Parent = ReplicatedStorage
+    let buy = Instance.new("RemoteFunction")
+    buy.Name = "ClientsBuy"
+
+    fn now() {
+        return workspace.GetServerTimeNow()
+    }
+
+    fn data(player) {
+        return Sauvegarde.get(player, "Clients")
+    }
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return root
+    }
+
+    // A modified client can press from anywhere: look where it stands.
+    fn near(block, root) {
+        let at = block.CFrame.PointToObjectSpace(root.Position)
+        let half = block.Size / 2
+        let far = Vector3.new(math.max(math.abs(at.X) - half.X, 0), math.max(math.abs(at.Y) - half.Y, 0), math.max(math.abs(at.Z) - half.Z, 0))
+        return far.Magnitude <= Regles.Reach + 2
+    }
+
+    // The levels of the stations.
+
+    fn level_of(player, station) {
+        let saved = data(player)
+        return if saved && station.Price { math.min(saved.Levels[station.Id] || 0, station.Most) } else { 0 }
+    }
+
+    fn price_of(player, station) {
+        let level = level_of(player, station)
+        if level >= station.Most { return () }
+        return math.min(math.floor(station.Price * luau.pow(station.Grow || 1, level) + 0.0001), Money.Most)
+    }
+
+    // For the screens of this player. ClientsPrice_ID is 0 after the last level.
+    fn tell(player) {
+        let saved = data(player)
+        if !saved { return }
+        player.SetAttribute("ClientsStars", saved.Stars)
+        player.SetAttribute("ClientsServed", saved.Served)
+        player.SetAttribute("ClientsLevel", Regles.level(saved.Stars))
+        for (_, station) in Regles.Stations {
+            if station.Price {
+                player.SetAttribute("ClientsPrice_${station.Id}", price_of(player, station) || 0)
+                player.SetAttribute("ClientsStep_${station.Id}", level_of(player, station))
+            }
+        }
+    }
+
+    // Nothing waits between the payment and the level: both happen, or neither.
+    buy.OnServerInvoke = { player, wanted =>
+        if !Demandes.allow(player, "ClientsBuy", 5) { return "failed" }
+        let id = Demandes.word(wanted, 40)
+        let station = id && Regles.ById[id]
+        let saved = data(player)
+        if !station || !station.Price || !saved { return "failed" }
+        let cost = price_of(player, station)
+        if !cost { return "most" }
+        if Monnaie.may_sell && !Monnaie.may_sell(player, "Clients", cost) { return "failed" }
+        if !Monnaie.take(player, cost) { return "poor" }
+        saved.Levels[id] = level_of(player, station) + 1
+        tell(player)
+        return "done"
+    }
+    buy.Parent = ReplicatedStorage
+
+    // The hands and the stations.
+
+    fn carry(player, thing) {
+        held[player] = thing
+        player.SetAttribute("Carries", thing && thing.Id)
+    }
+
+    fn with_hand(thing, player) {
+        thing.Hands[player] = true
+        return thing
+    }
+
+    // What this post gives now: a new thing, or nil.
+    fn result(post) {
+        let about = post.About
+        if about.Gives { return Table { Id: about.Gives, Good: 1, More: 0, Hands: Table {} } }
+        let first = post.Items[1]
+        if !first { return () }
+        if about.Turns {
+            let age = now() - post.Ready
+            if age < 0 { return () }
+            let out = Table { Id: about.Turns[first.Id], Good: first.Good, More: first.More, Hands: first.Hands }
+            if about.Spoils {
+                if age >= about.Spoils {
+                    out.Id = about.Into
+                    out.Good = 0
+                } else if age > about.Perfect {
+                    // From its best to half of it, just before it is lost.
+                    out.Good *= 1 - 0.5 * (age - about.Perfect) / (about.Spoils - about.Perfect)
+                }
+            }
+            return out
+        }
+        let names = Table {}
+        for (_, one) in post.Items { table.insert(names, one.Id) }
+        let to = Regles.whole_of(about, names)
+        if !to { return () }
+        let out = Table { Id: to, Good: 0, More: 0, Hands: Table {} }
+        for (_, one) in post.Items {
+            out.Good += one.Good / luau.len(post.Items)
+            out.More += one.More / luau.len(post.Items)
+            for (hand, _) in one.Hands { out.Hands[hand] = true }
+        }
+        return out
+    }
+
+    fn sync(post) {
+        let names = Table {}
+        for (_, one) in post.Items { table.insert(names, one.Id) }
+        let block = post.Block
+        let empty = luau.len(names) == 0
+        if empty { post.Owner = () }
+        block.SetAttribute("Items", table.concat(names, ","))
+        block.SetAttribute("Begin", if empty { () } else { post.Begin })
+        block.SetAttribute("Ready", if empty { () } else { post.Ready })
+        block.SetAttribute("Owner", post.Owner && post.Owner.UserId)
+        block.SetAttribute("Until", post.Owner && post.Until)
+    }
+
+    fn mine(post, player) {
+        post.Owner = player
+        post.Until = (if post.About.Turns { post.Ready } else { now() }) + Regles.Mine
+    }
+
+    // Is it still only for somebody else?
+    fn closed(post, player) {
+        return post.Owner != () && post.Owner != player && post.Owner.Parent != () && now() < post.Until
+    }
+
+    // One press at a station. Gives nil when it is done, or the word that says why not.
+    fn press(player, post) {
+        let about = post.About
+        let thing = held[player]
+        if about.Bin {
+            carry(player, ())
+            return ()
+        }
+        if about.Gives {
+            if thing && thing.Id != about.Gives { return "HandsFull" }
+            // What was taken by mistake goes back where it was.
+            if thing { carry(player, ()) } else {
+                let out = result(post)
+                out.More = (about.Better || 0) * level_of(player, about)
+                carry(player, with_hand(out, player))
+            }
+            return ()
+        }
+        if closed(post, player) { return "Taken" }
+        if thing && about.Turns {
+            if luau.len(post.Items) > 0 || !about.Turns[thing.Id] { return "HandsFull" }
+            post.Items = [with_hand(thing, player)]
+            post.Begin = now()
+            post.Ready = post.Begin + about.Seconds / (1 + (about.Faster || 0) * level_of(player, about))
+        } else if thing {
+            let names = [thing.Id]
+            for (_, one) in post.Items { table.insert(names, one.Id) }
+            if !Regles.fits(about, names) { return "HandsFull" }
+            table.insert(post.Items, with_hand(thing, player))
+        } else {
+            let out = result(post)
+            if out {
+                if about.Makes { out.More += (about.Better || 0) * level_of(player, about) }
+                post.Items = Table {}
+            } else if about.Makes && luau.len(post.Items) > 0 {
+                // Not a whole yet: the last part comes back.
+                out = table.remove(post.Items)
+            } else { return () }
+            carry(player, with_hand(out, player))
+            mine(post, player)
+            sync(post)
+            return ()
+        }
+        carry(player, ())
+        mine(post, player)
+        sync(post)
+        return ()
+    }
+
+    // The clients.
+
+    fn here() {
+        let out = Table {}
+        for (_, player) in Players.GetPlayers() { if data(player) { table.insert(out, player) } }
+        return out
+    }
+
+    fn rushing() {
+        if now() < forced { return true }
+        let about = Regles.Rush
+        if about.Every <= 0 || !opened { return false }
+        return (now() - opened) % about.Every >= about.Every - about.Seconds
+    }
+
+    fn walk(one, state, goal) {
+        // From where it is now, even between two places.
+        let part = if one.Arrive > one.Left { math.clamp((now() - one.Left) / (one.Arrive - one.Left), 0, 1) } else { 1 }
+        one.From = one.From.Lerp(one.Goal, part)
+        one.Goal = goal
+        one.Left = now()
+        one.Arrive = one.Left + (goal - one.From).Magnitude / Regles.Walk
+        one.State = state
+        one.Part.Position = goal
+        one.Part.SetAttribute("From", one.From)
+        one.Part.SetAttribute("Left", one.Left)
+        one.Part.SetAttribute("Arrive", one.Arrive)
+        one.Part.SetAttribute("State", state)
+    }
+
+    fn choose(players) {
+        let (best, fresh) = (1, true)
+        for (_, player) in players {
+            best = math.max(best, Clients.level(player))
+            fresh = fresh && Clients.served(player) == 0
+        }
+        // The first one teaches: always the same.
+        if fresh && number == 1 { return Regles.Demands[1] }
+        let total = 0
+        for (_, one) in Regles.Demands { if (one.Level || 1) <= best { total += one.Often || 1 } }
+        let pick = random.NextNumber() * total
+        for (_, one) in Regles.Demands {
+            if (one.Level || 1) <= best {
+                pick -= one.Often || 1
+                if pick < 0 { return one }
+            }
+        }
+        return Regles.Demands[1]
+    }
+
+    fn enter(players) {
+        number += 1
+        let demand = choose(players)
+        let part = Instance.new("Part")
+        part.Name = "Client_${number}"
+        part.Size = Vector3.new(2, 5, 2)
+        part.Transparency = 1
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanTouch = false
+        part.CanQuery = false
+        part.Position = door
+        part.SetAttribute("Number", number)
+        part.SetAttribute("Wants", table.concat(demand.Wants, ","))
+        part.SetAttribute("Done", "")
+        part.SetAttribute("Face", random.NextInteger(1, 1000000))
+        let one = Table {
+            Part: part, Demand: demand, Done: Table {}, Given: 0, Good: 0, More: 0, Hands: Table {},
+            From: door, Goal: door, Left: 0, Arrive: 0, State: "line", Patience: now() + Regles.LineSeconds,
+        }
+        table.insert(crowd, one)
+        part.Parent = folder
+    }
+
+    fn leave(one, state) {
+        if one.Counter { one.Counter.Client = () }
+        one.Counter = ()
+        one.Part.SetAttribute("Until", ())
+        walk(one, state, door)
+        if state != "angry" { return }
+        show.FireAllClients("lost")
+        for (_, f) in on_leave { task.spawn(f, one.Demand.Wants) }
+    }
+
+    // Who waits goes to a free counter, and the others move up.
+    fn seat() {
+        let rank = 0
+        for (_, one) in crowd {
+            if one.State != "line" { continue }
+            let free = ()
+            for (_, counter) in counters { if !counter.Client && !free { free = counter } }
+            if free {
+                free.Client = one
+                one.Counter = free
+                walk(one, "walk", free.Spot)
+                continue
+            }
+            let goal = front + along * rank
+            rank += 1
+            if one.Goal != goal { walk(one, "line", goal) }
+        }
+    }
+
+    fn Clients.stars(player) {
+        let saved = data(player)
+        return if saved { saved.Stars } else { 0 }
+    }
+
+    fn Clients.served(player) {
+        let saved = data(player)
+        return if saved { saved.Served } else { 0 }
+    }
+
+    fn Clients.level(player) {
+        return Regles.level(Clients.stars(player))
+    }
+
+    fn Clients.give_stars(player, count) {
+        let saved = data(player)
+        if !saved || !Demandes.whole(count, 0, 1000000000) { return false }
+        let before = Regles.level(saved.Stars)
+        saved.Stars += count
+        tell(player)
+        let level = Regles.level(saved.Stars)
+        if level > before { show.FireClient(player, "level", level) }
+        return true
+    }
+
+    fn Clients.hold(player, id) {
+        if id != () && !Regles.Items[id] { return false }
+        carry(player, if id { Table { Id: id, Good: 1, More: 0, Hands: Table.of([(player, true)]) } } else { () })
+        return true
+    }
+
+    fn Clients.rush(seconds) {
+        if !Regles.within(seconds, 1, 86400) { return false }
+        forced = now() + seconds
+        return true
+    }
+
+    fn Clients.on_serve(f) {
+        table.insert(on_serve, f)
+    }
+
+    fn Clients.on_leave(f) {
+        table.insert(on_leave, f)
+    }
+
+    fn Clients.add_pay(f) {
+        table.insert(pays, f)
+    }
+
+    // Everything was brought: each who helped is paid once.
+    fn pay(one) {
+        let good = one.Good / one.Given
+        let left = math.clamp((one.Until - now()) / one.Whole, 0, 1)
+        let stars = if good >= 0.9 && left >= 0.5 { 3 } else if good >= 0.6 && left >= 0.2 { 2 } else { 1 }
+        let hands = Table {}
+        for (player, _) in one.Hands { if player.Parent && data(player) { table.insert(hands, player) } }
+        // The same order each time, whatever the table says.
+        table.sort(hands, { a, b => return a.UserId < b.UserId })
+        let many = luau.len(hands)
+        let total = one.Demand.Price * (0.5 + 0.5 * good) * (1 + one.More / one.Given) * (1 + Regles.Tip * left)
+        if rushing() { total *= Regles.Rush.Pay }
+        total *= 1 + Regles.Together * (many - 1)
+        leave(one, "happy")
+        for (_, player) in hands {
+            let share = total / many
+            for (_, f) in pays { share *= f(player) }
+            let before = Monnaie.amount(player, money) || 0
+            Monnaie.earn(player, math.max(math.floor(share), 1), money)
+            let gained = (Monnaie.amount(player, money) || 0) - before
+            data(player).Served += 1
+            Clients.give_stars(player, stars)
+            show.FireClient(player, "pay", gained, stars, one.Part)
+            for (_, f) in on_serve { task.spawn(f, player, one.Demand.Wants, stars, gained) }
+        }
+    }
+
+    fn serve(player, counter) {
+        let (one, thing) = (counter.Client, held[player])
+        if !one || one.State != "wait" || !thing { return () }
+        for (i, id) in one.Demand.Wants {
+            if id != thing.Id || one.Done[i] { continue }
+            one.Done[i] = true
+            one.Given += 1
+            one.Good += thing.Good
+            one.More += thing.More
+            thing.Hands[player] = true
+            for (hand, _) in thing.Hands { one.Hands[hand] = true }
+            carry(player, ())
+            let marks = Table {}
+            for (place, _) in one.Demand.Wants { if one.Done[place] { table.insert(marks, tostring(place)) } }
+            one.Part.SetAttribute("Done", table.concat(marks, ","))
+            if one.Given == luau.len(one.Demand.Wants) { pay(one) }
+            return ()
+        }
+        return "NotThis"
+    }
+
+    // The map.
+
+    fn ask(block, act) {
+        let prompt = Instance.new("ProximityPrompt")
+        prompt.Name = "ClientsPrompt"
+        prompt.ActionText = Settings.Take
+        prompt.MaxActivationDistance = Regles.Reach
+        prompt.RequiresLineOfSight = false
+        prompt.KeyboardKeyCode = Enum.KeyCode.E
+        prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
+        prompt.Triggered.Connect({ player =>
+            if !Demandes.allow(player, "Clients", 8) || !data(player) { return }
+            let root = alive(player)
+            if !root || !near(block, root) { return }
+            let why = act(player)
+            if why { show.FireClient(player, "no", why) }
+        })
+        prompt.Parent = block
+    }
+
+    fn read_map() {
+        let (blocks, count) = (Table {}, Table {})
+        let line = ()
+        for (_, block) in workspace.GetDescendants() {
+            if !block.IsA("BasePart") { continue }
+            let id = string.match(block.Name, "^Poste_([%w_]+)$")
+            if id {
+                let about = Regles.ById[tonumber(id) || id]
+                if about { table.insert(blocks, [block, about]) } else { warn("Clients: no station of the trade is ${block.Name}") }
+            } else if block.Name == "Comptoir" {
+                table.insert(counters, Table { Block: block })
+            } else if block.Name == "File_Clients" {
+                line = line || block
+            } else if block.Name == "Entree_Clients" {
+                door = door || block.Position + Vector3.new(0, block.Size.Y / 2 + 2.5, 0)
+            }
+        }
+        for (_, pair) in blocks {
+            let (block, about) = (pair[1], pair[2])
+            let many = (count[about.Id] || 0) + 1
+            count[about.Id] = many
+            // No name is there twice: Poste_Grill, Poste_Grill_2.
+            block.Name = if many == 1 { "Poste_${about.Id}" } else { "Poste_${about.Id}_${many}" }
+            let post = Table { Block: block, About: about, Items: Table {}, Begin: 0, Ready: 0, Until: 0 }
+            table.insert(posts, post)
+            block.SetAttribute("Station", about.Id)
+            sync(post)
+            ask(block, { player => return press(player, post) })
+            block.AddTag("ClientsPoste")
+        }
+        for (_, about) in Regles.Stations { if !count[about.Id] { warn("Clients: no block of the map is Poste_${about.Id}") } }
+        if luau.len(counters) == 0 || !line || !door {
+            warn("Clients: the map needs a block Comptoir, a block File_Clients and a block Entree_Clients; no client comes")
+            return false
+        }
+        // The line begins at the end that is nearest to the counters.
+        let middle = Vector3.zero
+        for (_, counter) in counters { middle += counter.Block.Position / luau.len(counters) }
+        let long = math.max(line.Size.X, line.Size.Z)
+        let axis = if line.Size.X >= line.Size.Z { line.CFrame.RightVector } else { line.CFrame.LookVector }
+        let base = line.Position + Vector3.new(0, line.Size.Y / 2 + 2.5, 0)
+        if (base + axis * long / 2 - middle).Magnitude > (base - axis * long / 2 - middle).Magnitude { axis = -axis }
+        front = base + axis * (long / 2 - 1.5)
+        along = axis * -3.2
+        places = math.min(Regles.Line, math.floor((long - 3) / 3.2) + 1)
+        for (i, counter) in counters {
+            let block = counter.Block
+            block.Name = "Comptoir_${i}"
+            // A client stands on the side of the line.
+            let (right, back) = (block.CFrame.RightVector, block.CFrame.LookVector)
+            let side = if block.Size.X >= block.Size.Z { back } else { right }
+            let half = math.min(block.Size.X, block.Size.Z) / 2
+            if (line.Position - block.Position).Dot(side) < 0 { side = -side }
+            let at = block.Position + side * (half + 1.8)
+            counter.Spot = Vector3.new(at.X, base.Y, at.Z)
+            ask(block, { player => return serve(player, counter) })
+            block.SetAttribute("Side", side)
+            block.AddTag("ClientsComptoir")
+        }
+        return true
+    }
+
+    fn empty_shop() {
+        for (_, one) in crowd { one.Part.Destroy() }
+        crowd = Table {}
+        for (_, counter) in counters { counter.Client = () }
+        for (_, post) in posts {
+            post.Items = Table {}
+            sync(post)
+        }
+        number = 0
+        next_client = ()
+        opened = ()
+        forced = 0
+    }
+
+    fn step() {
+        let players = here()
+        let many = luau.len(players)
+        if many == 0 {
+            if opened { empty_shop() }
+            return
+        }
+        let time = now()
+        if !opened {
+            opened = time
+            next_client = time + Regles.First
+        }
+        let rush = rushing()
+        // For the count down of the screens.
+        let about = Regles.Rush
+        if about.Every > 0 || forced > 0 {
+            let turn = if about.Every > 0 { opened + math.floor((time - opened) / about.Every) * about.Every } else { time }
+            folder.SetAttribute("Rush", if !rush { () } else if time < forced { forced } else { turn + about.Every })
+            folder.SetAttribute("Next", if rush || about.Every <= 0 { () } else { turn + about.Every - about.Seconds })
+        }
+
+        let (gone, waiting) = (Table {}, 0)
+        for (_, one) in crowd {
+            if one.State == "walk" && time >= one.Arrive {
+                one.State = "wait"
+                one.Whole = one.Demand.Seconds * Regles.Patience
+                one.Until = time + one.Whole
+                one.Part.SetAttribute("Whole", one.Whole)
+                one.Part.SetAttribute("Until", one.Until)
+                one.Part.SetAttribute("State", "wait")
+            } else if (one.State == "wait" && time >= one.Until) || (one.State == "line" && time >= one.Patience) {
+                leave(one, "angry")
+            } else if (one.State == "happy" || one.State == "angry") && time >= one.Arrive {
+                table.insert(gone, one)
+            }
+            if one.State == "line" { waiting += 1 }
+        }
+        for (_, one) in gone {
+            table.remove(crowd, table.find(crowd, one))
+            one.Part.Destroy()
+        }
+        if time >= next_client && luau.len(Regles.Demands) > 0 {
+            let free = false
+            for (_, counter) in counters { free = free || !counter.Client }
+            if free || waiting < places { enter(players) }
+            next_client = time + Regles.Every / (1 + Regles.More * (many - 1)) / (if rush { Regles.Rush.Faster } else { 1 })
+        }
+        seat()
+    }
+
+    // What is in the hands falls with the player.
+    fn body(player, character) {
+        carry(player, ())
+        let human = character.WaitForChild("Humanoid", 5)
+        if human { human.Died.Connect({ => if player.Character == character { carry(player, ()) } }) }
+    }
+    fn join(player) {
+        player.CharacterAdded.Connect({ character => body(player, character) })
+        if player.Character { body(player, player.Character) }
+    }
+    Players.PlayerAdded.Connect(join)
+    for (_, player) in Players.GetPlayers() { task.spawn(join, player) }
+    Players.PlayerRemoving.Connect({ player => held[player] = () })
+    Sauvegarde.on_ready(tell)
+
+    if read_map() {
+        task.spawn({ =>
+            while true {
+                task.wait(0.2)
+                step()
+            }
+        })
+    }
+    return Clients
+}

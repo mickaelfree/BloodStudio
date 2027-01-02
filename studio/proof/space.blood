@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A closed world for one program: no network, no screen, no graphics card, no
+// sound card and no program but those given. Linux does it, asked directly.
+namespace proof
+
+/// Provided by the program itself, never by a library.
+pub extern service Kernel {
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: u64, data: u64) -> i32 fails { std.os.Errno } = "mount"
+}
+
+priv const NEW_USER: i32 = 268_435_456
+priv const NEW_MOUNTS: i32 = 131_072
+priv const NEW_NETWORK: i32 = 1_073_741_824
+priv const NEW_IPC: i32 = 134_217_728
+priv const BIND: u64 = 4096
+priv const EVERYTHING_UNDER: u64 = 16384
+priv const ONLY_HERE: u64 = 262_144
+
+/// Where programs are looked for, whatever PATH says.
+priv const PROGRAM_FOLDERS: [str; 9] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin", "/usr/games", "/snap/bin", "/opt"]
+/// Where a screen, a sound server or a session bus leaves its door.
+priv const DOORS: [str; 2] = ["/run", "/tmp/.X11-unix"]
+priv const DEVICES: [str; 5] = ["null", "zero", "full", "random", "urandom"]
+
+/// One wall: what it closes, and why it could not when `why` is not empty.
+@derive(std.Json)
+pub struct Wall { pub name: str, pub ok: bool, pub why: str }
+
+/// The folders of a closed world, in `dir`: `bin` holds the only programs, then
+/// empty places to put over the real ones.
+pub fn prepare_space(dir: str, tools: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    try {
+        for d in ["bin", "empty", "dev", "home", "tmp"] { std.sys.Fs.make_dir_all("$dir/$d")? }
+        for d in DEVICES { std.sys.Fs.write("$dir/dev/$d", [])? }
+        std.sys.Fs.make_dir_all("$dir/dev/shm")?
+        for t in tools {
+            let .Some(from) = std.sys.which(t, .BinaryOnly) else { fail Stop { why: "$t is not on this machine" } }
+            let _ = std.sys.Fs.copy_file(from, "$dir/bin/$t")?
+        }
+    } catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" }, _ => ? }
+}
+
+/// Close the world around this process and the ones it will start. `keep` must
+/// stay visible: a folder that holds it is not covered, and is told. `more` are
+/// other folders of programs to cover, such as those of PATH.
+pub fn close_space(dir: str, keep: str, more: Vec<str>) -> Vec<Wall> needs { std.sys.Fs, Kernel } {
+    let walls = Vec.new<Wall>()
+    let user = std.os.current_euid() ?? 0
+    let group = group_of(std.sys.Fs.read_text("/proc/self/status") ?? "")
+    let own = leave(NEW_USER | NEW_MOUNTS | NEW_NETWORK | NEW_IPC)
+    if own.is_empty() {
+        // Without these three lines this process is nobody, and may not mount.
+        for (file, text) in [("setgroups", "deny"), ("uid_map", "0 $user 1"), ("gid_map", "0 $group 1")] {
+            let why = put_line("/proc/self/$file", text)
+            if !why.is_empty() { walls.push(Wall { name: "identity", ok: false, why }) }
+        }
+    } else { own = leave(NEW_MOUNTS | NEW_NETWORK | NEW_IPC) }
+    walls.push(Wall { name: "network", ok: own.is_empty(), why: own.clone() })
+    if !own.is_empty() {
+        for name in ["programs", "devices", "screen and sound servers"] { walls.push(Wall { name: name.clone(), ok: false, why: own.clone() }) }
+        return walls
+    }
+    let quiet = put("none", "/", EVERYTHING_UNDER | ONLY_HERE)
+    walls.push(Wall { name: "mounts stay here", ok: quiet.is_empty(), why: quiet })
+    let faults = Vec.new<str>()
+    for d in DEVICES { let why = cover("/dev/$d", "$dir/dev/$d"); if !why.is_empty() { faults.push("/dev/$d: $why") } }
+    let why = cover("$dir/dev", "/dev")
+    if !why.is_empty() { faults.push("/dev: $why") }
+    walls.push(Wall { name: "devices", ok: faults.is_empty(), why: std.text.join(faults, ", ") })
+    faults.clear()
+    for d in DOORS { let why = cover("$dir/empty", d); if !why.is_empty() { faults.push("$d: $why") } }
+    walls.push(Wall { name: "screen and sound servers", ok: faults.is_empty(), why: std.text.join(faults, ", ") })
+    faults.clear()
+    // /bin is a link to /usr/bin on most machines: each real folder once.
+    let done = Vec.new<str>()
+    let folders = [d.clone() for d in PROGRAM_FOLDERS]
+    for d in more { folders.push(d.clone()) }
+    for d in folders {
+        if d.is_empty() || !there(d) { continue }
+        let real = std.sys.Fs.resolve(d) ?? d.clone()
+        if done.contains(real) { continue }
+        done.push(real.clone())
+        if keep == real || keep.starts_with("$real/") { faults.push("$real holds the studio and stays open"); continue }
+        let why = cover(if real == "/usr/bin" { "$dir/bin" } else { "$dir/empty" }, real)
+        if !why.is_empty() { faults.push("$real: $why") }
+    }
+    walls.push(Wall { name: "programs", ok: faults.is_empty(), why: std.text.join(faults, ", ") })
+    walls
+}
+
+// A file of the kernel takes one write, in place: never a new file put over it.
+priv fn put_line(path: str, text: str) -> str needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .WriteOnly)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        ""
+    } catch { std.sys.IoError { kind, .. } => "$path: $kind" }
+}
+
+// Each answers with why it did not work, or nothing.
+priv fn leave(flags: i32) -> str needs { Kernel } {
+    try { let _ = Kernel.unshare(flags)?; "" } catch { std.os.Errno { code } => "refused by the system (errno $code)" }
+}
+
+priv fn put(from: str, to: str, flags: u64) -> str needs { Kernel } {
+    provide { std.mem.Arena } {
+        try { let _ = Kernel.mount(std.ffi.CStr.from_str(from)?, std.ffi.CStr.from_str(to)?, c"none", flags, 0)?; "" } catch {
+            std.os.Errno { code } => "refused by the system (errno $code)",
+            std.Malformed { .. } => "a path with a zero byte",
+        }
+    }
+}
+
+// What is not on this machine needs no cover.
+priv fn cover(from: str, to: str) -> str needs { Kernel, std.sys.Fs } {
+    if there(to) { put(from, to, BIND | EVERYTHING_UNDER) } else { "" }
+}
+
+priv fn group_of(status: str) -> str {
+    for line in status.lines() {
+        if line.starts_with("Gid:") { let parts = line.split("\t"); if parts.len() > 2 { return parts[2].trim().clone() } }
+    }
+    "0"
+}

@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The way of an obby, read on its real map: where one walks, where one jumps, which
+// slab blinks. A player follows it in steps of a tenth of a second, as a window tells
+// them; the kit alone says what a step gives.
+namespace balance
+
+/// Roblox: studs per second and per second, and the jump of a character without springs.
+const GRAVITY: f64 = 196.2
+const JUMP: f64 = 50.0
+/// Higher than this is not climbed by walking.
+const KNEE: f64 = 2.0
+/// The kit looks at the feet ten times a second: a fall is seen in this time.
+const BACK: i64 = 150
+/// Between joining and playing, in the comparison: the clock of the slabs already turns.
+const BEFORE: i64 = 4000
+/// A slab is left this long before it goes.
+const SPARE: f64 = 0.15
+/// Nobody stops to aim on a slab that blinks: this part of the usual time.
+const HASTE: i64 = 3
+
+@derive(Copy, Eq)
+pub enum Move {
+    Walk, Air,
+    /// Stop, look at the next place, then jump. The hop holds where a missed jump ends,
+    /// and the number of the jump in `from`.
+    Aim,
+}
+
+/// A step: how long, where the feet are at its end, and the slab under them (0: none).
+/// The coins touched there are `f.way.near[from..to]`.
+@derive(Copy)
+pub struct Hop { pub what: Move, pub ms: i64, pub x: f64, pub y: f64, pub z: f64, pub slab: u64, pub from: u64, pub to: u64 }
+
+/// The same way at one speed and with one jump.
+pub struct Gait { pub speed: f64, pub jump: f64, pub legs: Vec<Vec<Hop>>, pub near: Vec<u64>, pub ms: i64, pub aims: i64,
+    /// Its jumps in order, and the studs that are walked.
+    pub leaps: Vec<Leap>, pub studs: f64 }
+
+@derive(Copy)
+struct Box { x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, slab: u64 }
+fn Box.top(b: Box) -> f64 { b.y + b.h }
+
+/// What a stage gives, or the arrival. `x`, `y`, `z` is where the kit puts who fell after it.
+pub struct Prize { pub name: str, pub gain: u64, pub money: u64, pub pad: Rock, pub x: f64, pub y: f64, pub z: f64 }
+
+pub struct Way {
+    pub stages: Vec<Prize>, pub start: Prize,
+    /// The arrival is the last of the stages.
+    pub arrival: bool,
+    pub coins: Vec<(f64, f64, f64)>,
+    /// Number of each slab that blinks, and its place.
+    pub slabs: Vec<(u64, Rock)>,
+    pub gaits: Vec<Gait>,
+    stops: Vec<Stop>,
+    sea: f64,
+    /// A map that turns or climbs, whose steps are made by a script: it is laid flat from
+    /// checkpoint to checkpoint. How many steps were supposed, and how many were read.
+    pub flat: bool, pub guessed: u64, pub met: u64,
+}
+
+pub fn Way.none() -> Way {
+    let nowhere = Prize { name: "", gain: 0, money: 0, pad: Rock { ore: 0, x: 0.0, z: 0.0, w: 0.0, d: 0.0 }, x: 0.0, y: 0.0, z: 0.0 }
+    Way { stages: [], start: nowhere, arrival: false, coins: [], slabs: [], gaits: [], stops: [], sea: 0.0, flat: false, guessed: 0, met: 0 }
+}
+
+// How many seconds in the air to land `up` studs higher, and a little less than never.
+fn airtime(jump: f64, up: f64) -> f64 {
+    let rest = std.num.max(jump * jump - 2.0 * GRAVITY * up, 0.0)
+    (jump + rest.sqrt()) / GRAVITY
+}
+
+fn prize_at(name: str, gain: u64, money: u64, b: Box) -> Prize { Prize { name: name.clone(), gain, money, pad: Rock { ore: 0, x: b.x, z: b.z, w: b.w, d: b.d }, x: b.x, y: b.top(), z: b.z } }
+
+/// The way of this fiche, for each speed and each jump that its shop sells.
+pub fn way_of(f: game.Fiche, files: Vec<game.File>) -> Way {
+    let out = Way.none()
+    let (grounds, traps) = (Vec.new<Box>(), Vec.new<Box>())
+    let pads = Map.new<str, Box>()
+    for line in text_of(files, "maps/Carte.scene").lines() {
+        let w = std.text.split_whitespace(line)
+        if w.len() != 8 { continue }
+        let b = Box { x: real(w[2]), y: real(w[3]), z: real(w[4]), w: real(w[5]) / 2.0, h: real(w[6]) / 2.0, d: real(w[7]) / 2.0, slab: 0 }
+        if w[1] == "Piece" { out.coins.push((b.x, b.y, b.z)); continue }
+        if w[1].starts_with("Piege_Mer") { out.sea = b.top(); continue }
+        if w[1].starts_with("Piege_") { traps.push(b); continue }
+        if w[1].starts_with("Clignote_") { b.slab = std.num.parse_u64(w[1][9..w[1].len()]) ?? 0; out.slabs.push((b.slab, Rock { ore: 0, x: b.x, z: b.z, w: b.w, d: b.d })) }
+        pads.insert(w[1].clone(), b)
+        // Islands and posts are beside the way.
+        if b.w >= 0.5 && b.d >= 1.0 { grounds.push(b) }
+    }
+    let nowhere = Box { x: 0.0, y: 0.0, z: 0.0, w: 0.0, h: 0.0, d: 0.0, slab: 0 }
+    out.start = prize_at("", 0, 0, pads.lookup("Depart") ?? nowhere)
+    for s in f.stages { out.stages.push(prize_at(s.name, s.gain.amount, money_at(f, s.gain.money), pads.lookup("Etape_${s.id}") ?? nowhere)) }
+    for s in f.ends { out.arrival = true; out.stages.push(prize_at(s.name, s.gain.amount, money_at(f, s.gain.money), pads.lookup("Arrivee") ?? nowhere)) }
+    let (speeds, jumps): (Vec<f64>, Vec<f64>) = ([WALK], [JUMP])
+    for a in f.articles {
+        if a.speed > 0 && !speeds.contains(a.speed.to_f64()) { speeds.push(a.speed.to_f64()) }
+        if a.jump > 0 && !jumps.contains(a.jump.to_f64()) { jumps.push(a.jump.to_f64()) }
+    }
+    out.stops = stops_of(out, grounds, traps)
+    let reached = false
+    for s in out.stops { if s.leg + 1 >= out.stages.len() { reached = true } }
+    if !reached { lay_flat(mut out, grounds, walks_of(f, files)) }
+    for speed in speeds { for jump in jumps { out.gaits.push(gait_of(out, speed, jump)) } }
+    out
+}
+
+/// What is touched between two checkpoints, as the plays of the game write it.
+fn walks_of(f: game.Fiche, files: Vec<game.File>) -> Vec<Vec<str>> {
+    let out = [Vec.new<str>() for _s in 0..f.stages.len() + f.ends.len()]
+    for file in files {
+        if !file.path.starts_with("play/") { continue }
+        let (leg, met) = (0u64, Vec.new<str>())
+        for line in file.text.lines() {
+            let w = std.text.split_whitespace(line)
+            if w.len() < 3 || w[0] != "touch" || leg >= out.len() { continue }
+            if (leg < f.stages.len() && w[2] == "Etape_${f.stages[leg].id}") || (leg >= f.stages.len() && w[2] == "Arrivee") {
+                if met.len() > out[leg].len() { out[leg] = met.clone() }
+                leg += 1
+                met = []
+            } else { met.push(w[2].clone()) }
+        }
+    }
+    out
+}
+
+/// The widest step of a hop that a player makes without thinking, and the highest.
+const EASY: f64 = 7.0
+const CLIMB: f64 = 4.0
+
+// A way that does not go down the z: the same checkpoints, heights and lengths, put one
+// after the other. Between them, what the plays touch, or else steps that a player can do.
+fn lay_flat(mut w: Way, grounds: Vec<Box>, walks: Vec<Vec<str>>) {
+    w.flat = true
+    w.stops = []
+    let coins = w.coins.clone()
+    let (z, x0, y0, z0) = (0.0f64, w.start.x, w.start.y, w.start.z)
+    let pad = Box { x: 0.0, y: y0 - 0.5, z: 0.0, w: std.num.max(w.start.pad.w, 2.0), h: 0.5, d: std.num.max(w.start.pad.d, 2.0), slab: 0 }
+    w.start.x = 0.0; w.start.z = 0.0; w.start.pad = Rock { ore: 0, x: 0.0, z: 0.0, w: pad.w, d: pad.d }
+    w.stops.push(Stop { ground: pad, from: 0.0, to: -pad.d, leg: 0, trap: .None })
+    w.sea = y0 - 25.0
+    let last = pad.d
+    for n in 0..w.stages.len() {
+        let (x1, y1, z1) = (w.stages[n].x, w.stages[n].y, w.stages[n].z)
+        let (half_w, half_d) = (std.num.max(w.stages[n].pad.w, 1.0), std.num.max(w.stages[n].pad.d, 1.0))
+        let (long, rise) = (flat_of(x1 - x0, z1 - z0), y1 - y0)
+        // What stands between them, on the map: known by its name in a play.
+        let steps: u64 = 0
+        let hole = std.num.max(long - last - half_d, 0.0)
+        let least = std.num.max(std.num.max((hole / EASY).ceil().to_u64(), (std.num.max(rise, 0.0) / CLIMB).ceil().to_u64()), 1) - 1
+        // Fewer in a play than a jump can do: one of them carries the player.
+        w.met += walks[n].len()
+        steps = std.num.max(walks[n].len(), least)
+        w.guessed += steps - walks[n].len()
+        let slabs = [w.slabs[i].0 for i in 0..w.slabs.len() if walks[n].contains("Clignote_${w.slabs[i].0}")]
+        let seen: u64 = 0
+        let room = long / (steps + 1).to_f64()
+        for i in 1..steps + 1 {
+            let part = i.to_f64() / (steps + 1).to_f64()
+            let d = std.num.min(3.0, std.num.max((room - 1.5) / 2.0, 0.6))
+            let b = Box { x: 0.0, y: y0 + rise * part - 0.5, z: z - long * part, w: 3.0, h: 0.5, d, slab: 0 }
+            if seen < slabs.len() { b.slab = slabs[seen]; seen += 1 }
+            w.stops.push(Stop { ground: b, from: b.z + b.d, to: b.z - b.d, leg: n, trap: .Some(y0 - 25.0) })
+            for c in 0..coins.len() { if near_part(coins[c], (x0, y0, z0), (x1, y1, z1), part, 0.5 / (steps + 1).to_f64()) { w.coins[c] = (0.0, b.top() + 2.5, b.z) } }
+        }
+        z -= long
+        let b = Box { x: 0.0, y: y1 - 0.5, z, w: half_w, h: 0.5, d: half_d, slab: 0 }
+        w.stops.push(Stop { ground: b, from: z + b.d, to: z + b.d - 1.0, leg: n, trap: .Some(y0 - 25.0) })
+        w.stops.push(Stop { ground: b, from: z + b.d - 1.0, to: z - b.d, leg: n + 1, trap: .None })
+        for c in 0..coins.len() { if near_part(coins[c], (x0, y0, z0), (x1, y1, z1), 1.0, 0.5 / (steps + 1).to_f64()) { w.coins[c] = (0.0, y1 + 2.5, z + b.d - 1.0) } }
+        w.stages[n].x = 0.0; w.stages[n].z = z; w.stages[n].pad = Rock { ore: 0, x: 0.0, z, w: b.w, d: b.d }
+        x0 = x1; y0 = y1; z0 = z1
+        last = half_d
+    }
+    let _ = grounds
+}
+
+// Is this coin on this part of the way between two checkpoints?
+fn near_part(c: (f64, f64, f64), a: (f64, f64, f64), b: (f64, f64, f64), part: f64, half: f64) -> bool {
+    let (wx, wy, wz) = (b.0 - a.0, b.1 - a.1, b.2 - a.2)
+    let all = wx * wx + wy * wy + wz * wz
+    if all < 1.0 { return false }
+    let at = ((c.0 - a.0) * wx + (c.1 - a.1) * wy + (c.2 - a.2) * wz) / all
+    // A way around a tower leaves its straight line: as far as it is long.
+    (at - part).abs() <= half && apart(c.0, c.1, c.2, a.0 + wx * at, a.1 + wy * at, a.2 + wz * at) <= all.sqrt() * 0.6
+}
+
+/// A place where one stands: it is entered at `from` and left at `to`, going down the z.
+@derive(Copy)
+struct Stop { ground: Box, from: f64, to: f64, leg: u64,
+    /// The trap between it and the place before, by its top. Without any, the sea.
+    trap: Option<f64> }
+
+// One walks towards -z, always on the highest ground that one can reach.
+fn stops_of(w: Way, grounds: Vec<Box>, traps: Vec<Box>) -> Vec<Stop> {
+    let out = Vec.new<Stop>()
+    let (x, y, z) = (w.start.x, w.start.y, w.start.z)
+    let last = w.stages[w.stages.len() - 1]
+    let leg: u64 = 0
+    let (on, trap): (Option<Box>, Option<f64>) = (.None, .None)
+    let air = false
+    let end = last.pad.z + last.pad.d - 1.0
+    while z >= end {
+        let best: Option<Box> = .None
+        let burns = false
+        for t in traps { if (z - t.z).abs() <= t.d + 0.8 && (x - t.x).abs() <= t.w + 1.0 { burns = true; trap = .Some(t.top()) } }
+        if !burns {
+            for b in grounds {
+                if (z - b.z).abs() > b.d || (x - b.x).abs() > b.w + 7.0 { continue }
+                let rise = b.top() - y
+                if rise > 4.6 || rise < -8.0 { continue }
+                if best is .Some(a) { if b.top() <= a.top() { continue } }
+                best = .Some(b)
+            }
+        }
+        match best {
+            .None => { air = true },
+            .Some(b) => {
+                let same = match on { .Some(a) => !air && (b.top() - a.top()).abs() < KNEE && (b.x - a.x).abs() < a.w + b.w, .None => false }
+                if same {
+                    // The top of a step, or the pad after the last one: the same walk.
+                    let n = out.len() - 1
+                    out[n].to = z
+                    if b.w >= out[n].ground.w || b.top() > out[n].ground.top() { out[n].ground = Box { x: b.x, w: b.w, slab: b.slab, ..b } }
+                } else { out.push(Stop { ground: b, from: z, to: z, leg, trap }) }
+                x = b.x
+                y = b.top()
+                on = .Some(b)
+                air = false
+                trap = .None
+                // The next leg starts on the pad of this one.
+                if leg < w.stages.len() && z <= w.stages[leg].pad.z + w.stages[leg].pad.d - 1.0 && (b.x - w.stages[leg].pad.x).abs() < 0.1 && (b.top() - w.stages[leg].y).abs() < 1.0 {
+                    leg += 1
+                    out.push(Stop { ground: b, from: z, to: z, leg, trap: .None })
+                }
+            },
+        }
+        z -= 0.1
+    }
+    out
+}
+
+fn gait_of(w: Way, speed: f64, jump: f64) -> Gait {
+    let stops = w.stops
+    let out = Gait { speed, jump, legs: [Vec.new<Hop>() for _s in w.stages], near: [], ms: 0, aims: 0, leaps: [], studs: 0.0 }
+    let (x, y, z) = (w.start.x, w.start.y, w.start.z)
+    for n in 0..stops.len() {
+        let s = stops[n]
+        if s.leg >= w.stages.len() { break }
+        let g = s.ground
+        let top = g.top()
+        let room = std.num.max(g.w - 1.0, 0.0)
+        // To this place: on foot when it touches the one before.
+        if n > 0 && s.leg == stops[n - 1].leg {
+            let to_x = std.num.clamp(x, g.x - room, g.x + room)
+            let to_z = std.num.max(s.from - 0.4, s.to)
+            let seconds = airtime(jump, top - y)
+            let number = out.leaps.len()
+            let (hole, aside) = (z - s.from, to_x - x)
+            // A checkpoint is cut in two: where a stage ends, and where the next begins.
+            let end = if n + 1 == stops.len() { std.num.min(g.z - g.d, s.to) } else if stops[n + 1].leg != s.leg { stops[n + 1].to } else { s.to }
+            out.leaps.push(Leap { leg: s.leg, need: (hole * hole + aside * aside).sqrt(), rise: top - y, wide: g.w, deep: s.from - end, blinks: g.slab > 0 })
+            out.aims += 1
+            // Who misses ends in the middle, in the trap or in the sea.
+            let (fx, fz) = ((x + to_x) / 2.0, (z + to_z) / 2.0)
+            let low = s.trap ?? w.sea
+            out.legs[s.leg].push(Hop { what: .Aim, ms: (airtime(jump, low - y) * 1000.0).ceil().to_i64(), x: fx, y: low, z: fz, slab: 0, from: number, to: number })
+            out.step(w, s.leg, .Air, (x, y, z), (to_x, top, to_z), seconds, g.slab)
+            x = to_x
+            z = to_z
+        }
+        y = top
+        // Along it, then to its edge.
+        let edge = if n + 1 < stops.len() && stops[n + 1].leg == s.leg { std.num.min(s.to + 0.3, z) } else { std.num.min(s.to, z) }
+        let to_x = std.num.clamp(x, g.x - room, g.x + room)
+        let far = ((to_x - x) * (to_x - x) + (edge - z) * (edge - z)).sqrt()
+        if far > 0.01 { out.studs += far; out.step(w, s.leg, .Walk, (x, y, z), (to_x, y, edge), far / speed, g.slab) }
+        x = to_x
+        z = edge
+    }
+    for leg in out.legs { for h in leg { if h.what != .Aim { out.ms += h.ms } } }
+    out
+}
+
+// Cut in tenths of a second.
+fn Gait.step(mut g: Gait, w: Way, leg: u64, what: Move, a: (f64, f64, f64), b: (f64, f64, f64), seconds: f64, slab: u64) {
+    let long = std.num.max((seconds * 1000.0).ceil().to_i64(), 1)
+    let at: i64 = 0
+    while at < long {
+        let ms = std.num.min(long - at, 100)
+        at += ms
+        let part = at.to_f64() / long.to_f64()
+        let t = at.to_f64() / 1000.0
+        let (x, z) = (a.0 + (b.0 - a.0) * part, a.2 + (b.2 - a.2) * part)
+        let y = if at == long { b.1 } else if what == .Air { a.1 + g.jump * t - GRAVITY / 2.0 * t * t } else { a.1 }
+        let from = g.near.len()
+        // A body is two studs wide and five high.
+        for i in 0..w.coins.len() {
+            let (cx, cy, cz) = w.coins[i]
+            if (x - cx).abs() <= 1.9 && (z - cz).abs() <= 1.5 && (y + 2.5 - cy).abs() <= 3.4 { g.near.push(i) }
+        }
+        g.legs[leg].push(Hop { what, ms, x, y, z, slab: if what == .Air && at < long { 0 } else { slab }, from, to: g.near.len() })
+    }
+}
+
+/// What the player did, step by step, for the real game to do again, and the coins
+/// that the body touches at the end of the step.
+pub struct Trace { pub ms: i64, pub x: f64, pub y: f64, pub z: f64, pub slab: u64 = 0, pub coins: Vec<u64> = [],
+    /// Fight: the key is pressed at the end of the step, or this chest is touched.
+    pub press: bool = false, pub chest: i64 = -1 }
+
+// The steps that this speed and this jump give, when the shop alone gives them.
+fn gait_at(f: Field, speed: f64, jump: f64) -> Option<u64> {
+    for i in 0..f.way.gaits.len() { if f.way.gaits[i].speed == speed && f.way.gaits[i].jump == jump { return .Some(i) } }
+    .None
+}
+// Another speed or another jump: with levels, no list could hold them all.
+fn Life.refit(mut l: Life, f: Field) {
+    if f.sort != .Obby { return }
+    let (speed, jump) = (l.speed(f), l.jump(f))
+    l.own = if gait_at(f, speed, jump).is_some() { .None } else { .Some(gait_of(f.way, speed, jump)) }
+}
+fn Life.jump(l: Life, f: Field) -> f64 {
+    let out: u64 = 0
+    for i in 0..f.goods.len() { if l.owned[i] { out = std.num.max(out, f.goods[i].jump) } }
+    (if out > 0 { out.to_f64() } else { JUMP }) + l.extra.jump
+}
+
+/// What the whole way gives in a second. Falls are those of this player.
+fn way_rate(f: Field, who: Profile, p: Power, money: u64) -> f64 {
+    let g = f.way.gaits[gait_at(f, p.speed, p.jump) ?? 0]
+    let sum = 0.0
+    for s in f.way.stages { if s.money == money { sum += s.gain.to_f64() } }
+    if money == 0 { sum = (sum + (f.way.coins.len() * f.rules.coin).to_f64()) * p.bonus }
+    let (falls, all) = (0.0f64, g.ms.to_f64())
+    if g.speed != p.speed || g.jump != p.jump { all = g.studs / p.speed * 1000.0; for j in g.leaps { all += airtime(p.jump, j.rise) * 1000.0 } }
+    for j in g.leaps { falls += j.odds(f, who, p.speed, p.jump) }
+    let time = all + (g.aims * who.look + who.look).to_f64() + falls * (1000.0 + all / f.way.stages.len().to_f64() / 2.0)
+    sum * 1000.0 / time
+}
+
+// Is this slab there during all this time, in milliseconds of the visit?
+fn Field.holds(f: Field, slab: u64, from: i64, long: i64) -> bool {
+    if slab == 0 { return true }
+    let turn = (f.rules.on + f.rules.off)
+    // As the kit writes it: each one a third of a turn after the one before it.
+    let now = (from + BEFORE).to_f64() / 1000.0
+    let at = now + turn - (slab % 3).to_f64() * turn / 3.0
+    at -= (at / turn).floor() * turn
+    at + long.to_f64() / 1000.0 + SPARE <= f.rules.on && at >= SPARE
+}
+
+// The slabs after this jump, up to three: when it can be made without falling later.
+fn Life.clear(l: Life, f: Field, leg: Vec<Hop>, aim: u64, at: i64, deep: u64) -> bool {
+    let (i, air) = (aim + 1, 0i64)
+    while i < leg.len() && leg[i].what == .Air { air += leg[i].ms; i += 1 }
+    let slab = leg[i - 1].slab
+    if slab == 0 { return true }
+    let stay = l.who.look / HASTE
+    while i < leg.len() && leg[i].what == .Walk { stay += leg[i].ms; i += 1 }
+    if !f.holds(slab, at + air, stay) { return false }
+    if deep == 0 || i >= leg.len() { return true }
+    let more: i64 = 0
+    while f.holds(slab, at + air, stay + more) {
+        if l.clear(f, leg, i, at + air + stay + more, deep - 1) { return true }
+        more += 100
+    }
+    false
+}
+
+/// From the last checkpoint to the next one, or until a fall. Two turns of the slabs
+/// are enough to see a way; who sees none jumps, and falls.
+fn Life.climb(mut l: Life, f: Field) -> bool {
+    if l.done {
+        // Again, from the start.
+        l.now += l.who.look
+        l.done = false
+        l.stage = 0
+        l.fresh_start = true
+        l.did(.Again)
+        return true
+    }
+    let (speed, jump) = (l.speed(f), l.jump(f))
+    let at = gait_at(f, speed, jump) ?? 0
+    let leg = if l.own is .Some(one) { one.legs[l.stage].clone() } else { f.way.gaits[at].legs[l.stage].clone() }
+    let steps = Vec.new<Trace>()
+    let pad = if l.stage == 0 { f.way.start } else { f.way.stages[l.stage - 1] }
+    let (x, y, z) = (pad.x, pad.y, pad.z)
+    let i: u64 = 0
+    let under: u64 = 0
+    // Put back by the kit: on the middle of the checkpoint, not at its edge.
+    if l.fresh_start { while i < leg.len() && leg[i].what == .Walk && leg[i].z > pad.z { i += 1 } }
+    while i < leg.len() {
+        if l.now > l.end { l.morning(f); return true }
+        let h = leg[i]
+        if h.what == .Aim {
+            let look = if under == 0 { l.who.look } else { l.who.look / HASTE }
+            let wait = look
+            let most = ((f.rules.on + f.rules.off) * 2000.0).to_i64()
+            let ok = false
+            while wait < most + look {
+                if l.clear(f, leg, i, l.now + wait, 2) { ok = true; break }
+                // The slab under the player goes too.
+                if under > 0 && !f.holds(under, l.now, wait + 50) { break }
+                wait += 50
+            }
+            if !ok { wait = look }
+            l.now += wait
+            if l.told { steps.push(Trace { ms: wait, x, y, z, slab: under }) }
+            l.luck = (l.luck * 1103515245 + 12345) % 2147483648
+            if !ok || l.luck.to_f64() / 2147483648.0 < f.way.gaits[0].leaps[h.from].odds(f, l.who, speed, jump) {
+                l.now += h.ms + BACK
+                if l.told { steps.push(Trace { ms: h.ms, x: h.x, y: h.y, z: h.z }) }
+                l.fresh_start = true
+                l.falls += 1
+                l.did(.Climb { stage: l.stage, fell: true })
+                l.keep(steps)
+                return true
+            }
+            i += 1
+            continue
+        }
+        l.now += h.ms
+        x = h.x; y = h.y; z = h.z
+        under = h.slab
+        if l.told { steps.push(Trace { ms: h.ms, x, y, z, slab: h.slab, coins: [l.near_coin(f, at, k) for k in h.from..h.to] }) }
+        for k in h.from..h.to { l.pick(f, l.near_coin(f, at, k)) }
+        i += 1
+    }
+    let s = f.way.stages[l.stage]
+    l.stage += 1
+    l.fresh_start = false
+    let _ = l.earn(f, s.money, s.gain)
+    let end = l.stage == f.way.stages.len()
+    if !(end && f.way.arrival) { l.progress(f, "stage", 1, "") }
+    if end { l.done = true; l.progress(f, "finish", 1, "") }
+    l.did(.Climb { stage: l.stage - 1, fell: false })
+    l.keep(steps)
+    true
+}
+
+fn Life.near_coin(l: Life, f: Field, at: u64, k: u64) -> u64 { if l.own is .Some(one) { one.near[k] } else { f.way.gaits[at].near[k] } }
+
+// The steps of the act that was just told.
+fn Life.keep(mut l: Life, steps: Vec<Trace>) { if l.told { let n = l.acts.len() - 1; l.acts[n].steps = steps.clone() } }
+
+/// A coin of the map: it comes back after a while, and nobody has it at that very instant.
+fn Life.pick(mut l: Life, f: Field, coin: u64) {
+    if l.coins[coin] >= l.now { return }
+    l.coins[coin] = l.now + f.rules.again
+    let _ = l.earn(f, 0, f.rules.coin)
+}

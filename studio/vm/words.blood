@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The words of the source, for what the tree does not say: the line of a method
+//! in a long chain, and the errors in the words of the official compiler, which
+//! `sim.repair` reads.
+namespace vm
+
+priv const W_NAME: u8 = 1
+priv const W_TEXT: u8 = 2
+priv const W_SIGN: u8 = 3
+
+/// `col` counts bytes from the start of the line, from 1.
+@derive(Copy)
+priv struct Word { kind: u8, start: u64, end: u64, line: u64, col: u64 }
+
+priv fn words_of(b: [u8]) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let braces: Vec<bool> = []
+    let i: u64 = 0
+    let line: u64 = 1
+    let first: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 10 { line += 1; i += 1; first = i; continue }
+        if is_space(c) { i += 1; continue }
+        let start = i
+        let kind = W_SIGN
+        let inside = c == 125 && braces.len() > 0 && (braces.try_pop() ?? false)
+        if c == 45 && peek(b, i + 1) == 45 {
+            let end = long_end(b, i + 2)
+            if end == 0 { while i < b.len() && b[i] != 10 { i += 1 }; continue }
+            for j in i..end { if b[j] == 10 { line += 1; first = j + 1 } }
+            i = end
+            continue
+        }
+        if name_byte(c) || is_digit(c) || c == 46 && is_digit(peek(b, i + 1)) {
+            kind = if is_digit(c) || c == 46 { W_SIGN } else { W_NAME }
+            i += 1
+            while name_byte(peek(b, i)) || is_digit(peek(b, i)) || kind == W_SIGN && (peek(b, i) == 46 || (peek(b, i) == 43 || peek(b, i) == 45) && b[i - 1] | 32 == 101 && peek(b, start + 1) | 32 != 120) { i += 1 }
+        } else if c == 34 || c == 39 || c == 96 || inside {
+            kind = W_TEXT
+            i += 1
+            while i < b.len() && b[i] != 10 {
+                let d = b[i]
+                i += if d == 92 { 2 } else { 1 }
+                if d == c && c != 125 || inside && d == 96 { break }
+                if d == 123 && (c == 96 || inside) { braces.push(true); break }
+            }
+            i = std.num.min(i, b.len())
+        } else if c == 91 && long_end(b, i) > 0 { kind = W_TEXT; i = long_end(b, i) }
+        else {
+            if c == 123 && braces.len() > 0 { braces.push(false) }
+            let n = peek(b, i + 1)
+            i += 1
+            if c == 46 && n == 46 { i += if peek(b, i + 1) == 46 || peek(b, i + 1) == 61 { 2 } else { 1 } }
+            else if c == 47 && n == 47 { i += if peek(b, i + 1) == 61 { 2 } else { 1 } }
+            else if c == 58 && n == 58 || c == 45 && n == 62 { i += 1 }
+            else if n == 61 && (c == 61 || c == 60 || c == 62 || c == 126 || c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 94) { i += 1 }
+        }
+        out.push(Word { kind, start, end: i, line, col: start - first + 1 })
+        for j in start..i { if b[j] == 10 { line += 1; first = j + 1 } }
+    }
+    out
+}
+
+priv fn name_byte(c: u8) -> bool { c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 }
+
+/// Is there a line that starts with `:name`?
+priv fn has_chains(b: [u8]) -> bool {
+    let fresh = true
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == 10 { fresh = true; continue }
+        if fresh && c == 58 && name_byte(peek(b, i + 1)) { return true }
+        if !is_space(c) { fresh = false }
+    }
+    false
+}
+
+/// Give each call of a method the line of its name, instead of the line where
+/// the whole chain starts.
+priv fn place_methods(mut t: convert.Tree, b: [u8]) {
+    if !has_chains(b) { return }
+    let w = words_of(b)
+    let at: u64 = 0
+    let order: Vec<u64> = []
+    methods_in(t, t.root, mut order)
+    for id in order {
+        let name: [u8] = t.nodes[id].text
+        while at + 1 < w.len() {
+            at += 1
+            if w[at].kind == W_NAME && b[w[at - 1].start] == 58 && w[at - 1].end - w[at - 1].start == 1 && same_bytes(b[w[at].start..w[at].end], name) { break }
+        }
+        if at + 1 < w.len() { t.nodes[id].line = w[at].line }
+    }
+}
+
+/// The calls of methods, in the order of their names in the source.
+priv fn methods_in(t: convert.Tree, id: u64, mut out: Vec<u64>) {
+    let node = t.nodes[id]
+    if node.kind != .Method { for kid in node.kids { methods_in(t, kid, mut out) }; return }
+    methods_in(t, node.kids[0], mut out)
+    out.push(id)
+    for i in 1..node.kids.len() { methods_in(t, node.kids[i], mut out) }
+}
+
+/// `coroutine.wrap(function() … end)()`: the second call is on the line of its
+/// `)`, which the tree does not say. It is kept in the note of what is called, for
+/// `end_line`. Nothing changes if the source has not as many places as the tree.
+priv fn place_ends(mut t: convert.Tree, b: [u8]) {
+    let lines: Vec<u64> = []
+    let line: u64 = 1
+    let counted: u64 = 0
+    let next = b.find_byte(0, b.len(), 41u8)
+    while next < b.len() {
+        let i = next
+        next = b.find_byte(i + 1, b.len(), 41u8)
+        if !opens_call(next_sign(b, i + 1)) { continue }
+        for c in b[counted..i] { if c == 10 { line += 1 } }
+        counted = i
+        let at = i
+        while at > 0 && (is_space(b[at - 1]) || b[at - 1] == 10) { at -= 1 }
+        if at >= 3 && b[at - 3] == 101 && b[at - 2] == 110 && b[at - 1] == 100 && !(at > 3 && (name_byte(b[at - 4]) || is_digit(b[at - 4]))) { lines.push(line) }
+    }
+    if lines.len() == 0 { return }
+    // What is called just after `end)`. A node is made once it is read: their numbers
+    // are in the order of the source.
+    let calls: Vec<u64> = []
+    for id in 0..t.nodes.len() {
+        if t.nodes[id].kind != .Call { continue }
+        let called = t.nodes[id].kids[0]
+        if !(t.nodes[called].kind is .Call | .Method | .Paren) || t.nodes[called].kids.len() == 0 { continue }
+        if t.nodes[t.nodes[called].kids[t.nodes[called].kids.len() - 1]].kind == .Func { calls.push(called) }
+    }
+    if calls.len() != lines.len() {
+        // Some were in a text or around a comment: read the words.
+        lines.clear()
+        let w = words_of(b)
+        for i in 1..w.len() {
+            if i + 1 < w.len() && b[w[i].start] == 41 && w[i].kind == W_SIGN && w[i - 1].kind == W_NAME && same_bytes(b[w[i - 1].start..w[i - 1].end], "end") && opens_call(b[w[i + 1].start]) { lines.push(w[i].line) }
+        }
+    }
+    if calls.len() == lines.len() { for i in 0..calls.len() { t.nodes[calls[i]].note = "${lines[i]}" } }
+}
+
+priv fn opens_call(c: u8) -> bool { c == 40 || c == 34 || c == 39 || c == 123 }
+
+priv fn next_sign(b: [u8], from: u64) -> u8 {
+    let at = from
+    while at < b.len() && (is_space(b[at]) || b[at] == 10) { at += 1 }
+    peek(b, at)
+}
+
+// ---- Errors ----
+
+/// The word between the first two backquotes after `from`.
+priv fn backquoted(s: str, from: u64) -> (str, u64) {
+    let a = s.find_from("`", from) ?? s.len()
+    if a >= s.len() { return ("", s.len()) }
+    // The word itself can be a backquote or start with one.
+    let b = s.find_from("`", a + 1) ?? s.len()
+    if b == a + 1 || s.ends_with("`") && s[a + 1..s.len() - 1].contains("`") && b + 1 < s.len() && s.byte(b + 1) != 32 && s.byte(b + 1) != 44 { b = s.len() - 1 }
+    (s[a + 1..b].clone(), b + 1)
+}
+
+priv fn shown_word(w: str) -> str {
+    let b: [u8] = w
+    let c = peek(b, 0)
+    if c == 34 || c == 39 { return "\"${w[1..w.len() - (if w.len() > 1 && b[w.len() - 1] == c { 1 } else { 0 })]}\"" }
+    if c == 91 && long_end(b, 0) > 0 { let n = 2; return "\"${w[n..w.len() - n]}\"" }
+    if c == 96 || c == 125 && w.len() > 1 { return w.clone() }
+    "'$w'"
+}
+
+/// The reason of the reader of trees, said as the official compiler does.
+priv fn official_words(reason: str, line: u64, b: [u8]) -> str {
+    match reason {
+        "this comment is never closed" => return "Expected identifier when parsing expression, got unfinished comment",
+        "this string is never closed" => return if in_interpolated(b, line) { "Malformed interpolated string; did you forget to add a '`'?" } else { "Malformed string; did you forget to finish it?" },
+        "two braces in an interpolated string: write \\{" => return "Double braces are not permitted within interpolated strings; did you mean '\\{'?",
+        "the braces of this string are empty" => return "Malformed interpolated string, expected expression inside '{}'",
+        "`break` is not inside a loop" => return "break statement must be inside a loop",
+        "`continue` is not inside a loop" => return "continue statement must be inside a loop",
+        "an instruction must be an assignment or a call" => return "Incomplete statement: expected assignment or a function call",
+        "only a variable or a field can be assigned" => return "Assigned expression must be a variable or a field",
+        "`...` is outside a function that takes it" => return "Cannot use '...' outside of a vararg function",
+        "a wrong escape after `\\` in this string" => return "String literal contains malformed escape sequence",
+        "the result of a function is written after `:`" => return "Function return type annotations are written after ':' instead of '->'",
+        "several result types need parentheses" => return "Expected a statement, got ','; did you forget to wrap the list of return types in parentheses?",
+        "this `(` could continue the line above: put a `;` between them" => return "Ambiguous syntax: this looks like an argument list for a function call, but could also be a start of new statement; use ';' to separate statements",
+        "this long string does not start with [[ or [=[" => return "Malformed string; did you forget to finish it?",
+        "a `const` needs its value" => return "Missing initializer in const declaration",
+        "an attribute without a name" => return "Attribute name is missing",
+        "a list of attributes without any" => return "Attribute list cannot be empty",
+        "the arguments of an attribute must be plain values" => return "Only literals can be passed as arguments for attributes",
+        _ => ()
+    }
+    if reason.starts_with("more than ") && reason.contains(" levels inside each other in this ") {
+        let part = reason[(reason.find(" in this ") ?? 0) + 9..reason.len()].clone()
+        return "Exceeded allowed recursion depth; simplify your $part to make the code compile"
+    }
+    if reason.starts_with("the attribute `") {
+        let (name, _) = backquoted(reason, 0)
+        return if reason.ends_with("twice") { "Cannot duplicate attribute '$name'" } else { "Invalid attribute '$name'" }
+    }
+    if reason.ends_with("is not a number") { return "Malformed number" }
+    if !reason.starts_with("expected ") { return reason.clone() }
+    let got = "<eof>"
+    let word = ""
+    let cut_ = reason.len()
+    if reason.ends_with(", but the script ends") { cut_ = reason.len() - 21 }
+    else {
+        let at = reason.find(", not `") ?? reason.len()
+        // The last one: the expected words can hold a comma.
+        cut_ = at
+        if at < reason.len() { word = reason[at + 7..reason.len() - 1].clone(); got = shown_word(word) }
+    }
+    let what = reason[9..cut_].clone()
+    let w = words_of(b)
+    let end = error_word(w, b, line, word, what.starts_with("`end`") || what.starts_with("`until`"))
+    if what.contains(" to close `") && what.contains(" of line ") {
+        let close_ = what.find(" to close `") ?? 0
+        let need = if what.starts_with("`,` or `}`") { "}" } else { backquoted(what[0..close_], 0).0 }
+        if need == "}" && what.starts_with("`,`") && end < w.len() {
+            // Something that starts another element: the comma is missing.
+            let c = b[w[end].start]
+            if c == 91 && w[end].kind == W_SIGN || w[end].kind == W_NAME && !is_keyword(word) { return "Expected ',' after table constructor element" }
+        }
+        let (opener, _) = backquoted(what, close_)
+        // The official compiler names the word before the block.
+        if opener == "for" || opener == "while" { opener = "do" }
+        let from = std.num.parse_u64(what[(what.find(" of line ") ?? 0) + 9..what.len()]) ?? line
+        let more_ = if need == "end" || need == "until" { suspect(w, b, end, from) } else { "" }
+        if from == line {
+            let col = if need == "end" || need == "until" { block_column(w, b, line, opener, end) } else { bracket_column(w, b, line, opener, word) }
+            return "Expected '$need' (to close '$opener' at column $col), got $got$more_"
+        }
+        return "Expected '$need' (to close '$opener' at line $from), got $got$more_"
+    }
+    if what == "an instruction" && (word == "end" || word == "else" || word == "elseif" || word == "until") { return "Expected <eof>, got $got" }
+    if what == "a value" && word == ")" && end > 0 && end < w.len() { if word_is(b, w[end - 1], ",") { return "Expected expression after ',' but got ')' instead" } }
+    match what {
+        "a value" | "an instruction" => "Expected identifier when parsing expression, got $got",
+        "a variable name" => "Expected identifier when parsing variable name, got $got",
+        "the name of the function" => "Expected identifier when parsing ${if end > 1 && end <= w.len() && (word_is(b, w[end - 2], "local") || word_is(b, w[end - 2], "const")) { "variable name" } else { "function name" }}, got $got",
+        "a field name" => if in_function_name(w, b, end) { "Expected identifier when parsing field name, got $got" } else { "Expected identifier, got $got" },
+        "a method name" => "Expected identifier when parsing method name, got $got",
+        "a type name" => "Expected identifier when parsing type name, got $got",
+        "the name of the type function" => "Expected identifier when parsing type function name, got $got",
+        "a key" => "Expected identifier when parsing table field, got $got",
+        "`then`" => "Expected 'then' when parsing ${if in_value(w, b, end) { "if then else expression" } else { "if statement" }}, got $got",
+        "`else`" => "Expected 'else' when parsing if then else expression, got $got",
+        "`do`" => "Expected 'do' when parsing ${if last_loop(w, b, end) == "while" { "while loop" } else { "for loop" }}, got $got",
+        "`=`" => "Expected '=' when parsing ${if in_table(w, b, end) { "table field" } else { "assignment" }}, got $got",
+        "`=` or `in`" => "Expected 'in' when parsing for loop, got $got",
+        "`,` and the end of the range" => "Expected ',' when parsing index range, got $got",
+        "`(`" => "Expected '(' when parsing function, got $got",
+        "`:`" => "Expected ':' when parsing table field, got $got",
+        "`->`" => "Expected '->' when parsing function type, got $got",
+        "the arguments of the call" => "Expected '(', '{' or <string> when parsing function call, got $got",
+        "`function` after an attribute" => "Expected 'function' after local declaration with attribute, but got $got instead",
+        "a function after an attribute" => "Expected 'function', 'local function', 'const function', 'declare function' or a function type declaration after attribute, but got $got instead",
+        "the name of an attribute" => "Expected identifier when parsing attribute name, got $got",
+        "`}` to close the value inside the string" => "Malformed interpolated string, got $got",
+        "a type" => "Expected type, got $got",
+        _ => if what.starts_with("`") { "Expected '${backquoted(what, 0).0}', got $got" } else { reason.clone() }
+    }
+}
+
+priv fn word_is(b: [u8], w: Word, s: str) -> bool { same_bytes(b[w.start..w.end], s) }
+
+priv fn is_keyword(s: str) -> bool {
+    for k in ["and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"] { if k == s { return true } }
+    false
+}
+
+/// The index of the word where the reader stopped: on this line, and closing
+/// what was not open if there are several.
+priv fn error_word(w: Vec<Word>, b: [u8], line: u64, word: str, late: bool) -> u64 {
+    if word.is_empty() { return w.len() }
+    let found = w.len()
+    for i in 0..w.len() {
+        if w[i].line != line { continue }
+        if !starts_at(b, w[i].start, std.bytes.of_str(word)) { continue }
+        if found == w.len() || late { found = i }
+        if late { continue }
+        if word == ")" || word == "]" || word == "}" || word == "end" { if !open_before(w, b, i) { return i } } else { return i }
+    }
+    found
+}
+
+priv fn pair(b: [u8], w: Word) -> i64 {
+    if w.end - w.start != 1 { return 0 }
+    match b[w.start] { 40 => 1, 41 => -1, 91 => 2, 93 => -2, 123 => 3, 125 => -3, _ => 0 }
+}
+
+/// Is the closing word at `i` the right one for the last bracket still open?
+priv fn open_before(w: Vec<Word>, b: [u8], i: u64) -> bool {
+    let stack_: Vec<i64> = []
+    for j in 0..i {
+        let p = pair(b, w[j])
+        if p > 0 { stack_.push(p) } else if p < 0 { let _ = stack_.try_pop() }
+    }
+    let p = pair(b, w[i])
+    p < 0 && stack_.len() > 0 && stack_[stack_.len() - 1] == -p
+}
+
+priv fn block_column(w: Vec<Word>, b: [u8], line: u64, opener: str, end: u64) -> u64 {
+    let col: u64 = 1
+    for i in 0..std.num.min(end, w.len()) {
+        if w[i].line != line || !word_is(b, w[i], opener) { continue }
+        col = if opener == "function" && i > 0 && word_is(b, w[i - 1], "local") { w[i - 1].col } else { w[i].col }
+    }
+    col
+}
+
+/// The bracket still open at the first `word` of the line where it is the last one.
+priv fn bracket_column(w: Vec<Word>, b: [u8], line: u64, opener: str, word: str) -> u64 {
+    let stack_: Vec<u64> = []
+    let want = std.bytes.of_str(word)
+    for i in 0..w.len() {
+        if w[i].line > line { break }
+        if w[i].line == line && stack_.len() > 0 && !word.is_empty() && starts_at(b, w[i].start, want) {
+            let top = w[stack_[stack_.len() - 1]]
+            if top.line == line && word_is(b, top, opener) && pair(b, top) != -pair(b, w[i]) { return top.col }
+        }
+        let p = pair(b, w[i])
+        if p > 0 { stack_.push(i) } else if p < 0 { let _ = stack_.try_pop() }
+    }
+    if stack_.len() > 0 { w[stack_[stack_.len() - 1]].col } else { 1 }
+}
+
+priv fn in_interpolated(b: [u8], line: u64) -> bool {
+    let at: u64 = 1
+    let ticks: u64 = 0
+    for c in b { if c == 10 { at += 1 } else if at == line && c == 96 { ticks += 1 } }
+    ticks % 2 == 1
+}
+
+priv fn in_function_name(w: Vec<Word>, b: [u8], end: u64) -> bool {
+    let i = std.num.min(end, w.len())
+    while i > 0 { i -= 1; if w[i].kind == W_NAME { if word_is(b, w[i], "function") { return true }; if i > 0 && pair(b, w[i - 1]) != 0 { return false } } else if b[w[i].start] != 46 { return false } }
+    false
+}
+
+priv fn in_table(w: Vec<Word>, b: [u8], end: u64) -> bool {
+    let deep: i64 = 0
+    let i = std.num.min(end, w.len())
+    while i > 0 { i -= 1; let p = pair(b, w[i]); if p < 0 { deep += 1 } else if p > 0 { if deep == 0 { return p == 3 }; deep -= 1 } }
+    false
+}
+
+priv fn last_loop(w: Vec<Word>, b: [u8], end: u64) -> str {
+    let i = std.num.min(end, w.len())
+    while i > 0 { i -= 1; if word_is(b, w[i], "while") { return "while" }; if word_is(b, w[i], "for") { return "for" } }
+    "for"
+}
+
+/// Is this `if` a value? It follows something that waits for one.
+priv fn value_if(w: Vec<Word>, b: [u8], i: u64) -> bool {
+    if i == 0 { return false }
+    let before = w[i - 1]
+    if before.kind == W_TEXT { return b[before.end - 1] == 123 }
+    if before.kind == W_NAME { for s in ["return", "and", "or", "not", "in", "if", "elseif", "while", "until"] { if word_is(b, before, s) { return true } }
+        // `then` and `else` of a value.
+        if word_is(b, before, "then") || word_is(b, before, "else") {
+            let j = i - 1
+            let deep: i64 = 0
+            while j > 0 { j -= 1; if word_is(b, w[j], "then") && word_is(b, before, "else") { continue }; if word_is(b, w[j], "if") || word_is(b, w[j], "elseif") { if deep == 0 { return value_if(w, b, j) }; deep -= 1 } }
+        }
+        return false
+    }
+    let c = b[before.start]
+    !(c == 41 || c == 93 || c == 125 || c == 59 || is_digit(c) || before.end - before.start == 3 && c == 46)
+}
+
+priv fn in_value(w: Vec<Word>, b: [u8], end: u64) -> bool {
+    let i = std.num.min(end, w.len())
+    while i > 0 { i -= 1; if word_is(b, w[i], "if") { return value_if(w, b, i) } }
+    false
+}
+
+/// A block closed by an `end` that is not under it is where one is missing.
+priv fn suspect(w: Vec<Word>, b: [u8], end: u64, from: u64) -> str {
+    let open: Vec<(str, u64, u64)> = []
+    let found = ""
+    let at: u64 = 0
+    // The `if` that are values: their `then` opens nothing.
+    let values: Vec<bool> = []
+    for i in 0..std.num.min(end, w.len()) {
+        if w[i].kind != W_NAME { continue }
+        let word = std.text.from_utf8_lossy(b[w[i].start..w[i].end])
+        // After a dot or a colon, it is a name... which these words cannot be.
+        match word {
+            "if" => values.push(value_if(w, b, i)),
+            "then" => {
+                let value = values.try_pop() ?? false
+                if !value {
+                    // `elseif ... then` takes the place of the one before.
+                    open.push(("then", w[i].line, w[i].col))
+                }
+            },
+            "elseif" => {
+                let value = open.len() == 0 || open[open.len() - 1].0 != "then"
+                if !value { let _ = open.try_pop() }
+                values.push(value)
+            },
+            "else" => if open.len() > 0 { if open[open.len() - 1].0 == "then" && !else_of_value(w, b, i) { let _ = open.try_pop(); open.push(("else", w[i].line, w[i].col)) } },
+            "function" => {
+                // `local function` counts from `local`.
+                let col = if i > 0 && word_is(b, w[i - 1], "local") && w[i - 1].line == w[i].line { w[i - 1].col } else { w[i].col }
+                open.push(("function", w[i].line, col))
+            },
+            "do" => open.push(("do", w[i].line, w[i].col)),
+            "repeat" => open.push(("repeat", w[i].line, w[i].col)),
+            "end" | "until" => if open.try_pop() is .Some(o) { if w[i].line != o.1 && w[i].col != o.2 && at < o.1 { found = o.0.clone(); at = o.1 } },
+            _ => ()
+        }
+    }
+    if at > from { "; did you forget to close '$found' at line $at?" } else { "" }
+}
+
+/// Does this `else` belong to a value? Then a `then` of a value is before it.
+priv fn else_of_value(w: Vec<Word>, b: [u8], i: u64) -> bool {
+    let deep: i64 = 0
+    let j = i
+    while j > 0 {
+        j -= 1
+        if w[j].kind != W_NAME { continue }
+        if word_is(b, w[j], "end") { return false }
+        if word_is(b, w[j], "else") { deep += 1 }
+        if word_is(b, w[j], "if") { if deep == 0 { return value_if(w, b, j) }; deep -= 1 }
+    }
+    false
+}

@@ -1,0 +1,363 @@
+//! luau
+// Kit musique: one track at a time, on this computer only.
+//
+//   Musique.moment("Action", 10)     plays Tracks.Action for ten seconds
+//   Musique.moment("Victory")        plays it once, then goes back
+//   Musique.hold("Boss")             plays it until Musique.hold(())
+//   Musique.near("Tense", 3)         what is around: Tense, Action or Boss, for 3 s
+//   Musique.level(3)                 the volume of this player, from 0 to 5
+//   Musique.now()                    the name of what plays, or nil
+//
+// A script of the server writes the name of a track in the attribute Music of
+// workspace (for everyone) or of a player, and nil to go back.
+// What counts first: Victory, what is held, another moment, what is around, the
+// place, the night, Calm.
+//
+// A piece is Tracks, Night or a place written as a table. With its Bar, the seconds
+// of one bar, its tracks take over from each other on the strong beat.
+namespace musique
+
+pub fn module() {
+    let SoundService = game.GetService("SoundService")
+    let TweenService = game.GetService("TweenService")
+    let player = game.GetService("Players").LocalPlayer
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.WaitForChild("MusiqueSettings"))
+    let Musique = Table {}
+    // What calls back and forth inside this file.
+    let Inner = Table {}
+
+    // Name of the track, or of the block of a place → its sound. In a piece of a
+    // place or of the night, the name is "Cave_Ground.Action" or "Night.Action".
+    let sounds = Table {}
+    // Same name → the piece it belongs to, and the seconds of a bar there.
+    let (pieces, bars) = (Table {}, Table {})
+    // State → when it ends. The last one of Ranks that has not ended is heard.
+    let states = Table {}
+    let Ranks = ["Tense", "Action", "Boss"]
+    // What is heard when a piece has no track for a state.
+    let Instead = Table { Tense: ["Tense"], Action: ["Action", "Tense"], Boss: ["Boss", "Action", "Tense"] }
+    // Blocks of the map that have a music → their name.
+    let grounds = Table {}
+    // The track that plays; what was asked; what waits for its beat; one number for
+    // each change.
+    let (current, held, once, moment, ends, waiting) = ()
+    let turn = 0
+
+    fn number(name, low, high, usual) {
+        let value = Settings[name]
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("MusiqueSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let fade = number("Fade", 0, 30, 1.5)
+
+    let group = Instance.new("SoundGroup")
+    group.Name = "Musique"
+    group.Parent = SoundService
+
+    fn add(name, file, piece, bar, home) {
+        let id = tostring(file)
+        if string.match(id, "^%d+$") { id = "rbxassetid://${id}" }
+        if file == "" || id == "rbxassetid://0" { return }
+        if !string.match(id, "^rbxasset") {
+            warn("MusiqueSettings: ${name} must be a number of Roblox, such as \"123\"")
+        } else if sounds[name] {
+            warn("MusiqueSettings: ${name} is both in Tracks and in ${home}")
+        } else {
+            let sound = Instance.new("Sound")
+            sound.Name = name
+            sound.SoundId = id
+            sound.SoundGroup = group
+            sound.Looped = !string.match(name, "Victory$")
+            sound.Volume = 0
+            sound.Parent = group
+            sounds[name] = sound
+            pieces[name] = piece
+            bars[name] = bar
+        }
+    }
+
+    // A piece: its tracks by name, and its Bar.
+    fn read(list, title, before) {
+        if typeof(list) != "table" {
+            warn("MusiqueSettings: ${title} must be a Table { … }")
+            return
+        }
+        let bar = list.Bar
+        if bar != () && !(typeof(bar) == "number" && bar >= 0.2 && bar <= 20) {
+            warn("MusiqueSettings: Bar of ${title} must be seconds, from 0.2 to 20; it is not used")
+            bar = ()
+        }
+        for (name, file) in list { if name != "Bar" { add("${before}${name}", file, before, bar, title) } }
+    }
+    read(Settings.Tracks, "Tracks", "")
+    if Settings.Night != () { read(Settings.Night, "Night", "Night.") }
+    if typeof(Settings.Places) != "table" { warn("MusiqueSettings: Places must be a Table { … }") } else {
+        for (name, file) in Settings.Places {
+            if typeof(file) == "table" { read(file, name, "${name}.") } else { add(name, file, "${name}.", (), "Places") }
+        }
+    }
+
+    // The place under the player: the block it stands over, the smallest first.
+    fn place() {
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root { return () }
+        let (found, best) = ((), math.huge)
+        for (part, name) in grounds {
+            let at = part.CFrame.PointToObjectSpace(root.Position)
+            let size = part.Size
+            let wide = size.X * size.Z
+            if math.abs(at.X) <= size.X / 2 && math.abs(at.Z) <= size.Z / 2 && at.Y >= -size.Y / 2 && at.Y <= size.Y / 2 + 60 && wide < best {
+                found = name
+                best = wide
+            }
+        }
+        return found
+    }
+
+    fn is_night() {
+        if typeof(Settings.Night) != "table" || next(Settings.Night) == () { return false }
+        // The kit nuit says it; without it, the clock of the sky.
+        let kit = ReplicatedStorage.FindFirstChild("NuitEtat")
+        if kit { return kit.GetAttribute("Night") == true }
+        let clock = game.GetService("Lighting").ClockTime
+        return clock < 6 || clock >= 18
+    }
+
+    // The beginnings of names that count here, the first one first.
+    fn here() {
+        let out = Table {}
+        let ground = place()
+        if ground { table.insert(out, "${ground}.") }
+        if is_night() { table.insert(out, "Night.") }
+        table.insert(out, "")
+        return (out, ground)
+    }
+
+    // What is around: a boss counts more than a blow, a blow more than a threat.
+    fn state() {
+        for i in 1..=3 {
+            let name = Ranks[4 - i]
+            if states[name] && os.clock() < states[name] { return name }
+        }
+        return ()
+    }
+
+    fn wanted() {
+        if once { return once }
+        let (befores, ground) = here()
+        if held {
+            for (_, before) in befores { if sounds["${before}${held}"] { return "${before}${held}" } }
+        }
+        if moment {
+            if os.clock() < ends { return moment }
+            moment = ()
+        }
+        let now = state()
+        if now {
+            for (_, before) in befores {
+                for (_, name) in Instead[now] { if sounds["${before}${name}"] { return "${before}${name}" } }
+            }
+        }
+        // A place with one track only has its own name.
+        if ground && sounds[ground] { return ground }
+        for (_, before) in befores { if sounds["${before}Calm"] { return "${before}Calm" } }
+        return ()
+    }
+
+    // The seconds a piece is long. A file that is not there yet has none.
+    fn length(sound) { return if sound.TimeLength > 0 { sound.TimeLength } else { math.huge } }
+
+    // A track that is played once gives the way back when it ends: with a Bar, one
+    // bar before its end, where only its echo is left.
+    fn give_back(after, mine, bar) {
+        let age = 0
+        // A file that never loads must not hold the silence.
+        while turn == mine && after.Playing && (after.IsLoaded || age < 10) {
+            if bar && after.IsLoaded && after.TimePosition >= length(after) - bar - 0.02 { break }
+            age += task.wait(if bar { 0 } else { 0.2 })
+        }
+        if turn == mine {
+            once = ()
+            Inner.go(wanted())
+        }
+    }
+
+    fn slide(sound, seconds, volume) {
+        TweenService.Create(sound, TweenInfo.new(seconds, Enum.EasingStyle.Linear), Table { Volume: volume }).Play()
+    }
+
+    // It waits for the next bar. The new track rises during the last quarter of a
+    // bar, is whole on the strong beat, and only then the old one goes: there is no
+    // hole. The tracks of one piece are as long as each other: the new one starts
+    // where the old one is.
+    fn on_the_beat(name, mine) {
+        let (before, after) = (sounds[current], sounds[name])
+        let (bar, its) = (bars[current], bars[name])
+        let (same, lead) = (pieces[current] == pieces[name] && after.Looped && before.Looped, math.min(bar, its) / 4)
+        // A victory starts on the beat itself. What follows one starts at once.
+        if before.Looped {
+            let early = if after.Looped { lead } else { 0 }
+            while true {
+                let left = bar - before.TimePosition % bar
+                if left < early + 0.02 { left += bar }
+                task.wait(left - early)
+                if turn != mine { return }
+                // Not there yet: the old one goes on, until another bar.
+                if after.IsLoaded { break }
+            }
+        } else { lead = math.min(lead, 0.25) }
+        // After a victory there is no beat to hear: its own one falls at the end of its rise.
+        let left = if before.Looped { bar - before.TimePosition % bar } else { 0.05 }
+        if left > bar - 0.1 { left = 0 }
+        waiting = ()
+        current = name
+        if !after.Looped { after.TimePosition = 0 } else if same { after.TimePosition = before.TimePosition } else {
+            // Its own strong beat falls with the one that is heard.
+            let whole = length(after)
+            let at = math.floor(after.TimePosition / its + 0.5) * its - left
+            after.TimePosition = if at < 0 { if whole < math.huge { whole + at } else { 0 } } else { at }
+        }
+        if after.Looped {
+            after.Volume = 0
+            after.Resume()
+            slide(after, math.max(left, 0.05), 1)
+        } else {
+            after.Volume = 1
+            after.Play()
+            task.spawn(give_back, after, mine, its)
+        }
+        task.wait(left)
+        // It was called back meanwhile: it is the one that must be heard.
+        if before == sounds[current] { return }
+        // The echo of a victory ends by itself.
+        if !before.Looped { return }
+        slide(before, lead, 0)
+        task.wait(lead + 0.05)
+        if before != (current && sounds[current]) { before.Pause() }
+    }
+
+    fn Inner.go(name) {
+        if name == current {
+            // Asked, then no longer, before its beat came.
+            if waiting {
+                waiting = ()
+                turn += 1
+            }
+            return
+        }
+        if name == waiting { return }
+        if name && current && bars[name] && bars[current] && sounds[current].Playing {
+            waiting = name
+            turn += 1
+            task.spawn(on_the_beat, name, turn)
+            return
+        }
+        waiting = ()
+        let (before, after) = (current && sounds[current], name && sounds[name])
+        current = name
+        turn += 1
+        let mine = turn
+        if before {
+            TweenService.Create(before, TweenInfo.new(fade), Table { Volume: 0 }).Play()
+            // It keeps its place, and goes on from there the next time.
+            task.delay(fade, { =>
+                if before != (current && sounds[current]) { before.Pause() }
+            })
+        }
+        if !after { return }
+        if !after.Playing {
+            if after.TimePosition > 0 && after.Looped { after.Resume() } else {
+                after.TimePosition = 0
+                after.Play()
+            }
+        }
+        TweenService.Create(after, TweenInfo.new(fade), Table { Volume: 1 }).Play()
+        if after.Looped { return }
+        task.spawn(give_back, after, mine, ())
+    }
+
+    // The track of this name that counts here, or nil.
+    fn find(name) {
+        if typeof(name) != "string" { return () }
+        let befores = here()
+        for (_, before) in befores { if sounds["${before}${name}"] { return "${before}${name}" } }
+        return ()
+    }
+
+    fn Musique.near(name, seconds) {
+        if !Instead[name] || typeof(seconds) != "number" { return }
+        states[name] = math.max(states[name] || 0, os.clock() + seconds)
+        Inner.go(wanted())
+    }
+
+    fn Musique.moment(name, seconds) {
+        let long = if typeof(seconds) == "number" { seconds } else { 10 }
+        if typeof(name) == "string" && Instead[name] {
+            Musique.near(name, long)
+            return
+        }
+        let found = find(name)
+        if !found { return }
+        if !sounds[found].Looped { once = found } else {
+            moment = found
+            ends = os.clock() + long
+        }
+        Inner.go(wanted())
+    }
+
+    fn Musique.hold(name) {
+        let found = find(name)
+        if found && !sounds[found].Looped {
+            Musique.moment(name)
+            return
+        }
+        held = name
+        Inner.go(wanted())
+    }
+
+    fn Musique.level(value) {
+        group.Volume = number("Volume", 0, 1, 0.5) * math.clamp(value, 0, 5) / 5
+    }
+
+    fn Musique.now() {
+        return current
+    }
+
+    // Is there anything to play at all?
+    fn Musique.any() {
+        return next(sounds) != ()
+    }
+
+    // The track that waits for its strong beat, or nil.
+    fn Musique.next() {
+        return waiting
+    }
+
+    // Its volume is the one of the player.
+    Musique.group = group
+    Musique.level(5)
+    if !Musique.any() { return Musique }
+
+    // Places that have a piece of their own.
+    let pieces_of = Table {}
+    for (_, before) in pieces { if before != "" { pieces_of[string.sub(before, 1, -2)] = true } }
+
+    fn look(part) {
+        if typeof(Settings.Places) == "table" && Settings.Places[part.Name] && (sounds[part.Name] || pieces_of[part.Name]) && part.IsA("BasePart") { grounds[part] = part.Name }
+    }
+    if typeof(Settings.Places) == "table" && next(Settings.Places) != () {
+        // Far blocks can come later, and go away.
+        workspace.DescendantAdded.Connect(look)
+        workspace.DescendantRemoving.Connect({ part => grounds[part] = () })
+        for (_, part) in workspace.GetDescendants() { look(part) }
+    }
+    task.spawn({ =>
+        while true {
+            Inner.go(wanted())
+            task.wait(0.5)
+        }
+    })
+    return Musique
+}

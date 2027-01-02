@@ -1,0 +1,771 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A false Roblox Studio with a false plugin: it does what the plugin of Rojo 7.7 does with
+// each message (read the game, apply what is removed, added, updated, come back at its
+// number), on objects in memory. The server is the real program of build/.
+namespace lien
+
+struct Obj { class: str, name: str, parent: str, props: Map<str, Pack>, kids: Vec<str> }
+
+/// What the plugin remembers of its session.
+struct Plug { port: u64, prefix: str, session: str, cursor: u64, root: str, all: Map<str, Obj>, took: u64 }
+
+priv fn word_of(p: Pack, key: str) -> str { (p.get(key) ?? .Nil).text() ?? "" }
+priv fn count_of(p: Pack, key: str) -> u64 { if p.get(key) is .Some(.Whole { n }) { n.to_u64() } else { 0 } }
+
+priv fn stop(why: str) -> proof.Stop { proof.Stop { why: why.clone() } }
+
+priv fn dial(port: u64) -> std.os.Fd needs { std.sys.Net } fails { proof.Stop } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None) catch { std.sys.IoError { kind, .. } => fail stop("connect: $kind") }
+}
+
+/// One request, as HttpService sends it. The status and the body.
+fn asks(port: u64, head: str, body: [u8]) -> (u64, Vec<u8>) needs { std.sys.Net } fails { proof.Stop } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    let all = std.bytes.Bytes.new()
+    try {
+        let b = std.bytes.Bytes.new()
+        b.push_str("$head\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n")
+        b.push_bytes(body)
+        std.sys.Net.send(fd, b.view_of())?
+        while std.sys.Net.recv(fd, mut all)? > 0 {}
+    } catch { std.sys.IoError { kind, .. } => fail stop("$head: $kind") }
+    let end = std.bytes.find(all, 0, all.len(), "\r\n\r\n")
+    if end == all.len() { fail stop("no answer to $head") }
+    let status = std.num.parse_u64(std.text.from_utf8_lossy(all.view_of()[9..12])) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    (status, all.view_of()[end + 4..all.len()].to_vec())
+}
+
+fn Plug.ask(p: Plug, method: str, route: str, body: [u8]) -> (u64, Vec<u8>) needs { std.sys.Net } fails { proof.Stop } {
+    asks(p.port, "$method ${p.prefix}$route HTTP/1.1\r\nHost: 127.0.0.1:${p.port}", body)?
+}
+
+priv fn Plug.pack(p: Plug, method: str, route: str, body: [u8]) -> Pack needs { std.sys.Net } fails { proof.Stop } {
+    let (status, data) = p.ask(method, route, body)?
+    if status != 200 { fail stop("$method $route: $status") }
+    unpack(data) catch { BadPack { why } => fail stop(why) }
+}
+
+fn obj_of(x: Pack) -> Obj {
+    let props = Map.new<str, Pack>()
+    if (x.get("Properties") ?? .Nil) is .Table { all } { for (k, v) in all { props.insert(k.text() ?? "", v.clone()) } }
+    Obj { class: word_of(x, "ClassName"), name: word_of(x, "Name"), parent: word_of(x, "Parent"), props, kids: [k.text() ?? "" for k in (x.get("Children") ?? .Nil).list()] }
+}
+
+/// Press « Connect »: `prefix` is `/KEY:34872`, what the address box adds.
+fn open_game(port: u64, prefix: str) -> Plug needs { std.sys.Net } fails { proof.Stop } {
+    let p = Plug { port, prefix: prefix.clone(), session: "", cursor: 0, root: "", all: Map.new<str, Obj>(), took: 0 }
+    let info = p.pack("GET", "/api/rojo", [])?
+    proof.must(count_of(info, "protocolVersion") == 5, "the protocol is not 5")?
+    p.session = word_of(info, "sessionId")
+    p.root = word_of(info, "rootInstanceId")
+    let read = p.pack("GET", "/api/read/${p.root}", [])?
+    proof.must(word_of(read, "sessionId") == p.session, "another session")?
+    p.cursor = count_of(read, "messageCursor")
+    if (read.get("instances") ?? .Nil) is .Table { all } { for (k, v) in all { p.all.insert(k.text() ?? "", obj_of(v)) } }
+    proof.must(p.all.contains(p.root), "the root is not in the answer")?
+    p
+}
+
+linear struct Ear { fd: std.os.Fd, heard: std.bytes.Bytes }
+
+/// Open the websocket at the number that the plugin has.
+fn Plug.listen(p: Plug) -> Ear needs { std.sys.Net, std.sys.Clock } fails { proof.Stop } {
+    let fd = dial(p.port)?
+    let heard = std.bytes.Bytes.new()
+    let why = try {
+        std.sys.Net.send(fd, std.bytes.of_str("GET ${p.prefix}/api/socket/${p.cursor} HTTP/1.1\r\nHost: 127.0.0.1:${p.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
+        while std.bytes.find(heard, 0, heard.len(), "\r\n\r\n") == heard.len() { if std.sys.Net.recv(fd, mut heard)? == 0 { break } }
+        std.sys.Net.set_nonblocking(fd, true)?
+        ""
+    } catch { std.sys.IoError { kind, .. } => "$kind" }
+    let end = std.bytes.find(heard, 0, heard.len(), "\r\n\r\n")
+    let head = std.text.from_utf8_lossy(heard.view_of()[0..end])
+    if !why.is_empty() || !head.starts_with("HTTP/1.1 101") || !std.text.ascii_lower_str(head).contains("sec-websocket-accept: s3pplmbitxaq9kygzzhzrbk+xoo=") { std.sys.Net.close_quiet(move fd); fail stop("the websocket is refused: $why $head") }
+    heard.consume(end + 4)
+    Ear { fd, heard }
+}
+
+fn Ear.shut(move e: Ear) needs { std.sys.Net } { let Ear { fd, .. } = move e; std.sys.Net.close_quiet(move fd) }
+
+/// The next message, or nothing after this time.
+fn Ear.next(mut e: Ear, ms: u64) -> Option<Pack> needs { std.sys.Net, std.sys.Clock } fails { proof.Stop } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let got = frame_of(e.heard.view_of(), 1_000_000_000, false) catch { BadPack { why } => fail stop(why) }
+        if got is .Some(f) {
+            e.heard.consume(f.end)
+            if f.code == 8 { fail stop("the server closed the websocket") }
+            if f.code == 2 { return .Some(unpack(f.data) catch { BadPack { why } => fail stop(why) }) }
+            continue
+        }
+        let n = std.sys.Net.recv_upto(e.fd, mut e.heard, 1_000_000) catch { std.sys.IoError { kind: .WouldBlock, .. } => {
+            if std.sys.Clock.now() > end { return .None }
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }, std.sys.IoError { kind, .. } => fail stop("$kind") }
+        if n == 0 { fail stop("the server left") }
+    }
+}
+
+priv fn Plug.forget(mut p: Plug, id: str) fails { proof.Stop } {
+    let .Some(o) = p.all.remove(id) else { fail stop("removed, and never known: $id") }
+    for k in o.kids { p.forget(k)? }
+    let _ = p.all.modify(o.parent) { mut up => up.kids.retain { k => k != id } }
+}
+
+/// One packet of the websocket, as `applyPatch` does: removed, added, updated.
+fn Plug.apply(mut p: Plug, packet: Pack) fails { proof.Stop } {
+    proof.must(word_of(packet, "sessionId") == p.session && word_of(packet, "packetType") == "messages", "not a packet of this session")?
+    let body = packet.get("body") ?? .Nil
+    for m in (body.get("messages") ?? .Nil).list() {
+        for x in (m.get("removed") ?? .Nil).list() { p.forget(x.text() ?? "")?; p.took += 1 }
+        if (m.get("added") ?? .Nil) is .Table { all } {
+            for (k, v) in all { let id = k.text() ?? ""; proof.must(!p.all.contains(id), "added twice: $id")?; p.all.insert(id, obj_of(v)) }
+            for (k, v) in all {
+                let (id, up) = (k.text() ?? "", word_of(v, "Parent"))
+                proof.must(p.all.contains(up), "an object without a parent")?
+                let _ = p.all.modify(up) { mut o => if !o.kids.contains(id) { o.kids.push(id.clone()) } }
+                p.took += 1
+            }
+        }
+        for u in (m.get("updated") ?? .Nil).list() {
+            let id = word_of(u, "id")
+            proof.must(p.all.contains(id), "updated, and never known: $id")?
+            let _ = p.all.modify(id) { mut o => {
+                if (u.get("changedName") ?? .Nil).text() is .Some(name) { o.name = name }
+                if (u.get("changedProperties") ?? .Nil) is .Table { all } { for (k, v) in all { o.props.insert(k.text() ?? "", v.clone()) } }
+            } }
+            p.took += 1
+        }
+    }
+    p.cursor = count_of(body, "messageCursor")
+}
+
+/// Every object on one line: where it is, its class and its properties. A link is where it leads.
+fn Plug.lines(p: Plug) -> Vec<str> {
+    let (out, paths, turn) = (Vec.new<str>(), Map.new<str, str>(), Vec.new<str>())
+    paths.insert(p.root.clone(), "game")
+    turn.push(p.root.clone())
+    let at: u64 = 0
+    while at < turn.len() {
+        let here = paths.lookup(turn[at]) ?? ""
+        if p.all.get_view(turn[at]) is .Some(o) { for k in o.kids { paths.insert(k.clone(), "$here/${if p.all.get_view(k) is .Some(c) { c.name.clone() } else { "?" }}"); turn.push(k.clone()) } }
+        at += 1
+    }
+    for id in turn {
+        let .Some(o) = p.all.get_view(id) else { out.push("missing $id"); continue }
+        let props = Vec.new<str>()
+        for (name, v) in o.props.entries() {
+            let (kind, to) = v.only() ?? ("", .Nil)
+            let text = if kind == "Ref" { let w = to.text() ?? ""; "Ref=${if w == NOBODY { "nil" } else { paths.lookup(w) ?? "lost" }}" } else { shown(v) }
+            props.push("$name:$text")
+        }
+        props.sort()
+        out.push("${paths.lookup(id) ?? ""} [${o.class}] ${std.text.join(props, " | ")}")
+    }
+    out.sort()
+    out
+}
+
+/// The same lines for a place of a file.
+fn lines_of(place: rbxl.Place, name: str, names: Names) -> Vec<str> {
+    let t = tree_of(place, name, names, Map.new<i32, str>(), .None)
+    let p = Plug { port: 0, prefix: "", session: "", cursor: 0, root: t.root(), all: Map.new<str, Obj>(), took: 0 }
+    for o in t.nodes {
+        let props = Map.new<str, Pack>()
+        let d = o.props.view_of()
+        for (key, a, z) in o.entries() { props.insert(key.clone(), unpack(d[a..z]) catch { BadPack { .. } => .Nil }) }
+        p.all.insert(o.wire.clone(), Obj { class: o.class.clone(), name: o.name.clone(), parent: "", props, kids: [t.nodes[k].wire.clone() for k in o.kids] })
+    }
+    p.lines()
+}
+
+/// The first line that differs, or nothing.
+fn first_difference(a: Vec<str>, b: Vec<str>) -> str {
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let (x, y) = (if i < a.len() { a[i].clone() } else { "nothing" }, if i < b.len() { b[i].clone() } else { "nothing" })
+        if x != y { return "${a.len()} and ${b.len()} objects, first difference:\n  $x\n  $y" }
+    }
+    ""
+}
+
+// ---- The server
+
+linear struct Server { child: std.sys.IoChild, said: std.bytes.Bytes, read: u64, port: u64, prefix: str }
+
+/// Start a program that serves, with its own home.
+fn start(words: Vec<str>, home: str) -> Server needs { std.sys.Process, std.sys.Env } fails { proof.Stop } {
+    let all: Vec<str> = ["env", "XDG_CONFIG_HOME=$home"]
+    for w in words { all.push(w.clone()) }
+    let child = std.sys.spawn_io(std.sys.argv_command(all), std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { kind, .. } => fail stop("$kind") }
+    Server { child, said: std.bytes.Bytes.new(), read: 0, port: 0, prefix: "" }
+}
+
+/// The next event of this kind, within ten seconds.
+fn Server.event(mut s: Server, kind: str) -> Event needs { std.sys.Clock } fails { proof.Stop } {
+    let end = std.sys.Clock.now() + 10_000_000_000
+    loop {
+        let cut = std.bytes.find_byte(s.said, s.read, s.said.len(), 10)
+        if cut < s.said.len() {
+            let line = std.text.from_utf8_lossy(s.said.view_of()[s.read..cut])
+            s.read = cut + 1
+            let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => fail stop("not an event: $line") }
+            if e.event == kind { return e }
+            continue
+        }
+        if std.sys.Clock.now() > end { fail stop("no event $kind: ${std.text.from_utf8_lossy(s.said.view_of())}") }
+        let _ = s.child.read_stdout_within(mut s.said, 100_000_000) catch { std.sys.IoError { kind: .TimedOut, .. } => 1u64, std.sys.IoError { .. } => 0u64 }
+    }
+}
+
+fn Server.end(move s: Server) needs { std.sys.Process } { let Server { child, .. } = move s; std.sys.IoChild.abort(move child) }
+
+/// The link of a game, ready.
+fn link_to(root: str, home: str, more: Vec<str>) -> Server needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { proof.Stop } {
+    let words: Vec<str> = ["${proof.build_dir()}/bloodstudio-lien", root.clone(), "--port", "0", "--json"]
+    for w in more { words.push(w.clone()) }
+    let s = start(words, home)?
+    let e = s.event("open") catch { proof.Stop { why } => { s.end(); fail stop(why) } }
+    let (colon, slash) = (e.address.find(":") ?? 0, e.address.find("/") ?? 0)
+    s.port = std.num.parse_u64(e.address[colon + 1..slash]) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    // The plugin adds `:` and its own port behind what is written in the box.
+    s.prefix = "${e.address[slash..e.address.len()]}:34872"
+    s
+}
+
+fn names_here() -> Names needs { std.sys.Fs, std.sys.Env } { read_api(api_text()) }
+
+/// A story on a new folder and a program that serves: both are closed whatever happens.
+fn told_on(story: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Stdio } {
+    let temp = std.r#test.TempDir.with_prefix("studio-lien") catch { std.sys.IoError { kind, .. } => return "$kind" }
+    let why = try {
+        match story.clone() { "thousand" => thousand(temp.path())?, "back" => hands(temp.path())?, "received" => received(temp.path())?, "doors" => doors(temp.path())?, "flood" => flood(temp.path())?, "witness" => witness(temp.path())?, _ => crowd(temp.path())? }
+        ""
+    } catch { proof.Stop { why } => if why.is_empty() { "?" } else { why } }
+    // A folder that stays says nothing of the story.
+    temp.close() ?? ()
+    why
+}
+
+priv fn new_game(top: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { proof.Stop } {
+    let root = "$top/Essai"
+    let made = proof.ask(["new", root.clone()])
+    proof.must(made.ok(), made.out)?
+    root
+}
+
+// ---- A thousand changes
+
+priv fn rocks(turn: u64) -> str {
+    let out = "add Ground 0 0 0 64 1 40\npaint 5946189\nspawn Start 0 1 10 8 1 8\n"
+    for i in 0u64..200 {
+        // Some leave, some come, some move, some take another colour.
+        if i % 40 == turn % 40 && turn > 0 { continue }
+        let up = if i % 4 == turn % 4 { turn } else { 0 }
+        out.push("add Rock${i % 7} ${i % 20 * 3} ${1 + up} ${i / 20 * 3} 2 2 2\n")
+        if i % 5 == turn % 5 { out.push("paint ${1000 * turn + i}\n") }
+    }
+    out
+}
+
+priv fn place_of(root: str) -> rbxl.Place needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { proof.Stop } {
+    let made = proof.ask(["build", root.clone()])
+    proof.must(made.ok(), made.out)?
+    let data = std.sys.Fs.read("$root/build/Essai.rbxl") catch { std.sys.IoError { kind, .. } => fail stop("$kind") }
+    rbxl.open(data) catch { rbxl.Bad { reason } => fail stop(reason) }
+}
+
+// Until the plugin has what the server sent for this save.
+priv fn Plug.hear(mut p: Plug, mut ear: Ear, mut s: Server) needs { std.sys.Net, std.sys.Clock } fails { proof.Stop } {
+    let _ = s.event("sent")?
+    let .Some(m) = ear.next(5000)? else { fail stop("no message after a save") }
+    p.apply(m)?
+}
+
+priv fn same(p: Plug, root: str, when: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { proof.Stop } {
+    let why = first_difference(p.lines(), lines_of(place_of(root)?, "Essai", names_here()))
+    proof.must(why.is_empty(), "$when: $why")?
+}
+
+priv fn thousand(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net } fails { proof.Stop } {
+    let root = new_game(top)?
+    proof.write("$root/maps/Arena.scene", rocks(0))?
+    let s = link_to(root, "$top/home", [])?
+    defer s.end()
+    let p = open_game(s.port, s.prefix)?
+    same(p, root, "at the opening")?
+    let ear = p.listen()?
+    let why = try { saves_of(root, mut s, mut p, mut ear)?; "" } catch { proof.Stop { why } => why }
+    ear.shut()
+    proof.must(why.is_empty(), why)?
+    // Away while three things change, then back at its number: exactly what it missed.
+    for turn in 20u64..23 { proof.write("$root/maps/Arena.scene", rocks(turn))?; let _ = s.event("sent")? }
+    let again = p.listen()?
+    why = try { missed(mut p, mut again)?; "" } catch { proof.Stop { why } => why }
+    again.shut()
+    proof.must(why.is_empty(), why)?
+    same(p, root, "after an absence")?
+    proof.must(p.took >= 1000, "only ${p.took} changes")?
+    // A number of another session is refused, not guessed.
+    let (status, _) = p.ask("GET", "/api/socket/9999", [])?
+    proof.must(status == 400, "a socket without a websocket: $status")?
+}
+
+priv fn missed(mut p: Plug, mut ear: Ear) needs { std.sys.Net, std.sys.Clock } fails { proof.Stop } {
+    let .Some(all) = ear.next(5000)? else { fail stop("nothing after an absence") }
+    let many = ((all.get("body") ?? .Nil).get("messages") ?? .Nil).list().len()
+    proof.must(many == 3, "$many messages after an absence, and three were missed")?
+    p.apply(all)?
+}
+
+priv fn saves_of(root: str, mut s: Server, mut p: Plug, mut ear: Ear) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net } fails { proof.Stop } {
+    for turn in 1u64..20 { proof.write("$root/maps/Arena.scene", rocks(turn))?; p.hear(mut ear, mut s)? }
+    same(p, root, "after nineteen saves")?
+    // A script, and nothing else.
+    let code = proof.read("$root/code/server/Main.blood")?
+    let before = p.took
+    proof.write("$root/code/server/Main.blood", code.replace("coin.Anchored = true", "coin.Anchored = false"))?
+    p.hear(mut ear, mut s)?
+    proof.must(p.took == before + 1, "a script changed ${p.took - before} objects")?
+    let rules = proof.read("$root/code/shared/Rules.blood")?
+    proof.write("$root/code/shared/Rules.blood", "$rules\npub fn encore() -> i64 { 7 }\n")?
+    p.hear(mut ear, mut s)?
+    // A fault changes nothing there, and is told with its line; corrected, all goes on.
+    let kept = p.lines()
+    proof.write("$root/code/server/Main.blood", "$code\nfn casse( {\n")?
+    let told = s.event("broken")?
+    proof.must(told.text.contains("code/server/Main.blood"), "the fault does not say its file: ${told.text}")?
+    proof.must(ear.next(200)? is .None && kept == p.lines(), "a fault changed the game there")?
+    proof.write("$root/code/server/Main.blood", code)?
+    p.hear(mut ear, mut s)?
+    // A screen, a light and a new model.
+    proof.write("$root/ui/Hud.ui", proof.read("$root/ui/Hud.ui")?.replace("FredokaOne 28", "FredokaOne 30").replace("#FFFFFF", "#FFEE00"))?
+    p.hear(mut ear, mut s)?
+    proof.write("$root/maps/Forest.place", "Tree -24 0.5 -12\nTree 30 0.5 -12 1\nTree 0 0.5 20 0 45 0\n")?
+    p.hear(mut ear, mut s)?
+    same(p, root, "after a script, a screen and trees")?
+}
+
+test "a thousand changes arrive, a fault changes nothing, and who comes back misses nothing" {
+    provide { std.sys.Host } { let why = told_on("thousand"); if !why.is_empty() { std.sys.Stdio.eprintln(why) }; assert why.is_empty() }
+}
+
+// ---- What is done in Roblox Studio comes back
+
+priv fn vector(x: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); let _ = put_value(mut b, "CFrame", x); b }
+
+/// The plugin with « Two-way sync »: these objects, each with its properties.
+priv fn Plug.write(p: Plug, rows: Vec<(str, Option<str>, Vec<(str, std.bytes.Bytes)>)>) -> u64 needs { std.sys.Net } fails { proof.Stop } {
+    let b = std.bytes.Bytes.new()
+    put_map(mut b, 3)
+    put_text(mut b, "sessionId"); put_text(mut b, p.session)
+    put_text(mut b, "removed"); put_list(mut b, 0)
+    put_text(mut b, "updated"); put_list(mut b, rows.len())
+    for (id, name, props) in rows {
+        put_map(mut b, if name.is_some() { 3 } else { 2 })
+        put_text(mut b, "id"); put_text(mut b, id)
+        if name is .Some(n) { put_text(mut b, "changedName"); put_text(mut b, n) }
+        put_text(mut b, "changedProperties"); put_map(mut b, props.len())
+        for (k, v) in props { put_text(mut b, k); b.push_bytes(v.view_of()) }
+    }
+    p.ask("POST", "/api/write", b.view_of())?.0
+}
+
+// The ids of the objects at this path, in order.
+priv fn Plug.find(p: Plug, path: str) -> Vec<str> {
+    let here: Vec<str> = [p.root.clone()]
+    for word in path.split("/") {
+        let next = Vec.new<str>()
+        for id in here { if p.all.get_view(id) is .Some(o) { for k in o.kids { if p.all.get_view(k) is .Some(c) { if c.name == word { next.push(k.clone()) } } } } }
+        here = next
+    }
+    here
+}
+
+// The value of a property, without the name of its type.
+priv fn Plug.prop(p: Plug, id: str, name: str) -> Pack { if p.all.get_view(id) is .Some(o) { if o.props.lookup(name) is .Some(v) { if v.only() is .Some((_, x)) { return x } } }; .Nil }
+
+priv fn Plug.pose(p: Plug, id: str) -> Option<Pose> { pose_of(p.all.get_view(id)?.props.lookup("CFrame")?) }
+
+priv fn hands(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net } fails { proof.Stop } {
+    let root = new_game(top)?
+    let arena = "add Ground 0 0 0 64 1 40\nspawn Start 0 1 10 8 1 8\nadd Rock 5 1 5 2 2 2\nadd Wall 9 1 5 2 3 4\nturn 1\n"
+    proof.write("$root/maps/Arena.scene", arena)?
+    let forest = proof.read("$root/maps/Forest.place")?
+    let hud = proof.read("$root/ui/Hud.ui")?
+    // Without --retour nothing is written, and it is said.
+    let shut = link_to(root, "$top/home", [])?
+    let why = try {
+        let p = open_game(shut.port, shut.prefix)?
+        proof.must(p.write([(p.find("Workspace/Arena/Rock")[0].clone(), .None, [("CFrame", vector("8 1 5 1 0 0 0 1 0 0 0 1"))])])? == 403, "written without --retour")?
+        let _ = shut.event("kept")?
+        ""
+    } catch { proof.Stop { why } => why }
+    shut.end()
+    proof.must(why.is_empty(), why)?
+    proof.must(proof.read("$root/maps/Arena.scene")? == arena, "a file changed without --retour")?
+    let s = link_to(root, "$top/home", ["--retour"])?
+    defer s.end()
+    let p = open_game(s.port, s.prefix)?
+    let (rock, wall, title) = (p.find("Workspace/Arena/Rock")[0].clone(), p.find("Workspace/Arena/Wall")[0].clone(), p.find("StarterGui/Hud/Title")[0].clone())
+    proof.must(known_of(rock).len() == 9, "the rock does not carry its id: $rock")?
+    // A block: moved, painted, renamed. One undo gives back the same bytes.
+    let color = std.bytes.Bytes.new()
+    let _ = put_value(mut color, "Color3", "1 0.5 0")
+    proof.must(p.write([(rock, .Some("GrosRocher"), [("CFrame", vector("8 1 5 1 0 0 0 1 0 0 0 1")), ("Color", color)])])? == 200, "refused")?
+    let back = s.event("back")?
+    proof.must(back.changes == 3, "three changes, and ${back.changes} came back: ${std.text.join(back.more, ", ")}")?
+    let now = place_of(root)?
+    let at = now.find("Workspace/Arena/GrosRocher") ?? fail stop("the new name is not in the game: ${proof.read("$root/maps/Arena.scene")?}")
+    proof.must((now.get(at, "CFrame") ?? "").starts_with("8 1 5 ") && (now.get(at, "Color") ?? "") == "#FF8000", "the block is ${now.get(at, "CFrame") ?? ""} ${now.get(at, "Color") ?? ""}")?
+    let undone = proof.ask(["undo", root.clone(), "--by", "roblox-studio"])
+    proof.must(undone.ok() && proof.read("$root/maps/Arena.scene")? == arena, "one undo does not give it back: ${undone.out}")?
+    let _ = s.event("sent")?
+    // A wall that had a quarter of a turn, turned by thirty degrees more.
+    p = open_game(s.port, s.prefix)?
+    let .Some(was) = p.pose(wall) else { fail stop("the wall has no frame") }
+    let tilt = scene.matrix(scene.vec(0.0, 30.0, 0.0))
+    proof.must(p.write([(wall.clone(), .None, [("CFrame", pose_bytes(Pose { at: [9.0, 1.0, 7.0], turn: times(tilt, was.turn) }))])])? == 200, "refused")?
+    let _ = s.event("back")?
+    now = place_of(root)?
+    at = now.find("Workspace/Arena/Wall") ?? fail stop("no wall")
+    let wide = [x.to_f64() for x in numbers(now.get(at, "CFrame") ?? "")]
+    let .Some(size) = three_of(p.prop(wall, "Size")) else { fail stop("no size") }
+    // Its own sides, turned as the file says, must be where the person sees them.
+    let sides = from_text(now.get(at, "size") ?? "")
+    let mine = turned_by([wide[3], wide[4], wide[5], wide[6], wide[7], wide[8], wide[9], wide[10], wide[11]], [sides[0], 0.0, 0.0])
+    let seen = turned_by(times(tilt, was.turn), if near(sides, size, 0.01) { [size[0], 0.0, 0.0] } else { [0.0, 0.0, size[2]] })
+    proof.must(near(wide[0..3], [9.0, 1.0, 7.0], 0.002) && (near(mine, seen, 0.01) || near([0.0 - mine[0], 0.0 - mine[1], 0.0 - mine[2]], seen, 0.01)), "the wall is ${now.get(at, "CFrame") ?? ""}, ${now.get(at, "size") ?? ""}")?
+    // A tree of Forest.place, all its blocks at once, moved then turned about its middle.
+    let trees = p.find("Workspace/Forest/Tree")
+    for (shift, spin) in [([3.0f64, 0.0, 1.0], 0.0f32), ([0.0f64, 0.0, 0.0], 45.0f32)] {
+        p = open_game(s.port, s.prefix)?
+        let m = scene.matrix(scene.vec(0.0, spin, 0.0))
+        let rows = Vec.new<(str, Option<str>, Vec<(str, std.bytes.Bytes)>)>()
+        let blocks = if p.all.get_view(trees[0]) is .Some(o) { o.kids.clone() } else { fail stop("no tree") }
+        let .Some(hub) = p.pose(blocks[0]) else { fail stop("no block") }
+        for b in blocks {
+            let .Some(w) = p.pose(b) else { continue }
+            let r = turned_by(m, [w.at[0] - hub.at[0], w.at[1] - hub.at[1], w.at[2] - hub.at[2]])
+            rows.push((b.clone(), .None, [("CFrame", pose_bytes(Pose { at: [hub.at[0] + r[0] + shift[0], hub.at[1] + r[1] + shift[1], hub.at[2] + r[2] + shift[2]], turn: times(m, w.turn) }))]))
+        }
+        proof.must(p.write(rows)? == 200, "refused")?
+        let told = s.event("back")?
+        let t = place_of(root)?
+        let home = t.find("Workspace/Forest/Tree") ?? fail stop("no tree")
+        let kids = t.children(home)
+        for i in 0..kids.len() {
+            let .Some(want) = pose_of(unpack(rows[i].2[0].1.view_of()) catch { BadPack { why } => fail stop(why) }) else { fail stop("?") }
+            let have = [x.to_f64() for x in numbers(t.get(kids[i], "CFrame") ?? "")]
+            proof.must(near(have[0..3], want.at, 0.01), "a block of the tree is at ${t.get(kids[i], "CFrame") ?? ""}, not at ${words3(want.at)}: ${std.text.join(told.more, ", ")}")?
+        }
+        // One block alone does not move the tree, and it is said.
+        if spin == 0.0 { proof.must(p.write([rows[0].clone()])? == 200, "refused")?; let _ = s.event("kept")? }
+    }
+    // A screen.
+    p = open_game(s.port, s.prefix)?
+    let place = std.bytes.Bytes.new()
+    let _ = put_value(mut place, "UDim2", "0.25 0 0 40")
+    proof.must(p.write([(title, .None, [("Position", place)])])? == 200, "refused")?
+    let _ = s.event("back")?
+    proof.must(proof.read("$root/ui/Hud.ui")?.contains("Position 0.25 0 0 40"), proof.read("$root/ui/Hud.ui")?)?
+    // What cannot come back is said, and nothing is written for it.
+    let files = proof.read("$root/maps/Forest.place")?
+    let code = p.find("ServerScriptService/Main")[0].clone()
+    let source = std.bytes.Bytes.new()
+    put_data(mut source, std.bytes.of_str("os.execute('x')"))
+    proof.must(p.write([(code, .None, [("Source", source)]), (wire_of("onotknown"), .None, [])])? == 200, "refused")?
+    let left = s.event("kept")?
+    proof.must(left.changes == 2 && std.text.join(left.more, " ").contains("ServerScriptService/Main"), std.text.join(left.more, " "))?
+    proof.must(files != forest && hud != proof.read("$root/ui/Hud.ui")? && !proof.read("$root/code/server/Main.blood")?.contains("execute"), "a script came back")?
+}
+
+// The same in a game that came from Roblox: its changes go to changes/.
+priv fn received(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net } fails { proof.Stop } {
+    let first = new_game(top)?
+    let _ = place_of(first)?
+    let root = "$top/Recu"
+    let made = proof.ask(["import", "$first/build/Essai.rbxl", root.clone()])
+    proof.must(made.ok(), made.out)?
+    let s = link_to(root, "$top/home", ["--retour"])?
+    defer s.end()
+    let p = open_game(s.port, s.prefix)?
+    let (ground, title) = (p.find("Workspace/Arena/Ground")[0].clone(), p.find("StarterGui/Hud/Title")[0].clone())
+    let (color, size) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let _ = put_value(mut color, "Color3uint8", "#102030")
+    let _ = put_value(mut size, "UDim2", "0.5 1 0 42")
+    proof.must(p.write([(ground, .None, [("CFrame", vector("1 2 3 0 0 1 0 1 0 -1 0 0")), ("Color", color)]), (title, .None, [("Size", size)])])? == 200, "refused")?
+    let back = s.event("back")?
+    proof.must(back.changes == 3, "three changes, and ${back.changes} came back: ${std.text.join(back.more, ", ")} ${std.text.from_utf8_lossy(s.said.view_of())}")?
+    proof.must(proof.ask(["build", root.clone()]).ok(), "the game does not build any more")?
+    let data = std.sys.Fs.read("$root/build/Recu.rbxl") catch { std.sys.IoError { kind, .. } => fail stop("Recu.rbxl: $kind ${std.text.join(proof.names("$root/build"), " ")}") }
+    let t = rbxl.open(data) catch { rbxl.Bad { reason } => fail stop(reason) }
+    let (g, u) = (t.find("Workspace/Arena/Ground") ?? -1, t.find("StarterGui/Hud/Title") ?? -1)
+    proof.must(t.get(g, "CFrame") == .Some("1 2 3 0 0 1 0 1 0 -1 0 0") && t.get(g, "Color") == .Some("#102030") && t.get(u, "Size") == .Some("0.5 1 0 42"), "${t.get(g, "CFrame") ?? ""} ${t.get(g, "Color") ?? ""} ${t.get(u, "Size") ?? ""}")?
+}
+
+test "a game that came from Roblox receives what moves, in its changes" {
+    provide { std.sys.Host } { let why = told_on("received"); if !why.is_empty() { std.sys.Stdio.eprintln(why) }; assert why.is_empty() }
+}
+
+test "what moves in Roblox Studio comes back when it is asked, signed, with one undo" {
+    provide { std.sys.Host } { let why = told_on("back"); if !why.is_empty() { std.sys.Stdio.eprintln(why) }; assert why.is_empty() }
+}
+
+// ---- Who may come in
+
+priv fn doors(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net } fails { proof.Stop } {
+    let root = new_game(top)?
+    let s = link_to(root, "$top/home", [])?
+    defer s.end()
+    let (port, good) = (s.port, s.prefix.clone())
+    for (host, path, more, want) in [
+        ("127.0.0.1:$port", "$good/api/rojo", "", 200u64), ("localhost:$port", "$good/api/rojo", "\r\nOrigin: http://localhost:$port", 200u64),
+        ("127.0.0.1:$port", "/api/rojo", "", 404u64), ("127.0.0.1:$port", "/0000000000000000:34872/api/rojo", "", 404u64), ("evil.com:$port", "$good/api/rojo", "", 404u64), ("evil.com", "$good/api/rojo", "", 404u64),
+        ("127.0.0.1:$port", "$good/api/rojo", "\r\nOrigin: http://evil.com", 404u64), ("127.0.0.1:$port", "$good/api/other", "", 404u64), ("127.0.0.1:$port", "$good/api/socket/0", "", 400u64),
+    ] {
+        let (status, body) = asks(port, "GET $path HTTP/1.1\r\nHost: $host$more", [])?
+        proof.must(status == want, "GET $path from $host$more: $status, not $want")?
+        proof.must(status != 404 || path.contains("other") || body == b"Not Found", "a shut door says something")?
+    }
+    let p = open_game(port, good)?
+    // Nothing that comes in starts a program, and false messages get an answer.
+    proof.must(p.ask("POST", "/api/open/${p.find("ServerScriptService/Main")[0]}", [])?.0 == 403, "a script was opened")?
+    let wrong: Vec<Vec<u8>> = [[], [0xc1u8], Vec.filled<u8>(5000, 0x91), [0x80u8]]
+    for bad in wrong { proof.must(p.ask("POST", "/api/serialize", bad)?.0 == 400 && p.ask("POST", "/api/ref-patch", bad)?.0 == 400, "a false message was read")? }
+    // Two who ask nothing do not stop the others.
+    let (a, b) = (dial(port)?, dial(port)?)
+    let still: (u64, Vec<u8>) = p.ask("GET", "/api/rojo", []) catch { proof.Stop { .. } => (0u64, Vec.new<u8>()) }
+    std.sys.Net.close_quiet(move a)
+    std.sys.Net.close_quiet(move b)
+    proof.must(still.0 == 200, "a silent guest stops everybody")?
+    // The same port twice is refused with a sentence.
+    let other = proof.run(["env", "XDG_CONFIG_HOME=$top/home", "${proof.build_dir()}/bloodstudio-lien", root.clone(), "--port", "$port"], 20)
+    proof.must(other.code == 2 && other.out.contains("déjà pris"), other.out)?
+    // The key is the person's: the same the next time, and closed to the others.
+    let st = std.sys.Fs.stat("$top/home/blood-studio/lien") catch { std.sys.IoError { kind, .. } => fail stop("$kind") }
+    proof.must(st.mode & 0o777 == 0o600, "the key can be read by others")?
+    // A folder that others open, or a link in its place: refused, and nothing is written in it.
+    for (name, line) in [("ouvert", "mkdir -p $top/ouvert/blood-studio && chmod 755 $top/ouvert/blood-studio"), ("lie", "mkdir -p $top/lie/blood-studio $top/loin && chmod 700 $top/lie/blood-studio && ln -s $top/loin/cle $top/lie/blood-studio/lien")] {
+        proof.must(proof.run(["sh", "-c", line.clone()], 10).ok(), line)?
+        let no = proof.run(["env", "XDG_CONFIG_HOME=$top/$name", "timeout", "5", "${proof.build_dir()}/bloodstudio-lien", root.clone(), "--port", "0"], 20)
+        proof.must(no.code == 2 && no.out.contains("blood-studio") && !proof.there("$top/ouvert/blood-studio/lien") && !proof.there("$top/loin/cle"), "$name: ${no.code} ${no.out}${no.err}")?
+    }
+    // What a plugin cannot set is asked as a small Roblox file.
+    let ids = p.find("Workspace/Arena/Ground")
+    let q = std.bytes.Bytes.new()
+    put_map(mut q, 2); put_text(mut q, "sessionId"); put_text(mut q, p.session); put_text(mut q, "ids"); put_list(mut q, 1); put_text(mut q, ids[0])
+    let got = p.pack("POST", "/api/serialize", q.view_of())?
+    let data = if got.get("modelContents") is .Some(.Text { data }) { data.clone() } else { fail stop("no model") }
+    let m = rbxl.open(data) catch { rbxl.Bad { reason } => fail stop(reason) }
+    let holder = m.find("Folder/${ids[0]}") ?? fail stop("no object value")
+    proof.must(m.class_name(holder) == "ObjectValue" && m.get(holder, "Value") == .Some("Folder/${ids[0]}/Ground") && m.get(m.find("Folder/${ids[0]}/Ground") ?? -1, "size") == .Some("64 1 40"), "the model is not the block")?
+    let patch = p.pack("POST", "/api/ref-patch", q.view_of())?.get("patch") ?? .Nil
+    proof.must((patch.get("updated") ?? .Nil) is .List { .. }, "no list of links")?
+}
+
+// Four hundred who have no key each announce 32 MB and send what they can.
+priv fn flood(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net } fails { proof.Stop } {
+    let root = new_game(top)?
+    let s = link_to(root, "$top/home", [])?
+    defer s.end()
+    let p = open_game(s.port, s.prefix)?
+    let ear = p.listen()?
+    defer ear.shut()
+    let crowd = Vec.new<std.os.Fd>()
+    defer { Vec.drain_with(move crowd) { move fd => std.sys.Net.close_quiet(move fd) } }
+    let piece = std.bytes.Bytes.from_vec(Vec.filled<u8>(262144, 97))
+    for n in 0u64..400 {
+        let fd = dial(s.port)?
+        std.sys.Net.set_nonblocking(fd, true) catch { std.sys.IoError { kind, .. } => { std.sys.Net.close_quiet(move fd); fail stop("$kind") } }
+        // Half of them say who they are not, half never end their first lines.
+        let head = if n % 2 == 0 { "POST /x HTTP/1.1\r\nHost: evil.com\r\nContent-Length: 33554432\r\n\r\n" } else { "POST /x HTTP/1.1\r\nX: " }
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str(head))
+        crowd.push_linear(move fd)
+        // The plugin is heard at once, in the middle of them.
+        if n % 50 == 49 {
+            let start = std.sys.Clock.now()
+            let (status, _) = p.ask("GET", "/api/rojo", [])?
+            proof.must(status == 200 && std.sys.Clock.now() - start < 1_000_000_000, "with $n strangers the plugin hears $status")?
+        }
+    }
+    for _ in 0..8 { for i in 0..crowd.len() { let _ = std.sys.Net.send_from(crowd[i], piece, 0) catch { std.sys.IoError { .. } => 0u64 } } }
+    proof.must(p.ask("GET", "/api/rojo", [])?.0 == 200, "the plugin is cut")?
+    let status = std.sys.Fs.read_text("/proc/${s.child.pid()}/status") catch { std.sys.IoError { .. } | std.Malformed { .. } => fail proof.Stop { why: "its weight is not read" } }
+    for line in status.lines() { if line.starts_with("VmRSS:") {
+        let kb = std.num.parse_u64(std.text.split_whitespace(line)[1]) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        proof.must(kb > 0 && kb < 60_000, "strangers make it weigh $kb kB")?
+    } }
+    // The one that listens was never closed, and still hears.
+    proof.write("$root/maps/Arena.scene", "${proof.read("$root/maps/Arena.scene")?}add Neuf 5 5 5 1 1 1\n")?
+    proof.must(ear.next(5000)? is .Some(_), "the plugin hears nothing more")?
+}
+
+test "a crowd without the key neither weighs nor takes the place of the plugin" {
+    provide { std.sys.Host } { let why = told_on("flood"); if !why.is_empty() { std.sys.Stdio.eprintln(why) }; assert why.is_empty() }
+}
+
+test "only this computer with the key comes in, and nothing that comes in is run" {
+    provide { std.sys.Host } { let why = told_on("doors"); if !why.is_empty() { std.sys.Stdio.eprintln(why) }; assert why.is_empty() }
+}
+
+// ---- The witness: rojo itself serves the same project
+
+priv fn witness(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { proof.Stop } {
+    let rojo = "${proof.build_dir()}/tools/rojo"
+    if !proof.there(rojo) { std.sys.Stdio.eprintln("IGNORÉ : build/tools/rojo manque, le témoin n'a pas été interrogé"); return }
+    let root = "$top/projet"
+    proof.copy_tree("${proof.build_dir()}/../examples/JumpLab", root, [])?
+    proof.write("$root/Extra.model.json", r#"{"ClassName":"Model","Children":[
+        {"Name":"A","ClassName":"Part","Properties":{"Anchored":true,"Size":[1,2,3],"Color":[0.2,0.4,0.6],"Material":"Slate","Shape":"Ball","CustomPhysicalProperties":{"PhysicalProperties":{"density":0.5,"friction":1,"elasticity":0,"frictionWeight":50,"elasticityWeight":25,"acousticAbsorption":0.5}}}},
+        {"Name":"Label","ClassName":"TextLabel","Properties":{"Text":"Bonjour","Position":{"UDim2":[[0.5,10],[0,20]]},"TextColor3":[1,0,0],"Font":"GothamBold"}},
+        {"Name":"Fire","ClassName":"ParticleEmitter","Properties":{"Rate":12,"Lifetime":{"NumberRange":[1,2]}}},
+        {"Name":"Son","ClassName":"Sound","Properties":{"Volume":0.25,"Looped":true}},
+        {"Name":"Tagged","ClassName":"Folder","Properties":{"Tags":{"Tags":["Lava","Door"]},"Attributes":{"Attributes":{"HP":{"Float64":100},"Nom":{"String":"Zoé"},"Ici":{"Vector3":[1,2,3]}}}}}]}"#)?
+    let text = proof.read("$root/JumpLab.project.json")?
+    proof.write("$root/JumpLab.project.json", text.replace("\"Start\": {", "\"Extra\": { \"$$path\": \"Extra.model.json\" },\n      \"Start\": {"))?
+    let port = 34000 + std.sys.Clock.now() / 1000 % 800
+    let theirs = start([rojo, "serve", "$root/JumpLab.project.json", "--port", "$port"], "$top/home")?
+    defer theirs.end()
+    let (first, why_not): (Option<Plug>, str) = (.None, "")
+    for _i in 0u64..100 {
+        first = try { .Some(open_game(port, "")?) } catch { proof.Stop { why } => { why_not = why; .None } }
+        if first.is_some() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let .Some(r) = first else { fail stop("rojo serve does not answer: $why_not") }
+    let s = link_to(root, "$top/home", [])?
+    defer s.end()
+    let p = open_game(s.port, s.prefix)?
+    compare(r, p, "at the opening")?
+    // The same save, seen by both.
+    let (their_ear, our_ear) = (r.listen()?, p.listen()?)
+    let change = try {
+        proof.write("$root/Victory.server.luau", "print('change')\n")?
+        let .Some(a) = their_ear.next(5000)? else { fail stop("rojo says nothing") }
+        r.apply(a)?
+        p.hear(mut our_ear, mut s)?
+        ""
+    } catch { proof.Stop { why } => why }
+    their_ear.shut()
+    our_ear.shut()
+    proof.must(change.is_empty(), change)?
+    compare(r, p, "after a save")?
+}
+
+// Each object of rojo is here, and each value it gives is the same. What the studio adds is the
+// usual value that Roblox gives by itself.
+priv fn compare(theirs: Plug, ours: Plug, when: str) fails { proof.Stop } {
+    let (a, b) = (theirs.by_path(), ours.by_path())
+    proof.must(a.len() == b.len(), "$when: ${a.len()} objects for rojo, ${b.len()} here")?
+    for (path, id) in a.entries() {
+        let mine = b.lookup(path) ?? fail stop("$when: $path is missing")
+        let (.Some(x), .Some(y)) = (theirs.all.get_view(id), ours.all.get_view(mine)) else { fail stop(path) }
+        proof.must(x.class == y.class, "$when: $path is ${x.class} for rojo, ${y.class} here")?
+        for (name, v) in x.props.entries() {
+            // A note of Roblox for its own files: no plugin can set it.
+            if name == "NeedsPivotMigration" { continue }
+            // GothamBold, by its number for rojo, by its family here: one property of Roblox sets the other.
+            if name == "Font" && shown(v) == "Enum=19" {
+                proof.must(shown(y.props.lookup("FontFace") ?? .Nil) == "Font=family=rbxasset://fonts/families/GothamSSm.json weight=Bold style=Normal", "$when: $path is not in GothamBold")?
+                continue
+            }
+            let .Some(w) = y.props.lookup(name) else { fail stop("$when: $path has no $name, rojo says ${shown(v)}") }
+            proof.must(alike(v, w) || same_color(v, w), "$when: $path $name is ${shown(w)}, rojo says ${shown(v)}")?
+        }
+    }
+}
+
+priv fn Plug.by_path(p: Plug) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    let turn: Vec<(str, str)> = [(p.root.clone(), "game")]
+    let at: u64 = 0
+    while at < turn.len() {
+        let (id, here) = turn[at].clone()
+        out.insert(here.clone(), id.clone())
+        if p.all.get_view(id) is .Some(o) { for k in o.kids { if p.all.get_view(k) is .Some(c) { turn.push((k.clone(), "$here/${c.name}")) } } }
+        at += 1
+    }
+    out
+}
+
+// A file of Roblox keeps a colour in 256 steps; the plugin compares them to a hundredth.
+priv fn same_color(a: Pack, b: Pack) -> bool {
+    match (a.only() ?? ("", .Nil), b.only() ?? ("", .Nil)) {
+        ((m, x), (n, y)) => {
+            let (p, q) = (reals_of(x), reals_of(y))
+            if m != "Color3" || n != "Color3uint8" || p.len() != 3 || q.len() != 3 { return false }
+            for i in 0u64..3 { if (p[i] * 255.0 - q[i]).abs() > 0.51 { return false } }
+            true
+        },
+    }
+}
+
+// Two values that the plugin turns into the same one.
+priv fn alike(a: Pack, b: Pack) -> bool {
+    match (a, b) {
+        (.List { all: x }, .List { all: y }) => { if x.len() != y.len() { return false }; for i in 0..x.len() { if !alike(x[i], y[i]) { return false } }; true },
+        (.Table { all: x }, .Table { all: y }) => {
+            if x.len() != y.len() { return false }
+            for (k, v) in x { let .Some(w) = b.get(k.text() ?? "") else { return false }; if !alike(v, w) { return false } }
+            true
+        },
+        _ => { let (m, n) = (a.real(), b.real()); match (m, n) { (.Some(x), .Some(y)) => (x - y).abs() < 0.0001 || x == y, _ => a == b } },
+    }
+}
+
+test "rojo 7.7.1 says the same of the same project" {
+    provide { std.sys.Host } { let why = told_on("witness"); if !why.is_empty() { std.sys.Stdio.eprintln(why) }; assert why.is_empty() }
+}
+
+// ---- Twenty thousand objects
+
+priv fn crowd(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { proof.Stop } {
+    let root = new_game(top)?
+    for m in 0u64..10 {
+        let text = ""
+        for i in 0u64..2000 { text.push("add Roc${i % 50} ${i % 50 * 4} 1 ${i / 50 * 4 + m * 400} 2 2 2\npaint ${1000 + i}\n") }
+        proof.write("$root/maps/Champ$m.scene", text)?
+    }
+    // Messages of a kit, and one of the game itself.
+    std.sys.Fs.make_dir_all("$root/code/messages") catch { std.sys.IoError { kind, .. } => fail stop("$kind") }
+    proof.write("$root/code/messages/essai.txt", "saluer : joueur vers serveur, 2 par seconde\n")?
+    proof.write("$root/messages.txt", "voter : joueur vers serveur, choix entier 1 à 9\n")?
+    let begin = std.sys.Clock.now()
+    let s = link_to(root, "$top/home", [])?
+    defer s.end()
+    let p = open_game(s.port, s.prefix)?
+    let opened = (std.sys.Clock.now() - begin) / 1000000
+    proof.must(p.all.len() > 20000, "${p.all.len()} objects")?
+    let code = proof.read("$root/code/shared/Rules.blood")?
+    let ear = p.listen()?
+    let why = try {
+        let least: u64 = 100000
+        for turn in 1u64..4 {
+            proof.write("$root/code/shared/Rules.blood", "$code\npub fn encore() -> i64 { $turn }\n")?
+            let start = std.sys.Clock.now()
+            p.hear(mut ear, mut s)?
+            least = std.num.min(least, (std.sys.Clock.now() - start) / 1000000)
+        }
+        // The script went first, made alone: it is the one of the whole game.
+        let why = first_difference(p.lines(), lines_of(place_of(root)?, "Essai", names_here()))
+        proof.must(why.is_empty(), why)?
+        std.sys.Stdio.eprintln("${p.all.len()} objets ouverts en $opened ms, un script arrivé en $least ms")
+        // A build writes the two modules of the messages: that save too is made alone, and must
+        // give them with the line of the game, not with those of the kit only.
+        let module = proof.read("$root/code/server/Messages.blood")?
+        proof.must(module.contains("voter"), "no message of the game: $module")?
+        proof.write("$root/code/server/Messages.blood", module)?
+        let _ = s.event("same")?
+        // Wide on purpose: the machine of a test is often shared. The README gives the measure.
+        proof.must(opened < 9000 && least < 1500, "opened in $opened ms, a script in $least ms")?
+        ""
+    } catch { proof.Stop { why } => why }
+    ear.shut()
+    proof.must(why.is_empty(), why)?
+}
+
+test "twenty thousand objects open, and a script still arrives at once" {
+    provide { std.sys.Host } { let why = told_on("crowd"); if !why.is_empty() { std.sys.Stdio.eprintln(why) }; assert why.is_empty() }
+}

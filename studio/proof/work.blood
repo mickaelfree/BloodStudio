@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// When to stop a program. A clock also counts what the other programs of the machine take:
+// the same work then passes alone and fails beside others, and a real hang is read as a slow
+// day. Here the limit is the processor time of the program and of all that it has started,
+// which does not change with the company; and a program that does nothing any more is blocked.
+namespace proof
+
+/// `work` is the processor time in seconds, all cores added. `still` is how long it may wait
+/// while doing nothing.
+@derive(Copy) pub struct Effort { pub work: u64, pub still: u64 }
+
+/// One command of the studio, or one faulty program to build. The longest, `studio make` of
+/// a small game, takes four minutes of processor.
+pub const COMMAND: Effort = Effort { work: 900, still: 180 }
+/// One part of a proof: many commands, each with its own limit, that may wait for a tool
+/// that another part is building.
+pub const PART: Effort = Effort { work: 2400, still: 600 }
+
+@derive(Copy) priv struct Proc { pid: u64, parent: u64, work: u64 }
+
+// One line of /proc/N/stat: who started it, and the ticks that it and its dead children took.
+priv fn proc_of(pid: u64, stat: str) -> Option<Proc> {
+    // The name of a program may hold a space or a bracket: read after the last one.
+    let parts = stat.split(") ")
+    let f = parts[parts.len() - 1].split(" ")
+    if parts.len() < 2 || f.len() < 15 { return .None }
+    let ticks: u64 = 0
+    for i in 11u64..15 { ticks += std.num.parse_u64(f[i]) ?? 0 }
+    .Some(Proc { pid, parent: std.num.parse_u64(f[1]) ?? 0, work: ticks })
+}
+
+/// The program and all that it has started, with their hundredths of a second of processor.
+priv fn family(all: Vec<Proc>, first: u64) -> (Vec<u64>, u64) {
+    let out: Vec<u64> = [first]
+    let work: u64 = 0
+    let at: u64 = 0
+    while at < out.len() {
+        for p in all {
+            if p.pid == out[at] { work += p.work }
+            if p.parent == out[at] && !out.contains(p.pid) { out.push(p.pid) }
+        }
+        at += 1
+    }
+    (out, work)
+}
+
+priv fn processes() -> Vec<Proc> needs { std.sys.Fs } {
+    let out = Vec.new<Proc>()
+    for name in names("/proc") {
+        let pid = std.num.parse_u64(name) ?? continue
+        if proc_of(pid, std.sys.Fs.read_text("/proc/$pid/stat") ?? "") is .Some(p) { out.push(p) }
+    }
+    out
+}
+
+/// Why a program must stop after this second, or nothing. `past` holds its work at each
+/// second, in hundredths. Less than one hundredth of a core is the work of who waits.
+priv fn too_much(past: Vec<u64>, e: Effort) -> str {
+    let n = past.len()
+    if n == 0 { return "" }
+    if past[n - 1] > e.work * 100 { return "stopped after ${past[n - 1] / 100} s of work in $n s: it has no end, or has become too slow" }
+    if n > e.still && past[n - 1] < past[n - 1 - e.still] + e.still { return "stopped: blocked, it has done nothing for ${e.still} s, and ${past[n - 1] / 100} s of work before" }
+    ""
+}
+
+/// `with_us`, or the words as they are on a machine where `studio` is not built yet.
+pub fn tied_here(words: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let tied = with_us(words)
+    if tied.len() > words.len() && !there(tied[0]) { words.clone() } else { tied }
+}
+
+/// Like `start`, with a limit in work and not in time. What it says goes through a new
+/// folder of `temp`, for a pipe that nobody reads would block the program.
+pub fn worked(o: Order, e: Effort, temp: str) -> Ran needs { std.sys.Process, std.sys.Fs } {
+    let own = "$temp/studio-work-${std.sys.Process.pid()}-${std.sys.Fs.temp_seed("work").1}"
+    std.sys.Fs.make_dir_all(own) catch { std.sys.IoError { kind, .. } => return Ran { code: 255, out: "", err: "$own: $kind" } }
+    let (out, err) = ("$own/out", "$own/err")
+    let why = ""
+    let code: u64 = 255
+    let (words, env) = prepared(o)
+    let cmd = std.sys.argv_command(tied_here(words))
+    if !env.is_empty() { cmd.env = .Some(env) }
+    if !o.dir.is_empty() { std.sys.in_dir(mut cmd, o.dir) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: out.clone() }, stderr: .File { path: err.clone() }, own_group: false, reset_sigpipe: true })?
+        let first = child.pid().to_u64()
+        let past = Vec.new<u64>()
+        let seen: u64 = 0
+        let done: u64 = 0
+        loop {
+            let end = child.wait_within(1_000_000_000) catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(std.sys.Exit.Unknown) } }
+            if end is .Some(exit) { code = match exit { .Code { code } => code.to_u64(), _ => 255 }; break }
+            let (all, work) = family(processes(), first)
+            // What a lost program took may leave the sum: the work done is never taken back.
+            if work > seen { done += work - seen }
+            seen = work
+            past.push(done)
+            why = too_much(past, e)
+            if why.is_empty() { continue }
+            for pid in all { let _gone = try { std.sys.Process.kill(pid, 9)?; true } }
+            break
+        }
+        std.sys.IoChild.abort(move child)
+    } catch { std.sys.IoError { path, kind } => { why = "$path: $kind" } }
+    let told = Ran { code, out: said_in(out), err: if why.is_empty() { said_in(err) } else { "$why\n${said_in(err)}" } }
+    std.sys.Fs.remove_tree(own) catch { std.sys.IoError { path, kind } => return Ran { code: 255, out: "", err: "$path: $kind" } }
+    told
+}
+
+/// Like `run`, for a command that does real work: a clean environment, and no clock.
+pub fn working(words: Vec<str>) -> Ran needs { std.sys.Process, std.sys.Fs, std.sys.Env } { worked(Order { words: words.clone(), dir: "", env: [] }, COMMAND, std.sys.temp_dir()) }
+
+/// Like `start`, for a command that does real work.
+pub fn finished(o: Order) -> Ran needs { std.sys.Process, std.sys.Fs, std.sys.Env } { worked(o, COMMAND, std.sys.temp_dir()) }
+
+priv fn said_in(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) catch { std.sys.IoError { .. } => Vec.new<u8>() }) }

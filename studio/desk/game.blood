@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The game as it is now: its objects, its place in three dimensions, and which
+// point of the picture belongs to which object.
+namespace desk
+
+/// The most objects kept in the list; the rest is counted.
+const MOST_ITEMS: u64 = 4000
+
+pub struct Game {
+    root: str, build: str,
+    name: str, revision: str, existing: bool,
+    total: u64, items: Vec<Item>, undo: u64, redo: u64, cursor: u64,
+    history: Vec<str>,
+    world: render.World,
+    // The item of each part, and the number of each item.
+    owner: Map<i32, u64>, by_id: Map<str, u64>, by_place: Map<str, u64>,
+    // Why the last reading failed, or nothing.
+    fault: str,
+    // The same history with the number of times of each line, and what was taken away.
+    lines: Vec<(str, u64)>, buried: Map<str, Buried>, births: i32,
+    // The place in build/ is older than the game.
+    unbuilt: bool,
+    // Free angles are kept in its maps, and whether that was asked.
+    free: bool, asked_free: bool,
+    // How many times the whole game was read, and the whole scene built.
+    readings: u64, scenes: u64,
+    // What the files that are seen were when the scene was built, or nothing.
+    stage: str,
+    // The pictures, sounds and materials of the author, as they were at the last scene.
+    own: str = "",
+    // The forms and the pictures of this scene, in order, and whether the drawing knows others.
+    drawn: str = "", redraw: bool = false,
+}
+
+pub fn Game.new(root: str, build: str) -> Game {
+    Game { root: root.clone(), build: build.clone(), name: "", revision: "", existing: false, total: 0, items: [], undo: 0, redo: 0, cursor: 0, history: [], world: render.World.new(), owner: Map.new<i32, u64>(), by_id: Map.new<str, u64>(), by_place: Map.new<str, u64>(), fault: "", lines: [], buried: Map.new<str, Buried>(), births: 0, unbuilt: false, free: false, asked_free: false, readings: 0, scenes: 0, stage: "" }
+}
+
+fn Game.ops(g: Game, words: Vec<str>) -> Said needs { std.sys.Process } { call("${g.build}/bloodstudio-ops", words) }
+
+/// The revision on the disk now, or nothing when it cannot be read.
+pub fn Game.now(g: Game) -> str needs { std.sys.Process } { g.ops(["query", g.root.clone(), "--limit", "1"]).word("revision") }
+
+/// The size and the time of each file that is used by its name. Cheap: nothing is opened.
+pub fn Game.own_files(g: Game) -> str needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for folder in ["images", "sounds", "textures"] { marks_in("${g.root}/$folder", 0, mut out) }
+    std.text.join(out, "\n")
+}
+
+priv fn marks_in(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 8 { return }
+    for e in std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>() {
+        let path = "$dir/${e.name}"
+        if e.name.starts_with(".") || e.name.ends_with("~") { continue }
+        if e.kind is .Dir { marks_in(path, depth + 1, mut out); continue }
+        let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => continue }
+        out.push("$path ${info.len} ${info.modified}")
+    }
+}
+
+/// Read everything again. What cannot be read keeps its last state.
+pub fn Game.read(mut g: Game) needs { std.sys.Process, std.sys.Fs, std.sys.Env } { let _ = g.read_after(false) }
+
+// The folders that no scene shows. Scripts do not run when a place is built, but one of them
+// holds the light: `Ambiance…` is read.
+priv fn backstage(name: str) -> bool { name.starts_with(".") || name.ends_with(".md") || name is "build" | "play" | "sounds" | "videos" | "films" | "vues" | "tests" | "langues" }
+
+// Every file that the scene may show, and its content. False: one of them cannot be read.
+priv fn seen_in(dir: str, code: bool, mut told: str) -> bool needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
+    let at = Map.new<str, u64>()
+    for i in 0..all.len() { at.insert(all[i].name.clone(), i) }
+    let names = [e.name.clone() for e in all]
+    names.sort()
+    for name in names {
+        let e = all[at.lookup(name) ?? 0]
+        if e.kind is .Dir {
+            if backstage(name) { continue }
+            told.push("$name/\n")
+            if !seen_in("$dir/$name", code || name == "code", mut told) { return false }
+            told.push("/\n")
+            continue
+        }
+        if backstage(name) || code && !name.contains("Ambiance") { continue }
+        if !(e.kind is .File) { return false }
+        let data = std.sys.Fs.read("$dir/$name") catch { std.sys.IoError { .. } => return false }
+        told.push("$name ${digest(data)}\n")
+    }
+    true
+}
+
+priv fn digest(data: [u8]) -> str {
+    let h = Vec.new<u8>()
+    for b in std.crypto.sha256(data) { h.push(b) }
+    std.text.to_hex(h)
+}
+
+// Nothing for a game received from Roblox: its scripts are objects of the scene.
+priv fn Game.stage_now(g: Game) -> str needs { std.sys.Fs } {
+    let told = ""
+    if g.existing || !seen_in(g.root, false, mut told) { "" } else { digest(std.bytes.of_str(told)) }
+}
+
+/// `read`; `saved` when a script has just been written here: the scene is then built again only
+/// when a file that it shows has changed. The answer: what `studio state` found.
+fn Game.read_after(mut g: Game, saved: bool) -> Said needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let same = saved && !g.stage.is_empty() && g.stage_now() == g.stage
+    let before = if same { g.items.clone() } else { [] }
+    g.fault = ""
+    g.readings += 1
+    let state = g.ops(["state", g.root.clone(), "--limit", "3"])
+    if state.code != 0 && state.word("revision").is_empty() { g.fault = "Ce jeu ne se lit pas. ${state.word("error")}${if state.body.is_null() { state.text.clone() } else { "" }}"; return state }
+    g.name = state.word("project")
+    g.existing = state.word("kind") == "roblox"
+    g.undo = count_in(state.body, "undo")
+    g.redo = count_in(state.body, "redo")
+    g.cursor = std.num.parse_u64(state.word("cursor")) ?? 0u64
+    g.events()
+    let items = Vec.new<Item>()
+    let after = ""
+    while items.len() < MOST_ITEMS {
+        let words: Vec<str> = ["query", g.root.clone(), "--full", "--limit", "1000"]
+        if g.existing { for w in ["--zone", "Workspace"] { words.push(w.clone()) } }
+        if !after.is_empty() { words.push("--after"); words.push(after.clone()) }
+        let page = g.ops(words)
+        if page.code != 0 { g.fault = refusal(page.word("finding"), page.word("error")); return state }
+        g.total = count_in(page.body, "total")
+        g.revision = page.word("revision")
+        items_in(page.body, g.existing, mut items)
+        after = page.word("more")
+        if after.is_empty() { break }
+    }
+    // The map first, then the models, then the numbers of the scripts and the screens.
+    let sorted = Vec.new<Item>()
+    for k in 0u64..4 { for i in items { if g.existing && k == 0 || !g.existing && rank(i.zone) == k { sorted.push(i.clone()) } } }
+    g.items = move sorted
+    g.by_id = Map.new<str, u64>()
+    for i in 0..g.items.len() { g.by_id.insert(g.items[i].id.clone(), i) }
+    g.place_again()
+    g.ask_free()
+    // The same blocks in the same places: the place in build/ waits for a calmer moment.
+    if same && g.same_scene(before) {
+        g.unbuilt = true
+        if state.word("finding") == "PROBLEMS" { g.fault = NOT_BUILT.clone() }
+    } else { g.scene() }
+    state
+}
+
+// Each object of the maps keeps its blocks. False when they are no longer the same objects.
+priv fn Game.same_scene(mut g: Game, before: Vec<Item>) -> bool {
+    let (old, now) = (Vec.new<u64>(), Vec.new<u64>())
+    for i in 0..before.len() { if before[i].zone.starts_with("maps/") { old.push(i) } }
+    for i in 0..g.items.len() { if g.items[i].zone.starts_with("maps/") { now.push(i) } }
+    if old.len() != now.len() { return false }
+    for k in 0..old.len() { if before[old[k]].id != g.items[now[k]].id || before[old[k]].props != g.items[now[k]].props { return false } }
+    for k in 0..old.len() { g.items[now[k]].top = before[old[k]].top; g.items[now[k]].parts = before[old[k]].parts.clone() }
+    g.own_again()
+    true
+}
+
+fn rank(zone: str) -> u64 { if zone.starts_with("maps/") { 0 } else if zone.starts_with("models/") { 1 } else if zone.starts_with("code/") { 2 } else { 3 } }
+
+// The last events of the journal, the newest first.
+priv fn Game.events(mut g: Game) needs { std.sys.Process } {
+    g.history = []
+    g.lines = []
+    if g.cursor == 0 { return }
+    let from = if g.cursor > 30 { g.cursor - 30 } else { 0 }
+    let told = g.ops(["state", g.root.clone(), "--since", "$from", "--limit", "30"])
+    let .Some(rows) = told.body.get_view("since") else { return }
+    for i in 0..rows.len() { if rows.at_view(i) is .Some(e) { g.note_event(event_line(e)) } }
+}
+
+/// One event more, above the others. The same thing several times, as the keys
+/// of one run do, is one line.
+fn Game.note_event(mut g: Game, line: str) {
+    let n = g.lines.len()
+    if n > 0 && g.lines[n - 1].0 == line { g.lines[n - 1].1 += 1 } else { g.lines.push((line.clone(), 1)) }
+    g.history = []
+    for k in 0..std.num.min(g.lines.len(), 30) { let (text, times) = g.lines[g.lines.len() - 1 - k].clone(); g.history.push(if times > 1 { "$text ×$times" } else { text }) }
+}
+
+const NOT_BUILT: str = "Le jeu ne se construit pas : la scène montre le dernier état. Lance « studio check »."
+
+fn Game.scene(mut g: Game) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    g.unbuilt = false
+    g.scenes += 1
+    g.stage = ""
+    let stage = g.stage_now()
+    let built = call("${g.build}/studio", ["build", g.root.clone()])
+    let out = built.word("output")
+    if built.code != 0 || !out.ends_with(".rbxlx") && !out.ends_with(".rbxl") { g.fault = NOT_BUILT.clone(); return }
+    // The files of the author as this computer shows them: see studio/contenus.
+    let here = built.word("local")
+    g.own = g.own_files()
+    let path = "${g.root}/${if !here.is_empty() { here } else if out.ends_with(".rbxlx") { out[0..out.len() - 1].clone() } else { out }}"
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { g.fault = "La place construite ne se lit pas : $path"; return } }
+    let place = rbxl.open(data) catch { rbxl.Bad { reason } => { g.fault = "La place construite ne se lit pas : $reason"; return } }
+    let (shapes, pictures) = render.wanted(place)
+    let drawn = "${std.text.join(shapes, " ")} / ${std.text.join(pictures, " ")}"
+    if drawn != g.drawn { g.redraw = true; g.drawn = drawn }
+    g.world = render.read_world(place, shelf_for(shapes, pictures))
+    g.buried = Map.new<str, Buried>()
+    g.join(place)
+    g.stage = move stage
+}
+
+// Forms and pictures already in the cache of this computer. Nothing is fetched.
+priv fn shelf_for(shapes: [str], pictures: [str]) -> render.Shelf needs { std.sys.Fs, std.sys.Env } {
+    let folder = std.sys.Env.var("BLOODSTUDIO_ASSETS") ?? "${std.sys.Env.var("HOME") ?? "."}/.cache/blood-studio/assets"
+    let shelf = render.Shelf.new()
+    for id in shapes {
+        let data = std.sys.Fs.read("$folder/$id") catch { std.sys.IoError { .. } => continue }
+        if std.bytes.starts_with(data, "<roblox") {
+            if render.union_asset(id, data) is .Some(s) { shelf.shapes.insert(id.clone(), s) }
+            continue
+        }
+        let form = mesh.read_mesh(data) catch { mesh.BadMesh { .. } => continue }
+        shelf.shapes.insert(id.clone(), render.Shape.from_mesh(id, form))
+    }
+    for id in pictures {
+        let data = std.sys.Fs.read("$folder/$id") catch { std.sys.IoError { .. } => continue }
+        let picture = mesh.read_picture(data) catch { mesh.BadMesh { .. } => continue }
+        shelf.pictures.insert(id.clone(), move picture)
+    }
+    shelf
+}
+
+// Which object of the place each item became. A map is a folder of Workspace with
+// its objects in the order of its file; a received game says the path itself.
+priv fn Game.join(mut g: Game, place: rbxl.Place) {
+    g.owner = Map.new<i32, u64>()
+    let tops = Map.new<str, Vec<i32>>()
+    if g.existing {
+        for id in place.all() { let p = place.path(id); let have = tops.lookup(p) ?? []; have.push(id); tops.insert(p, have) }
+    }
+    let used = Map.new<str, u64>()
+    for i in 0..g.items.len() {
+        let key = if g.existing { g.items[i].place.clone() } else {
+            if !g.items[i].zone.starts_with("maps/") { continue }
+            g.items[i].zone.clone()
+        }
+        if !g.existing && !tops.contains(key) {
+            let file = key[5..key.len()].clone()
+            let stem = file[0..file.find(".") ?? file.len()].clone()
+            tops.insert(key.clone(), if place.find("Workspace/$stem") is .Some(top) { place.children(top) } else { [] })
+        }
+        let n = used.lookup(key) ?? 0
+        used.insert(key.clone(), n + 1)
+        let all = tops.lookup(key) ?? []
+        // In a map of pieces each object has its own name, and says its path.
+        if !g.existing && key.ends_with(".pieces") {
+            let .Some(own) = place.find("Workspace/${key[5..key.len() - 7]}/${g.items[i].name}") else { continue }
+            n = 0
+            all = [own]
+        }
+        if n >= all.len() { continue }
+        g.items[i].top = all[n]
+        let parts = Vec.new<i32>()
+        gather(place, g.world, all[n], mut parts)
+        // In a received game a touch chooses the whole model, not one of its blocks:
+        // parents come first. The blocks are in the list.
+        let holder = g.items[i].class_name is "Workspace" | "Folder"
+        for p in parts { if !holder && !g.owner.contains(p) { g.owner.insert(p, i) } }
+        g.items[i].parts = parts
+    }
+}
+
+priv fn gather(place: rbxl.Place, world: render.World, id: i32, mut out: Vec<i32>) {
+    if world.parts.contains(id) { out.push(id) }
+    for c in place.children(id) { gather(place, world, c, mut out) }
+}
+
+/// The box around an item, along the axes of the world. None when it is not in the scene.
+pub fn Game.bounds(g: Game, i: Item) -> Option<(render.V3, render.V3)> {
+    let (lo, hi) = (render.v3(1.0e9, 1.0e9, 1.0e9), render.v3(-1.0e9, -1.0e9, -1.0e9))
+    for id in i.parts {
+        let .Some(p) = g.world.parts.lookup(id) else { continue }
+        let reach = reach_of(p)
+        let (a, b) = (p.at.minus(reach), p.at.plus(reach))
+        lo = render.v3(lo.x.min(a.x), lo.y.min(a.y), lo.z.min(a.z))
+        hi = render.v3(hi.x.max(b.x), hi.y.max(b.y), hi.z.max(b.z))
+    }
+    if hi.x < lo.x { .None } else { .Some((lo, hi)) }
+}
+
+/// From the middle of a part to the sides of the box around it, along the world.
+fn reach_of(p: render.Part) -> render.V3 {
+    let half = p.size.scaled(0.5)
+    render.v3(
+        p.turn.right.x.abs() * half.x + p.turn.up.x.abs() * half.y + p.turn.back.x.abs() * half.z,
+        p.turn.right.y.abs() * half.x + p.turn.up.y.abs() * half.y + p.turn.back.y.abs() * half.z,
+        p.turn.right.z.abs() * half.x + p.turn.up.z.abs() * half.y + p.turn.back.z.abs() * half.z)
+}
+
+/// Three numbers of a text, or nothing.
+fn three_of(text: str) -> Option<[f64; 3]> {
+    let w = std.text.split_whitespace(text)
+    if w.len() != 3 { return .None }
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..3 { out[i] = std.num.parse_f64(w[i]) ?? return .None }
+    .Some(out)
+}
+
+/// 3 and not 3.0; three decimals at most.
+fn number(v: f64) -> str {
+    let n = (v * 1000.0).round().to_i64()
+    if n == 0 { return "0" }
+    let m = if n < 0 { 0 - n } else { n }
+    let sign = if n < 0 { "-" } else { "" }
+    if m % 1000 == 0 { return "$sign${m / 1000}" }
+    let rest = "${m % 1000 + 1000}"
+    let tail = rest[1..4].clone()
+    while tail.ends_with("0") { tail = tail[0..tail.len() - 1].clone() }
+    "$sign${m / 1000}.$tail"
+}
+
+test "numbers are written as people write them" {
+    assert number(3.0) == "3" && number(-0.5) == "-0.5" && number(0.0004) == "0" && number(12.050) == "12.05" && number(-2.001) == "-2.001"
+}

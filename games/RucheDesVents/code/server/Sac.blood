@@ -1,0 +1,595 @@
+//! luau
+// Kit sac: a bag with places. What is found goes in, the seller pays for it, and a
+// larger bag can be bought. The client only asks; everything is decided here.
+//
+//   let Sac = require(game.GetService("ServerScriptService").Sac)
+//   Sac.put(player, "Shell", 5)             one more, worth 5; false when there is no room
+//   Sac.put(player, "Shell", 5, Table { Name: "Pink shell", Money: "Gems" })
+//   Sac.count(player)                       how many are in the bag, and its places
+//   Sac.sell(player)                        sells all: "sold" and the words, or why not:
+//                                           "loading" "busy" "empty" "rich"
+//   Sac.clear(player)                       empties the bag and pays nothing
+//   Sac.on_sell({ player, count => … })     after each sale
+//
+// The list of what a player owns, for the screen. Each kit or script adds its own:
+//   Sac.add_group(Table {
+//       Id: "Heroes", Title: "Heroes",
+//       list: { player => return [Table { Id: "Ben", Name: "Ben", Count: 1, Worn: false }] },
+//       wear: { player, id, on => return true },
+//   })
+// Worn: true or false gives a button, nothing gives none. `wear` is only called for
+// something that `list` gives at this moment, and answers true when it is done.
+//
+// Each sale is one step: the things leave the bag when the money is there, and a
+// player is always saved with one or the other, never both nor none.
+namespace sac
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let CollectionService = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.SacSettings)
+    let Money = require(ReplicatedStorage.MonnaieSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Sac = Table {}
+    // The bags that are right, from the first to the largest.
+    let bags = Table {}
+    let (groups, listeners) = (Table {}, Table {})
+    // Player → how many things are in the bag. Also says that the data was looked at.
+    let totals = Table {}
+    // Player → true while a sale is going on.
+    let selling = Table {}
+    // Seller of the map → true.
+    let sellers = Table {}
+    let top = 1000000000000
+
+    Sauvegarde.add("Sac", Table { Bag: "", Places: 0, Items: Table {} })
+
+    // What is wrong with this bag, or nil.
+    fn mistake(one) {
+        if typeof(one) != "table" || typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") || luau.len(one.Id) > 40 { return "the Id of a bag needs letters, digits and _ only" }
+        for (_, other) in bags { if other.Id == one.Id { return "two bags have the Id ${one.Id}" } }
+        if !Demandes.whole(one.Places, 1, 1000000) { return "the Places of ${one.Id} must be a whole number above 0" }
+        if !Demandes.whole(one.Price, 0, top) { return "the Price of ${one.Id} must be a whole number" }
+        if !Monnaie.known(one.Money) { return "${one.Id} is paid in ${one.Money}, which is not in MonnaieSettings" }
+        let last = bags[luau.len(bags)]
+        if last && one.Places <= last.Places { return "${one.Id} must have more places than ${last.Id}" }
+        return ()
+    }
+    for (_, one) in if typeof(Settings.Bags) == "table" { Settings.Bags } else { Table {} } {
+        let why = mistake(one)
+        if why { warn("SacSettings: ${why}") } else { table.insert(bags, one) }
+    }
+    if !bags[1] {
+        warn("SacSettings: Bags has no bag; one of 20 places is used")
+        table.insert(bags, Table { Id: "Small", Name: "Small bag", Places: 20, Price: 0 })
+    }
+
+    let reach = Settings.Reach
+    if typeof(reach) != "number" || !(reach >= 1 && reach <= 1000) {
+        warn("SacSettings: Reach must be a number from 1 to 1000; 14 is used")
+        reach = 14
+    }
+
+    // Another kit of this game, or nil.
+    fn other(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { found } else { () }
+    }
+
+    // The saved bag, or nil while the data is not here. What no version of this kit
+    // wrote is thrown away once: it would stop the sales.
+    fn open(player) {
+        let saved = Sauvegarde.get(player, "Sac")
+        if !saved || totals[player] { return saved }
+        if typeof(saved.Items) != "table" { saved.Items = Table {} }
+        let total = 0
+        for (key, line) in table.clone(saved.Items) {
+            if typeof(line) == "table" && Demandes.whole(line.Count, 1, top) && Demandes.whole(line.Worth, 0, math.huge) && typeof(line.Name) == "string" {
+                total += line.Count
+            } else {
+                saved.Items[key] = ()
+            }
+        }
+        totals[player] = total
+        return saved
+    }
+
+    // Which bag this player has. One that left the settings gives the largest that is
+    // not larger than it was.
+    fn level(saved) {
+        let best = 1
+        for (place, one) in bags {
+            if one.Id == saved.Bag { return place }
+            if one.Places <= (tonumber(saved.Places) || 0) { best = place }
+        }
+        return best
+    }
+
+    fn Sac.count(player) {
+        let saved = open(player)
+        if !saved { return (0, 0) }
+        return (totals[player], bags[level(saved)].Places)
+    }
+
+    fn full(player) {
+        let (count, places) = Sac.count(player)
+        return count >= places
+    }
+
+    // The bag on the back: larger as it fills, and red with words when it is full, so
+    // that everyone sees it from far.
+    fn carry(player) {
+        if !Settings.Back { return }
+        let body = player.Character
+        let back = body && (body.FindFirstChild("UpperTorso") || body.FindFirstChild("Torso") || body.FindFirstChild("HumanoidRootPart"))
+        let saved = open(player)
+        if !back || !saved { return }
+        let (count, places) = Sac.count(player)
+        // Five sizes are enough to see it, and seldom change.
+        let step = if count >= places { 5 } else { math.floor(count / places * 5) }
+        let old = body.FindFirstChild("SacDos")
+        if old {
+            if old.GetAttribute("Step") == step { return }
+            old.Destroy()
+        }
+        let size = Vector3.new(1.3 + step * 0.16, 1.4 + step * 0.2, 0.6 + step * 0.26)
+        let part = Instance.new("Part")
+        part.Name = "SacDos"
+        part.SetAttribute("Step", step)
+        part.Size = size
+        part.Color = if step == 5 { Color3.fromRGB(209, 67, 43) } else if typeof(Settings.Color) == "Color3" { Settings.Color } else { Color3.fromRGB(245, 161, 29) }
+        part.Material = Enum.Material.SmoothPlastic
+        part.CanCollide = false
+        part.CanTouch = false
+        part.CanQuery = false
+        part.Massless = true
+        part.CFrame = back.CFrame * CFrame.new(0, 0, back.Size.Z / 2 + size.Z / 2)
+        let link = Instance.new("WeldConstraint")
+        link.Part0 = back
+        link.Part1 = part
+        link.Parent = part
+        if step == 5 {
+            let board = Instance.new("BillboardGui")
+            board.Name = "SacPlein"
+            board.Adornee = part
+            board.Size = UDim2.fromOffset(170, 34)
+            board.StudsOffsetWorldSpace = Vector3.new(0, 4.6, 0)
+            board.MaxDistance = 250
+            board.AlwaysOnTop = true
+            board.Active = false
+            let label = Instance.new("TextLabel")
+            label.Name = "Words"
+            label.BackgroundTransparency = 1
+            label.Size = UDim2.fromScale(1, 1)
+            label.Font = Enum.Font.FredokaOne
+            label.TextSize = 24
+            label.TextColor3 = Color3.fromRGB(255, 120, 130)
+            label.Text = Settings.Full
+            label.Parent = board
+            let edge = Instance.new("UIStroke")
+            edge.Color = Color3.fromRGB(74, 43, 28)
+            edge.Thickness = 3
+            edge.Parent = label
+            board.Parent = part
+        }
+        part.Parent = body
+    }
+
+    // For the screens: what is in the bag, its places, and the next one.
+    fn show(player) {
+        let saved = open(player)
+        if !saved { return }
+        let (count, places) = Sac.count(player)
+        let next_one = bags[level(saved) + 1]
+        player.SetAttribute("SacCount", count)
+        player.SetAttribute("SacNext", if next_one { next_one.Id } else { "" })
+        player.SetAttribute("SacPlaces", places)
+        carry(player)
+    }
+
+    // One line for each thing and each money: a thousand rocks are one line.
+    fn store(player, kind, name, worth, money) {
+        let saved = open(player)
+        if !saved || full(player) { return false }
+        let key = "${kind}|${money || ""}"
+        let line = saved.Items[key]
+        if !line {
+            line = Table { Name: name, Count: 0, Worth: 0, Money: money }
+            saved.Items[key] = line
+        }
+        line.Name = name
+        line.Count += 1
+        line.Worth += worth
+        totals[player] += 1
+        show(player)
+        return true
+    }
+
+    fn Sac.put(player, kind, worth, about) {
+        let more = about || Table {}
+        let price = Demandes.whole(worth, 0, top)
+        if !Demandes.word(kind, 40) || !price || !Monnaie.known(more.Money) { return false }
+        return store(player, kind, tostring(more.Name || kind), price, more.Money)
+    }
+
+    fn Sac.clear(player) {
+        let saved = open(player)
+        if !saved || selling[player] { return false }
+        saved.Items = Table {}
+        totals[player] = 0
+        show(player)
+        return true
+    }
+
+    fn Sac.on_sell(f) {
+        table.insert(listeners, f)
+    }
+
+    // What the bag is worth, money by money, always in the same order.
+    fn lots(saved) {
+        let keys = Table {}
+        for (key, _) in saved.Items { table.insert(keys, key) }
+        table.sort(keys)
+        let (list, by_money) = (Table {}, Table {})
+        for (_, key) in keys {
+            let line = saved.Items[key]
+            // A money that left the game: the first one pays, or this would stay for ever.
+            let money = if line.Money != () && Monnaie.known(line.Money) { line.Money } else { () }
+            let lot = by_money[money || ""]
+            if !lot {
+                lot = Table { money: money, worth: 0, lines: Table {} }
+                by_money[money || ""] = lot
+                table.insert(list, lot)
+            }
+            lot.worth += line.Worth
+            table.insert(lot.lines, Table { key: key, count: line.Count, worth: line.Worth })
+        }
+        // The first money first.
+        table.sort(list, { a, b => return (a.money || "") < (b.money || "") })
+        return list
+    }
+
+    // A bonus of the game may wait, fail or sell again: until the money is there
+    // nothing leaves the bag, and `selling` refuses a second sale.
+    fn Sac.sell(player) {
+        let saved = open(player)
+        if !saved { return "loading" }
+        if selling[player] { return "busy" }
+        if totals[player] == 0 { return "empty" }
+        selling[player] = true
+        let (sold, words) = (0, Table {})
+        for (_, lot) in lots(saved) {
+            let before = Monnaie.amount(player, lot.money)
+            // A full purse would take the things for nothing.
+            if !before || (before >= Money.Most && lot.worth > 0) { continue }
+            let (ok, paid) = pcall({ => return Monnaie.earn(player, lot.worth, lot.money) })
+            if !ok { warn("Sac: the sale of ${player.Name} stopped: ${tostring(paid)}") }
+            if !ok || !paid { continue }
+            for (_, one) in lot.lines {
+                let line = saved.Items[one.key]
+                line.Count -= one.count
+                line.Worth -= one.worth
+                if line.Count <= 0 { saved.Items[one.key] = () }
+                sold += one.count
+            }
+            let gained = (Monnaie.amount(player, lot.money) || before) - before
+            table.insert(words, if lot.money { "+${gained} ${lot.money}" } else { "+${gained}" })
+        }
+        selling[player] = ()
+        if sold == 0 { return "rich" }
+        // Who left meanwhile is saved with what was paid.
+        if totals[player] { totals[player] -= sold }
+        show(player)
+        for (_, f) in listeners { task.spawn(f, player, sold) }
+        return ("sold", table.concat(words, ", "))
+    }
+
+    // To who sells: "sold" and the words, "empty" or "rich".
+    let news = Instance.new("RemoteEvent")
+    news.Name = "SacNews"
+    news.Parent = ReplicatedStorage
+
+    // The kit zones: nothing in a zone that is closed for the player.
+    fn allowed(player, object) {
+        let zones = other("Zones")
+        if !zones { return true }
+        let Zones = require(zones)
+        return Zones.allows(player, object)
+    }
+
+    // A client can claim a touch or a click from anywhere: look where it stands.
+    fn beside(player, object) {
+        let body = player.Character
+        let human = body && body.FindFirstChildOfClass("Humanoid")
+        let root = body && body.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return false }
+        let (at, size) = (object.GetPivot(), ())
+        if object.IsA("Model") { (at, size) = object.GetBoundingBox() } else { size = object.Size }
+        let near = at.PointToObjectSpace(root.Position)
+        let far = Vector3.new(math.max(math.abs(near.X) - size.X / 2, 0), math.max(math.abs(near.Y) - size.Y / 2, 0), math.max(math.abs(near.Z) - size.Z / 2, 0)).Magnitude
+        // Written so that a place that is not a number is refused.
+        return far <= reach
+    }
+
+    // Player → when the seller last spoke: many limbs touch at once.
+    let told = Table {}
+    fn visit(player, object) {
+        if !sellers[object] || !object.IsDescendantOf(workspace) || !beside(player, object) || !allowed(player, object) { return }
+        let (answer, words) = Sac.sell(player)
+        if answer == "loading" || answer == "busy" { return }
+        let now = os.clock()
+        if answer != "sold" && now - (told[player] || -math.huge) < 4 { return }
+        told[player] = now
+        news.FireClient(player, answer, words)
+    }
+
+    fn find(object) {
+        if object.Name != Settings.Seller || sellers[object] || !object.IsDescendantOf(workspace) { return }
+        if !object.IsA("Model") && !object.IsA("BasePart") { return }
+        // Not a player who has this name, nor a piece of another seller.
+        let up = object
+        while up && up != workspace {
+            if sellers[up] || Players.GetPlayerFromCharacter(up) { return }
+            up = up.Parent
+        }
+        sellers[object] = true
+        object.Destroying.Connect({ => sellers[object] = () })
+        let click = object.FindFirstChildOfClass("ClickDetector") || Instance.new("ClickDetector")
+        click.MaxActivationDistance = reach + 10
+        click.MouseClick.Connect({ player => visit(player, object) })
+        click.Parent = object
+        let parts = object.GetDescendants()
+        table.insert(parts, object)
+        for (_, part) in parts {
+            if part.IsA("BasePart") {
+                part.Touched.Connect({ limb =>
+                    let player = limb.Parent && Players.GetPlayerFromCharacter(limb.Parent)
+                    if player { visit(player, object) }
+                })
+            }
+        }
+        // The screen of each player writes above it.
+        object.AddTag("SacMarchand")
+    }
+    // A script may give the name just after the parent.
+    workspace.DescendantAdded.Connect({ object => task.defer(find, object) })
+    for (_, object) in workspace.GetDescendants() { find(object) }
+
+    fn has_seller() {
+        for (object, _) in sellers { if object.IsDescendantOf(workspace) { return true } }
+        return false
+    }
+
+    // The harvest. Without a seller nobody could sell: it pays as before.
+    let harvest = Settings.Harvest && other("Recolte")
+    if harvest {
+        let Recolte = require(harvest)
+        Recolte.set_bag({ player, kind, name, gain, money, rare =>
+            if !has_seller() { return () }
+            return if store(player, if rare { "${kind}*" } else { kind }, name, gain, money) { "+1 ${name}" } else { false }
+        })
+        // With a full bag nothing breaks for nothing.
+        Recolte.add_rule({ player => return !full(player) || !has_seller() })
+        task.delay(10, { =>
+            if !has_seller() { warn("Sac: no block and no model of the map is named ${Settings.Seller}: the harvest pays at once") }
+        })
+    }
+
+    fn Sac.add_group(group) {
+        if typeof(group) != "table" || !Demandes.word(group.Id, 40) || typeof(group.list) != "function" {
+            warn("Sac: a group needs an Id and a function list")
+            return false
+        }
+        for (place, old) in groups {
+            if old.Id == group.Id {
+                groups[place] = group
+                return true
+            }
+        }
+        table.insert(groups, group)
+        return true
+    }
+
+    // What this group says that the player owns. One that fails shows nothing and does
+    // not stop the others.
+    let failed = Table {}
+    fn rows_of(player, group) {
+        let (ok, list) = pcall(group.list, player)
+        if ok && typeof(list) == "table" { return list }
+        if !failed[group.Id] {
+            failed[group.Id] = true
+            warn("Sac: the group ${group.Id} gave no list: ${tostring(list)}")
+        }
+        return Table {}
+    }
+
+    Sac.add_group(Table {
+        Id: "Loot", Title: Settings.Loot,
+        list: { player =>
+            let (out, saved) = (Table {}, open(player))
+            if !saved { return out }
+            for (key, line) in saved.Items {
+                let worth = if line.Money { "${line.Worth} ${line.Money}" } else { "${line.Worth}" }
+                table.insert(out, Table { Id: key, Name: line.Name, Count: line.Count, Note: worth })
+            }
+            return out
+        },
+    })
+
+    // The tool in the hand or in the pack, and where it is.
+    fn tool_of(player, name) {
+        let body = player.Character
+        let held = body && body.FindFirstChild(name)
+        if held && held.IsA("Tool") { return (held, true) }
+        let pack = player.FindFirstChildOfClass("Backpack")
+        let kept = pack && pack.FindFirstChild(name)
+        if kept && kept.IsA("Tool") { return (kept, false) }
+        return ()
+    }
+
+    let shop = Settings.Items && other("Boutique")
+    if shop {
+        let Boutique = require(shop)
+        let goods = require(ReplicatedStorage.BoutiqueSettings).Items
+        Sac.add_group(Table {
+            Id: "Items", Title: Settings.Shop,
+            list: { player =>
+                let out = Table {}
+                for (_, item) in goods {
+                    let count = if typeof(item.Id) == "string" && Boutique.known(item.Id) { Boutique.count(player, item.Id) } else { 0 }
+                    if count <= 0 { continue }
+                    let worn = ()
+                    if item.Tool {
+                        let (tool, held) = tool_of(player, item.Tool)
+                        if tool { worn = held }
+                    }
+                    table.insert(out, Table { Id: item.Id, Name: item.Name, Count: count, Worn: worn })
+                }
+                return out
+            },
+            wear: { player, id, on =>
+                for (_, item) in goods {
+                    if item.Id != id || !item.Tool { continue }
+                    let (tool, held) = tool_of(player, item.Tool)
+                    let human = player.Character.FindFirstChildOfClass("Humanoid")
+                    if !tool || !human || human.Health <= 0 { return false }
+                    if on && !held { human.EquipTool(tool) }
+                    if !on && held { human.UnequipTools() }
+                    return true
+                }
+                return false
+            },
+        })
+    }
+
+    let animals = Settings.Pets && other("Pets")
+    if animals {
+        let Pets = require(animals)
+        let kinds = require(ReplicatedStorage.PetsSettings).Pets
+        // The kit pets has its own requests: the screen sends them to it.
+        Sac.add_group(Table {
+            Id: "Pets", Title: Settings.Animals, Remote: "PetsAsk", On: "call", Off: "rest",
+            list: { player =>
+                let out = Table {}
+                for (_, pet) in Pets.list(player) {
+                    let about = kinds[pet.Kind]
+                    if about { table.insert(out, Table { Id: pet.Id, Name: about.Name || pet.Kind, Count: 1, Worn: pet.Out == true }) }
+                }
+                return out
+            },
+        })
+    }
+
+    let dresses = Settings.Outfits && other("Heros")
+    if dresses {
+        let Heros = require(dresses)
+        let outfits = require(ReplicatedStorage.HerosSettings).Tenues
+        Sac.add_group(Table {
+            Id: "Outfits", Title: Settings.Dresses,
+            list: { player =>
+                let (out, seen) = (Table {}, Table {})
+                for (_, item) in outfits {
+                    if seen[item.Id] || !Heros.owns(player, item.Id) { continue }
+                    seen[item.Id] = true
+                    table.insert(out, Table { Id: item.Id, Name: item.Name, Count: 1, Worn: Heros.worn(player) == item.Id })
+                }
+                return out
+            },
+            wear: { player, id, on => return Heros.wear(player, if on { id } else { "" }) },
+        })
+    }
+
+    // Everything the player owns, in a fixed order, and a word that changes with it.
+    fn everything(player) {
+        let (out, marks) = (Table {}, Table {})
+        for (place, group) in groups {
+            let list = Table {}
+            for (_, row) in rows_of(player, group) {
+                if typeof(row) != "table" || (typeof(row.Id) != "string" && typeof(row.Id) != "number") { continue }
+                let worn = if typeof(row.Worn) == "boolean" { row.Worn } else { () }
+                table.insert(list, Table { Id: row.Id, Name: tostring(row.Name || row.Id), Count: tonumber(row.Count) || 1, Worn: worn, Note: row.Note && tostring(row.Note), Group: place })
+            }
+            table.sort(list, { a, b => return if typeof(a.Id) == "number" && typeof(b.Id) == "number" { a.Id < b.Id } else { tostring(a.Id) < tostring(b.Id) } })
+            for (_, row) in list {
+                table.insert(out, row)
+                table.insert(marks, "${place}:${row.Id}:${row.Name}:${row.Count}:${tostring(row.Worn)}:${row.Note || ""}")
+            }
+        }
+        return (out, table.concat(marks, "\n"))
+    }
+
+    // Player → the last list that was sent, as one word, and its number.
+    let sent = Table {}
+
+    // `known`: the number of the list that the screen already has. Nothing is sent again.
+    fn list_for(player, known) {
+        if !Demandes.allow(player, "SacList", 5) { return "failed" }
+        if !open(player) { return "failed" }
+        let (rows, mark) = everything(player)
+        let mine = sent[player] || Table { number: 0 }
+        if mine.mark != mark {
+            mine = Table { mark: mark, number: mine.number + 1 }
+            sent[player] = mine
+        }
+        if known == mine.number { return "same" }
+        let titles = Table {}
+        for (_, group) in groups { table.insert(titles, Table { Id: group.Id, Title: tostring(group.Title || group.Id), Remote: group.Remote, On: group.On, Off: group.Off }) }
+        return ("list", mine.number, rows, titles)
+    }
+
+    // Nothing waits between the payment and the bag: both happen, or neither.
+    fn grow(player, wanted) {
+        let saved = open(player)
+        if !saved { return "failed" }
+        let next_one = bags[level(saved) + 1]
+        // An answer to an older screen: the same press that came twice.
+        if !next_one || wanted != next_one.Id { return "failed" }
+        if !Monnaie.take(player, next_one.Price, next_one.Money) { return "poor" }
+        saved.Bag = next_one.Id
+        saved.Places = next_one.Places
+        show(player)
+        return "grown"
+    }
+
+    fn wear(player, name, id, on) {
+        if typeof(on) != "boolean" { return "failed" }
+        for (_, group) in groups {
+            if group.Id != name || typeof(group.wear) != "function" { continue }
+            for (_, row) in rows_of(player, group) {
+                if row.Id != id || typeof(row.Worn) != "boolean" { continue }
+                let (ok, done) = pcall(group.wear, player, id, on)
+                return if ok && done == true { "done" } else { "failed" }
+            }
+        }
+        return "failed"
+    }
+
+    fn ask(player, what, first, second, third) {
+        if what == "list" { return list_for(player, first) }
+        if !Demandes.allow(player, "Sac", 5) { return "failed" }
+        if what == "grow" { return grow(player, first) }
+        if what == "wear" { return wear(player, first, second, third) }
+        return "failed"
+    }
+
+    let remote = Instance.new("RemoteFunction")
+    remote.Name = "SacAsk"
+    remote.OnServerInvoke = ask
+    remote.Parent = ReplicatedStorage
+
+    Sauvegarde.on_ready({ player =>
+        show(player)
+        player.CharacterAdded.Connect({ body =>
+            body.WaitForChild("HumanoidRootPart", 5)
+            carry(player)
+        })
+    })
+    Players.PlayerRemoving.Connect({ player =>
+        for (_, memory) in [totals, selling, told, sent] { memory[player] = () }
+    })
+    return Sac
+}

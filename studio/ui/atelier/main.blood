@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// bloodstudio-ecrans: see, change and judge the screens of a game. One line of
+// JSON for each answer.
+namespace ecrans
+
+priv const USAGE: str = """
+bloodstudio-ecrans liste JEU                     les écrans du jeu
+bloodstudio-ecrans voir JEU ECRAN [options]      où est chaque élément, et ce qui ne va pas sur six appareils
+    --appareil petit|encoche|tablette|pc|tele|texte   celui que l'on regarde, et où « place » compte
+    --choisi CHEMIN      ses réglages            --montre CHEMIN   une fenêtre fermée est montrée
+    --do GESTE           essaie ce geste, sans rien écrire ; plusieurs fois si l'on veut
+    --image SORTIE.png   l'image de l'appareil   --ouverture 0..1  son arrivée, à ce moment
+bloodstudio-ecrans changer JEU ECRAN [--write] [--geste NOM] [--vu CHEMIN=MARQUE] [--appareil A] --do GESTE…
+    place CHEMIN X Y L H · nudge CHEMIN DX DY · set CHEMIN CLÉ VALEUR · unset CHEMIN CLÉ · rename CHEMIN NOM
+    copy CHEMIN · delete CHEMIN · order CHEMIN N · into CHEMIN PARENT · add PARENT CLASSE NOM [X Y L H]
+    align left|center|right|top|middle|bottom|spreadx|spready CHEMIN… · next CHEMIN Up|Down|Left|Right CHEMIN|- · theme NOM
+bloodstudio-ecrans annuler|retablir JEU ECRAN    un geste écrit ici
+bloodstudio-ecrans actions JEU                   ce qu'un bouton peut faire dans ce jeu (Does)
+bloodstudio-ecrans neuf JEU NOM [--write]        un écran vide
+bloodstudio-ecrans deviner IMAGE JEU NOM [--write]   un premier écran, d'après une image, et ce qui a été deviné
+"""
+
+pub struct Ask { words: Vec<str>, glass: str = "petit", chosen: Vec<str> = [], shown: Vec<str> = [], orders: Vec<str> = [], image: str = "", raw: str = "", room_w: u32 = 0, room_h: u32 = 0, small: u32 = 0, moment: f32 = 2.0, write: bool = false, gesture: str = "", seen: Vec<str> = [], by: str = "" }
+
+priv fn asked(args: Vec<str>) -> Ask fails { Sorry } {
+    let a = Ask { words: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let w = args[i].clone()
+        i += 1
+        if !w.starts_with("--") { a.words.push(w); continue }
+        if w == "--write" { a.write = true; continue }
+        if !(w is "--appareil" | "--choisi" | "--montre" | "--do" | "--image" | "--brut" | "--toile" | "--vignettes" | "--ouverture" | "--geste" | "--vu" | "--by") { fail sorry("$w n'est pas connu\n${USAGE.trim()}") }
+        if i >= args.len() { fail sorry("$w demande une valeur") }
+        let v = args[i].clone()
+        i += 1
+        match w {
+            "--appareil" => { a.glass = v }, "--choisi" => a.chosen.push(v), "--montre" => a.shown.push(v), "--do" => a.orders.push(v),
+            "--image" => { a.image = v }, "--brut" => { a.raw = v }, "--geste" => { a.gesture = v }, "--vu" => a.seen.push(v), "--by" => { a.by = v },
+            "--vignettes" => { a.small = std.num.clamp(std.num.parse_u32(v) ?? 0u32, 0, 600) },
+            "--ouverture" => { a.moment = (std.num.parse_f32(v) catch { _ => fail sorry("--ouverture va de 0 à 1") }).max(0.0).min(1.0) },
+            _ => {
+                let n = v.split("x")
+                if n.len() != 2 { fail sorry("--toile s'écrit 800x500") }
+                a.room_w = std.num.clamp(std.num.parse_u32(n[0]) ?? 0u32, 16, 4096)
+                a.room_h = std.num.clamp(std.num.parse_u32(n[1]) ?? 0u32, 16, 4096)
+            },
+        }
+    }
+    a
+}
+
+@derive(std.Json)
+pub struct Piece { path: str, class_name: str, name: str, depth: u64, x: f32, y: f32, w: f32, h: f32, seen: bool, closed: bool, own: bool, many: u64, held: bool, mark: str }
+@derive(std.Json)
+pub struct Wrong { code: str, level: u8, words: str, paths: Vec<str>, boxes: Vec<Vec<f32>> }
+@derive(std.Json)
+pub struct Panel { name: str, label: str, w: u32, h: u32, scale: f32, px_w: u32, px_h: u32, at: u64, faults: Vec<Wrong> }
+@derive(std.Json)
+pub struct Walk { from: str, way: str, to: str, written: bool }
+@derive(std.Json)
+pub struct Setting { key: str, value: str, own: bool }
+@derive(std.Json)
+pub struct Seen { ok: bool, screen: str, hash: str, title: str, theme: str, colors: Vec<str>, undo: u64, redo: u64, glass: str, chosen: Vec<str>, many: u64, nodes: Vec<Piece>, settings: Vec<Setting>, panels: Vec<Panel>, pad: Vec<str>, walks: Vec<Walk>, serious: u64 }
+@derive(std.Json)
+pub struct Changed { ok: bool, screen: str, hash: str, written: bool, chosen: Vec<str>, many: u64, files: Vec<str>, text: str }
+
+fn hash_of(text: str) -> str { "${std.hash.crc32(std.bytes.of_str(text))}" }
+
+priv fn glass_named(name: str) -> ui.Glass fails { Sorry } {
+    for g in ui.glasses() { if g.name == name { return g.clone() } }
+    fail sorry("« $name » n'est pas un appareil : petit, encoche, tablette, pc, tele ou texte")
+}
+
+priv fn read(name: str, text: str) -> ui.Source fails { Sorry } { ui.read(text) catch { ui.Invalid { line, reason } => fail sorry("ui/$name.ui ne se lit pas, ligne $line : $reason") } }
+
+/// The gestures, one after the other, on this text.
+priv fn done(name: str, text: str, a: Ask, glass: ui.Glass, fonts: str) -> ui.Edited needs { std.sys.Fs } fails { Sorry } {
+    let out = ui.Edited { text: text.clone(), chosen: a.chosen.clone(), many: 1 }
+    for line in a.orders {
+        let s = read(name, out.text)?
+        open_up(mut s.doc, a.shown)
+        let seen = ui.resolve_with(s.doc, glass.device(), ui.load_fonts(s.doc, fonts))
+        out = ui.edit(s, seen, line) catch { ui.Refusal { why } => fail sorry(why) }
+    }
+    out
+}
+
+// What is closed in the game is seen here when one works on it.
+priv fn open_up(mut doc: ui.Document, shown: Vec<str>) {
+    for path in shown {
+        let at: i32 = if doc.find(path) is .Some(n) { n.to_i32() } else { -1 }
+        while at >= 0 { doc.nodes[at.to_u64()].visible = true; at = doc.nodes[at.to_u64()].parent }
+    }
+}
+
+// How a window is at a moment of its opening: what EcransVivants does.
+priv fn midway(mut doc: ui.Document, path: str, t: f32) {
+    let .Some(n) = doc.find(path) else { return }
+    let way = ""
+    for e in doc.nodes[n].extras { if e.name == "Opens" { if e.value is .Text(w) { way = w.split(" ")[0].clone() } } }
+    let k = 1.0 - (1.0 - t) * (1.0 - t)
+    match way {
+        "pop" => {
+            for c in doc.nodes[n].children { if doc.nodes[c].class_name == "UIScale" { doc.nodes[c].scale = doc.nodes[c].scale * (0.6 + 0.4 * k); return } }
+            let one = ui.Node.blank("UIScale", "UIScale")
+            one.parent = n.to_i32()
+            one.scale = 0.6 + 0.4 * k
+            doc.nodes[n].children.push(doc.nodes.len())
+            doc.nodes.push(move one)
+        },
+        "fade" => { doc.nodes[n].group_transparency = 1.0 - k },
+        "up" | "down" => { let by = ((1.0 - k) * if way == "up" { 60.0f32 } else { -60.0 }).round().to_i32(); doc.nodes[n].position.y.offset = doc.nodes[n].position.y.offset + by },
+        "left" | "right" => { let by = ((1.0 - k) * if way == "left" { 60.0f32 } else { -60.0 }).round().to_i32(); doc.nodes[n].position.x.offset = doc.nodes[n].position.x.offset + by },
+        _ => {},
+    }
+}
+
+priv const GROUND: ui.Color = ui.Color { r: 88, g: 104, b: 122 }
+
+priv fn looked(root: str, name: str, text: str, a: Ask, e: ui.Edited, fonts_at: str) -> Seen needs { std.sys.Fs } fails { Sorry } {
+    let glass = glass_named(a.glass)?
+    let s = read(name, e.text)?
+    // What is only tried is not yet in the file: its mark is the one of the file.
+    let marks = Vec.new<str>()
+    if e.text == text { for n in 0..s.doc.nodes.len() { marks.push(s.mark(n)) } } else {
+        let old = read(name, text)?
+        for n in 0..s.doc.nodes.len() { marks.push(if old.doc.find(s.doc.path(n)) is .Some(o) { old.mark(o) } else { s.mark(n) }) }
+    }
+    let open = [n.visible for n in s.doc.nodes]
+    open_up(mut s.doc, a.shown)
+    let chosen = [c.clone() for c in e.chosen if s.doc.find(c).is_some()]
+    let fonts = ui.load_fonts(s.doc, fonts_at)
+    let (undo, redo) = depths(root, name)
+    let theme = ui.theme_named(s.doc.theme)
+    let colors = Vec.new<str>()
+    if theme is .Some(t) { for c in [t.accent, t.accent_text, t.panel, t.text, t.muted, t.stroke, t.background] { let one = std.text.upper(ui.color_hex(c)); if !colors.contains(one) { colors.push(one) } } }
+    let out = Seen { ok: true, screen: name.clone(), hash: hash_of(text), title: s.doc.title.clone(), theme: s.doc.theme.clone(), colors, undo, redo, glass: glass.name.clone(), chosen: chosen.clone(), many: e.many, nodes: [], settings: [], panels: [], pad: [], walks: [], serious: 0 }
+    // The colours that the screens of this game already have.
+    for color in palette(root, name, e.text) { if !out.colors.contains(color) && out.colors.len() < 18 { out.colors.push(color.clone()) } }
+    let paths = [s.doc.path(n) for n in 0..s.doc.nodes.len()]
+    if a.moment <= 1.0 { for c in chosen { midway(mut s.doc, c, a.moment) } }
+    let raw = Vec.new<u8>()
+    for g in ui.glasses() {
+        let main = g.name == glass.name
+        let v = ui.view(s.doc, fonts, g)
+        let scale: f32 = 1.0
+        let drawn: (u32, u32, Vec<u8>) = (0, 0, [])
+        let (w, h) = if main { (a.room_w, a.room_h) } else { (a.small, a.small) }
+        if w > 0 {
+            scale = (w.to_f32() / g.w.to_f32()).min(h.to_f32() / g.h.to_f32()).min(1.5)
+            drawn = ui.points(v.doc, v.seen, fonts, scale, GROUND, [])
+        }
+        if main && !a.image.is_empty() {
+            let png = ui.picture(v.doc, v.seen, fonts, 1, .Some(GROUND))
+            std.sys.Fs.write_atomic(a.image, png) catch { std.sys.IoError { .. } => fail sorry("${a.image} ne s'écrit pas") }
+        }
+        let p = Panel { name: g.name.clone(), label: g.label.clone(), w: g.w, h: g.h, scale, px_w: drawn.0, px_h: drawn.1, at: raw.len(), faults: [] }
+        raw.push_bytes(drawn.2)
+        for f in v.faults {
+            if f.level == 0 { out.serious += 1 }
+            p.faults.push(Wrong { code: f.code.clone(), level: f.level, words: f.words.clone(), paths: [if n < paths.len() { paths[n].clone() } else { "" } for n in f.nodes], boxes: [[v.seen.boxes[n].abs.x, v.seen.boxes[n].abs.y, v.seen.boxes[n].abs.w, v.seen.boxes[n].abs.h].to_vec() for n in f.nodes] })
+        }
+        out.panels.push(p)
+        if !main { continue }
+        for n in 0..paths.len() {
+            let node = s.doc.nodes[n]
+            let b = v.seen.boxes[n]
+            let deep = paths[n].split("/").len() - 1
+            let held = false
+            if node.parent >= 0 { for c in s.doc.nodes[node.parent.to_u64()].children { if s.doc.nodes[c].class_name is "UIListLayout" | "UIGridLayout" { held = true } } }
+            out.nodes.push(Piece { path: paths[n].clone(), class_name: node.class_name.clone(), name: node.name.clone(), depth: deep, x: b.abs.x, y: b.abs.y, w: b.abs.w, h: b.abs.h, seen: b.visible && ui.is_gui_object(node.class_name), closed: !open[n], own: s.own_body(n).is_some(), many: s.shared(n), held, mark: marks[n].clone() })
+        }
+        let tour = ui.pad_tour(s.doc, v.seen)
+        out.pad = [paths[n].clone() for n in tour.order if n < paths.len()]
+        for (from, way, to, written) in tour.steps { if from < paths.len() && to < paths.len() { out.walks.push(Walk { from: paths[from].clone(), way: ui.PAD_WAYS[way].clone(), to: paths[to].clone(), written }) } }
+    }
+    if !chosen.is_empty() { if s.doc.find(chosen[0]) is .Some(n) { out.settings = settings_of(s, n); for one in mut out.settings { if one.key == "Visible" { one.value = "${open[n]}" } } } }
+    if !a.raw.is_empty() {
+        try { std.sys.Fs.make_dir_all(std.path.parent(a.raw) ?? ".")?; std.sys.Fs.write(a.raw, raw)? } catch { std.sys.IoError { .. } => fail sorry("${a.raw} ne s'écrit pas") }
+    }
+    out
+}
+
+// The colours of the texts of this game, the most used first.
+priv fn palette(root: str, name: str, text: str) -> Vec<str> needs { std.sys.Fs } {
+    let count = Map.new<str, u64>()
+    let all = Vec.new<str>()
+    for other in screens(root) {
+        let t = if other == name { "$text" } else { std.sys.Fs.read_text("$root/ui/$other.ui") ?? "" }
+        let i: u64 = 0
+        while i + 7 <= t.len() {
+            if t.byte(i) != 35 { i += 1; continue }
+            let ok = true
+            for k in i + 1..i + 7 { let c = t.byte(k); if !(c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102) { ok = false } }
+            if !ok { i += 1; continue }
+            let color = std.text.upper(t[i..i + 7])
+            let n = count.lookup(color) ?? 0
+            if n == 0 { all.push(color.clone()) }
+            count.insert(color, n + 1)
+            i += 7
+        }
+    }
+    all.sort_by({ a, b => (count.lookup(b) ?? 0).cmp(count.lookup(a) ?? 0).then(a.cmp(b)) })
+    all
+}
+
+priv fn settings_of(s: ui.Source, n: u64) -> Vec<Setting> {
+    let node = s.doc.nodes[n]
+    let c = node.class_name.clone()
+    let out = Vec.new<Setting>()
+    let tell = Vec.new<(str, str)>()
+    if ui.is_gui_object(c) {
+        tell.push(("Position", ui.dim_text(node.position)))
+        tell.push(("Size", ui.dim_text(node.size)))
+        tell.push(("Fill", std.text.upper(ui.color_hex(node.background))))
+        tell.push(("BackgroundTransparency", "${ui.short(node.background_transparency)}"))
+        for (class_name, key) in [("UICorner", "Corner"), ("UIStroke", "Line"), ("UIGradient", "Shade")] {
+            let value = ""
+            for k in node.children {
+                let m = s.doc.nodes[k]
+                if m.class_name != class_name || !value.is_empty() { continue }
+                value = match key {
+                    "Corner" => if m.corner.scale > 0.0 { "${ui.short((m.corner.scale * 100.0).round())} %" } else { "${m.corner.offset}" },
+                    "Line" => "${std.text.upper(ui.color_hex(m.stroke_color))} ${ui.short(m.stroke_thickness)}",
+                    _ => "${ui.short(m.gradient_rotation)} ${std.text.join(["${ui.short(g.at)} ${std.text.upper(ui.color_hex(g.color))}" for g in m.gradient], " ")}",
+                }
+            }
+            tell.push((key.clone(), value))
+        }
+    }
+    if ui.has_text(c) {
+        tell.push(("Text", node.text.clone()))
+        tell.push(("TextSize", "${ui.short(node.text_size)}"))
+        tell.push(("Ink", std.text.upper(ui.color_hex(node.text_color))))
+        tell.push(("Font", node.font.clone()))
+    }
+    if c is "ImageLabel" | "ImageButton" { tell.push(("Image", node.image.clone())) }
+    if c == "UIListLayout" { tell.push(("Padding", "${ui.short(node.list_padding.scale)} ${node.list_padding.offset}")); tell.push(("FillDirection", node.fill_direction.clone())) }
+    if c == "UIGridLayout" { tell.push(("CellSize", ui.dim_text(node.cell_size))); tell.push(("CellPadding", ui.dim_text(node.cell_padding))) }
+    if c == "UIPadding" { tell.push(("Padding", "${ui.short(node.pad_left.scale)} ${node.pad_left.offset}")) }
+    if c == "UICorner" { tell.push(("CornerRadius", "${ui.short(node.corner.scale)} ${node.corner.offset}")) }
+    if c == "UIStroke" { tell.push(("Color", std.text.upper(ui.color_hex(node.stroke_color)))); tell.push(("Thickness", "${ui.short(node.stroke_thickness)}")) }
+    if c == "UIScale" { tell.push(("Scale", "${ui.short(node.scale)}")) }
+    if ui.is_gui_object(c) {
+        tell.push(("LayoutOrder", "${node.layout_order}"))
+        tell.push(("ZIndex", "${node.zindex}"))
+        tell.push(("Visible", "${node.visible}"))
+        for key in ["Opens", "Press", "Does"] {
+            if key != "Opens" && !ui.is_button(c) { continue }
+            let value = ""
+            for e in node.extras { if e.name == key { if e.value is .Text(t) { value = t.clone() } } }
+            if key == "Does" && !value.is_empty() { let cut = value.find(" ") ?? 0; value = "${value[0..cut]} ${ui.quoted(value[cut + 1..value.len()])}" }
+            tell.push((key.clone(), value))
+        }
+    }
+    for (key, value) in tell { out.push(Setting { key: key.clone(), value: value.clone(), own: if s.said_of(n, key) is .Some((i, _)) { s.said[i].piece < 0 } else { false } }) }
+    out
+}
+
+priv fn say<T: std.Json>(v: T) needs { std.sys.Stdio } fails { Sorry } {
+    std.sys.Stdio.write_out("${std.json.encode(v)}\n") catch { std.sys.IoError { .. } => fail sorry("la réponse ne s'écrit pas") }
+}
+
+// Opens, Press and Does need their script: it goes with them.
+priv fn with_life(root: str, name: str, text: str) -> Vec<(str, Option<str>)> needs { std.sys.Fs } {
+    let out = Vec.new<(str, Option<str>)>()
+    out.push(("ui/$name.ui", .Some(text.clone())))
+    if lives(text) && !there("$root/$LIVING_PATH") { out.push((LIVING_PATH.clone(), .Some(LIVING.clone()))) }
+    out
+}
+priv fn lives(text: str) -> bool {
+    let doc = ui.parse(text) catch { ui.Invalid { .. } => return false }
+    for n in doc.nodes { for e in n.extras { if e.name is "Opens" | "Press" | "Does" { return true } } }
+    false
+}
+
+@derive(std.Json)
+struct Listed { ok: bool, screens: Vec<One> }
+@derive(std.Json)
+struct One { name: str, elements: u64, windows: Vec<str>, error: str }
+@derive(std.Json)
+struct Deeds { ok: bool, actions: Vec<Deed> }
+@derive(std.Json)
+struct Back { ok: bool, screen: str, label: str, hash: str }
+@derive(std.Json)
+struct Guessed { ok: bool, screen: str, written: bool, frames: u64, buttons: u64, words: u64, pictures: u64, notes: Vec<str>, text: str }
+
+// Screens and windows that wait closed: a button can open them.
+priv fn windows_of(text: str) -> Vec<str> {
+    let doc = ui.parse(text) catch { ui.Invalid { .. } => return [] }
+    let out = Vec.new<str>()
+    for n in 0..doc.nodes.len() {
+        let up = doc.nodes[n].parent
+        if up >= 0 && ui.is_layer(doc.nodes[up.to_u64()].class_name) && doc.nodes[n].class_name is "Frame" | "CanvasGroup" | "ScrollingFrame" && !doc.nodes[n].visible { out.push(doc.path(n)) }
+    }
+    out
+}
+
+priv fn code_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for folder in ["code/server", "code/client", "code/shared", "src"] {
+        let wait: Vec<str> = [folder.clone()]
+        while !wait.is_empty() && out.len() < 2000 {
+            let dir = wait.pop() ?? ""
+            for e in std.sys.Fs.list("$root/$dir") ?? Vec.new<std.sys.DirEntry>() {
+                if e.name.starts_with(".") { continue }
+                if e.kind == .Dir { wait.push("$dir/${e.name}") } else if e.name.ends_with(".blood") || e.name.ends_with(".luau") || e.name.ends_with(".lua") { out.push("$dir/${e.name}") }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn deeds(root: str) -> Vec<Deed> needs { std.sys.Fs } {
+    let out = Vec.new<Deed>()
+    let opened = false
+    for file in code_files(root) {
+        let text = std.sys.Fs.read_text("$root/$file") ?? continue
+        if text.contains("OpenPanel") && file != LIVING_PATH { opened = true }
+        for d in remotes_in(file, text) { out.push(d.clone()) }
+    }
+    let first = Vec.new<Deed>()
+    for name in screens(root) {
+        let text = std.sys.Fs.read_text("$root/ui/$name.ui") ?? continue
+        let doc = ui.parse(text) catch { ui.Invalid { .. } => continue }
+        for r in doc.roots() {
+            let gui = doc.nodes[r].name.clone()
+            if opened { for file in code_files(root) { let code = std.sys.Fs.read_text("$root/$file") ?? continue; if file != LIVING_PATH && code.contains("OpenPanel") && code.contains("WaitForChild(\"$gui\")") { first.push(Deed { does: "open \"$gui\"", about: "ouvre l'écran $gui, comme le menu", from: file.clone() }); break } } }
+        }
+        for w in windows_of(text) {
+            first.push(Deed { does: "show \"@$w\"", about: "montre la fenêtre $w", from: "ui/$name.ui" })
+            first.push(Deed { does: "toggle \"@$w\"", about: "ouvre ou ferme la fenêtre $w", from: "ui/$name.ui" })
+        }
+    }
+    for d in out { first.push(d.clone()) }
+    first
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Sorry } {
+    let a = asked(if !args.is_empty() && args[0] is "ecrans" | "ecran" { args[1..args.len()].to_vec() } else { args.clone() })?
+    let w = a.words.clone()
+    if w.len() < 2 { fail sorry(USAGE.trim().clone()) }
+    let fonts = ui.font_home()
+    if w[0] == "deviner" {
+        if w.len() != 4 { fail sorry(USAGE.trim().clone()) }
+        let root = w[2].clone()
+        game_at(root)?
+        let name = screen_name(w[3])?
+        if !ui.is_name(name) { fail sorry("le nom d'un écran a des lettres, des chiffres et _, et commence par une lettre") }
+        let bytes = std.sys.Fs.read(w[1]) catch { std.sys.IoError { .. } => fail sorry("${w[1]} ne se lit pas") }
+        let p = mesh.read_picture(bytes) catch { mesh.BadMesh { reason } => fail sorry("cette image ne se lit pas : $reason") }
+        if p.width < 64 || p.height < 64 { fail sorry("cette image est trop petite : 64 points de côté au moins") }
+        let g = ui.guess(name, p.width, p.height, p.pixels)
+        let _ = ui.parse(g.text) catch { ui.Invalid { line, reason } => fail sorry("l'écran deviné ne se lit pas, ligne $line : $reason") }
+        if a.write {
+            let lock = alone(root)?
+            let end = try { if there("$root/ui/$name.ui") { fail sorry("ui/$name.ui existe déjà : choisis un autre nom") }; write(root, name, "Écran $name deviné", "", [("ui/$name.ui", .Some(g.text.clone()))])? }
+            lock.release()
+            end?
+        }
+        say(Guessed { ok: true, screen: name, written: a.write, frames: g.frames, buttons: g.buttons, words: g.words, pictures: g.pictures, notes: g.notes.clone(), text: g.text.clone() })?
+        return 0
+    }
+    let root = w[1].clone()
+    game_at(root)?
+    if w[0] == "liste" {
+        let out = Listed { ok: true, screens: [] }
+        for name in screens(root) {
+            let text = std.sys.Fs.read_text("$root/ui/$name.ui") ?? ""
+            let (n, why) = try { (ui.parse(text)?.nodes.len(), "") } catch { ui.Invalid { line, reason } => (0u64, "ligne $line : $reason") }
+            out.screens.push(One { name: name.clone(), elements: n, windows: windows_of(text), error: why })
+        }
+        say(out)?
+        return 0
+    }
+    if w[0] == "actions" { say(Deeds { ok: true, actions: deeds(root) })?; return 0 }
+    if w.len() < 3 { fail sorry(USAGE.trim().clone()) }
+    let name = screen_name(w[2])?
+    match w[0] {
+        "neuf" => {
+            if !ui.is_name(name) { fail sorry("le nom d'un écran a des lettres, des chiffres et _, et commence par une lettre") }
+            let text = "ui $name {\n  theme ${if a.by.is_empty() { first_theme(root) } else { a.by.clone() }}\n\n  ScreenGui $name {\n    ResetOnSpawn false\n  }\n}\n"
+            let _ = ui.parse(text) catch { ui.Invalid { reason, .. } => fail sorry(reason) }
+            let lock = alone(root)?
+            let end = try { if there("$root/ui/$name.ui") { fail sorry("ui/$name.ui existe déjà : choisis un autre nom") }; if a.write { write(root, name, "Écran $name", "", [("ui/$name.ui", .Some(text.clone()))])? } }
+            lock.release()
+            end?
+            say(Changed { ok: true, screen: name.clone(), hash: hash_of(text), written: a.write, chosen: [name.clone()], many: 1, files: ["ui/$name.ui"], text: "" })?
+            0
+        },
+        "voir" => {
+            let text = text_of("$root/ui/$name.ui")?
+            let e = done(name, text, a, glass_named(a.glass)?, fonts)?
+            say(looked(root, name, text, a, e, fonts)?)?
+            0
+        },
+        "changer" => {
+            if a.orders.is_empty() { fail sorry("changer demande au moins un --do") }
+            let glass = glass_named(a.glass)?
+            let lock = alone(root)?
+            let end = try {
+                let text = text_of("$root/ui/$name.ui")?
+                // What the hand saw must still be what the file says of it.
+                if !a.seen.is_empty() {
+                    let s = read(name, text)?
+                    for v in a.seen {
+                        let cut = v.split("=")
+                        if cut.len() != 2 { fail sorry("--vu s'écrit CHEMIN=MARQUE") }
+                        let same = if s.doc.find(cut[0]) is .Some(n) { s.mark(n) == cut[1] } else { false }
+                        if !same { fail sorry("${cut[0]} a été changé par quelqu'un d'autre pendant ce geste : son travail reste, recommence.") }
+                    }
+                }
+                let e = done(name, text, a, glass, fonts)?
+                let files = with_life(root, name, e.text)
+                if a.write { write(root, name, a.orders[0], a.gesture, files)? }
+                Changed { ok: true, screen: name.clone(), hash: hash_of(e.text), written: a.write && e.text != text, chosen: e.chosen.clone(), many: e.many, files: if e.text == text { [] } else { [f.0.clone() for f in files] }, text: if a.write { "" } else { e.text.clone() } }
+            }
+            lock.release()
+            say(end?)?
+            0
+        },
+        "annuler" | "retablir" => {
+            let lock = alone(root)?
+            let end = try turn_back(root, name, w[0] == "retablir")
+            lock.release()
+            let label = end?
+            say(Back { ok: true, screen: name.clone(), label, hash: hash_of(std.sys.Fs.read_text("$root/ui/$name.ui") ?? "") })?
+            0
+        },
+        _ => fail sorry(USAGE.trim().clone()),
+    }
+}
+
+// The theme of the screens that are already there.
+priv fn first_theme(root: str) -> str needs { std.sys.Fs } {
+    for name in screens(root) { let doc = ui.parse(std.sys.Fs.read_text("$root/ui/$name.ui") ?? "") catch { ui.Invalid { .. } => continue }; return doc.theme.clone() }
+    "dark"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())? } catch { Sorry { why } => {
+            if why.starts_with("bloodstudio-ecrans") || why.contains("\nbloodstudio-ecrans") { std.sys.Stdio.eprintln(why); return 2 }
+            std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode(why)}}\n") catch { std.sys.IoError { .. } => return 1 }
+            2
+        } }
+    }
+}

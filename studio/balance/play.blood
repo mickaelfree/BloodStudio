@@ -1,0 +1,965 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The same player in the real game, kept open by the simulator (docs/PLAY.md). It
+// gets from the month only what the player wants, never when nor how much: the speed,
+// the blocks that fall and come back, the texts and the money are those that the
+// game tells. So the distance between the two is a measure of the month.
+namespace balance
+
+pub struct Broken { pub reason: str }
+
+const WHO: str = "Joueur"
+
+// What the window would know of a block.
+@derive(Copy)
+struct Block { id: i64, x: f64, y: f64, z: f64, w: f64, d: f64, up: bool, solid: bool }
+
+// Something on the ground, as it is first seen.
+struct Cube { color: str, x: f64, z: f64, at: i64 }
+
+// What it would know of a text or a button.
+struct Shown { text: str, x: f64, y: f64, w: f64, h: f64, press: str }
+
+linear struct Game {
+    child: std.sys.IoChild,
+    rest: std.bytes.Bytes,
+    at: u64,
+    /// Milliseconds since the player can play.
+    now: i64,
+    x: f64, y: f64, z: f64,
+    speed: f64,
+    blocks: Map<i64, Block>,
+    shown: Map<i64, Shown>,
+    /// Lights around objects, and the blocks that were lit since the last act, with the moment.
+    marks: Set<i64>, lit: Vec<(i64, i64)>,
+    /// The longest step: what comes and goes must be seen.
+    chunk: i64,
+    items: Set<i64>, fallen: Vec<Cube>,
+    wide: bool, parted: str,
+    /// Coins that were taken, and when they come back.
+    taken: Map<i64, i64>, again: i64,
+    /// Shooter: what fell and what ended, in the order of the game, and its matches.
+    fates: Vec<Fate>, bouts: Vec<str>,
+    errors: u64,
+    first: str,
+}
+
+fn Game.send(mut g: Game, orders: str) fails { Broken } {
+    g.child.write_all(std.bytes.of_str(orders)) catch { std.sys.IoError { .. } => fail Broken { reason: "la partie ne répond plus" } }
+}
+
+fn Game.line(mut g: Game) -> str fails { Broken } {
+    let from = g.at
+    while true {
+        let all = g.rest.view_of()
+        while from < all.len() && all[from] != 10 { from += 1 }
+        if from < all.len() {
+            let out = std.text.from_utf8_slice(all[g.at..from]) ?? ""
+            g.at = from + 1
+            return out
+        }
+        let kept = std.bytes.Bytes.new()
+        kept.push_bytes(all[g.at..all.len()])
+        from -= g.at
+        g.at = 0
+        g.rest = move kept
+        if (g.child.read_stdout_some(mut g.rest) ?? 0) == 0 { fail Broken { reason: "la partie s'est arrêtée, elle est trop lente ici, ou l'argent attendu ne vient pas" } }
+    }
+    ""
+}
+
+// Let time pass, and keep what changed.
+fn Game.pass(mut g: Game, ms: i64) fails { Broken } {
+    let left = ms
+    loop {
+        let now = std.num.min(left, g.chunk)
+        g.send("step\t${now / 1000}.${pad(now % 1000)}\n")?
+        g.now += now
+        left -= now
+        while true {
+            let line = g.line()?
+            if line == "." { break }
+            g.hear(line)?
+        }
+        if left <= 0 { break }
+    }
+}
+
+fn pad(n: i64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }
+fn whole(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
+
+fn Game.hear(mut g: Game, line: str) fails { Broken } {
+    let f = line.split("\t")
+    match f[0] {
+        "part" => {
+            // Signs hang on invisible blocks, which go from object to object.
+            if f.len() < 14 { return }
+            // What an enemy leaves, as the kit butin shows it: a small cube of its colour.
+            if f[5] == "1.3" && f[6] == "1.3" && f[7] == "1.3" && g.items.insert(whole(f[1])) { g.fallen.push(Cube { color: "${f[8]} ${f[9]} ${f[10]}", x: real(f[2]), z: real(f[4]), at: g.now }) }
+            // A coin that was taken is still there, and nobody sees it.
+            if real(f[12]) >= 1.0 { if g.blocks.lookup(whole(f[1])) is .Some(b) { g.blocks.insert(whole(f[1]), Block { up: false, ..b }) }; return }
+            let turned = (real(f[11]) / 90.0).round().to_i64() % 2 != 0
+            let (w, d) = (real(f[5]) / 2.0, real(f[7]) / 2.0)
+            g.blocks.insert(whole(f[1]), Block { id: whole(f[1]), x: real(f[2]), y: real(f[3]), z: real(f[4]), w: if turned { d } else { w }, d: if turned { w } else { d }, up: true, solid: f[13] == "1" || f[13] == "true" })
+        },
+        "gui" => {
+            if f.len() < 20 { return }
+            g.shown.insert(whole(f[1]), Shown { text: f[19].clone(), x: real(f[3]), y: real(f[4]), w: real(f[5]), h: real(f[6]), press: f[18].clone() })
+        },
+        "gone" => {
+            let id = whole(f[1])
+            if g.blocks.lookup(id) is .Some(b) { g.blocks.insert(id, Block { up: false, ..b }) }
+            let _ = g.shown.remove(id)
+        },
+        "at" => { if f.len() >= 5 { g.x = real(f[2]); g.y = real(f[3]); g.z = real(f[4]) } },
+        "walk" => { if f.len() >= 3 { g.speed = real(f[2]) } },
+        // A light around an object: the blocks that it holds.
+        "mark" => { if g.marks.insert(whole(f[1])) { for i in 11..std.num.max(f.len(), 11) { g.lit.push((whole(f[i]), g.now)) } } },
+        "log" => { if f.len() >= 3 && f[2].contains("TIR ") { g.fate(f[2].split("TIR ")[1].split(" ").clone()) }; if f.len() >= 3 && f[1] == "error" { g.errors += 1; if g.first.is_empty() { g.first = f[2].clone() } } },
+        "fail" => fail Broken { reason: "la partie s'est arrêtée : $line" },
+        _ => {},
+    }
+}
+
+// What the hands of a shooter say (see shoot.blood), at the clock of the server.
+fn Game.fate(mut g: Game, w: Vec<str>) {
+    if w.len() < 2 { return }
+    let one = Fate { at: (real(w[1]) * 1000.0).ceil().to_i64() - BEFORE, end: w[0] == "end", won: false, bout: 0 }
+    if one.end && w.len() > 3 { one.won = w[3].trim() != "0"; for i in 0..g.bouts.len() { if g.bouts[i] == w[2] { one.bout = i } } }
+    // At the same moment the match ends first: the kit tir counts the point before the game pays it.
+    let at = g.fates.len()
+    while one.end && at > 0 && g.fates[at - 1].at == one.at { at -= 1 }
+    let all = Vec.new<Fate>()
+    for i in 0..g.fates.len() { if i == at { all.push(one) }; all.push(g.fates[i]) }
+    if at == g.fates.len() { all.push(one) }
+    g.fates = all
+}
+
+fn Game.purse(g: Game, money: str) -> Option<u64> {
+    let out: Option<u64> = .None
+    g.shown.for_each({ _id, s => if s.text.starts_with("$money ") { if digits(s.text[money.len() + 1..s.text.len()]) is .Some(n) { out = .Some(n) } } })
+    out
+}
+
+fn digits(s: str) -> Option<u64> {
+    let n = std.num.parse_u64(s) ?? return .None
+    .Some(n)
+}
+
+// The text that starts like this.
+fn Game.text(g: Game, start: str) -> str {
+    let out = ""
+    g.shown.for_each({ _id, s => if s.text.starts_with(start) { out = s.text.clone() } })
+    out
+}
+
+/// Every text as it is now. A text that changes alone is not told by the simulator,
+/// until something moves: another width of the view does it.
+fn Game.look(mut g: Game) fails { Broken } {
+    g.wide = !g.wide
+    g.send("screen\t${if g.wide { 1281i64 } else { 1280i64 }}\t720\n")?
+    g.pass(0)?
+}
+
+fn Game.press(mut g: Game, id: i64) fails { Broken } {
+    g.send("click\t$WHO\t$id\n")?
+    g.pass(100)?
+    g.look()?
+}
+
+// Wait for this moment of the visit.
+fn Game.until(mut g: Game, at: i64) fails { Broken } { if g.now < at { g.pass(at - g.now)? } }
+
+// A screen by its own button, or by its tile in the menu.
+fn Game.open(mut g: Game, title: str, w: Words) fails { Broken } {
+    g.look()?
+    if g.button(title) is .Some(id) { g.press(id)?; return }
+    g.press_text(w.menu)?
+    let tile: Option<i64> = .None
+    let least: f64 = 1.0e9
+    let names = Vec.new<Shown>()
+    g.shown.for_each({ _id, s => if s.press != "1" && s.text == title { names.push(s.clone()) } })
+    for l in names {
+        g.shown.for_each({ id, s =>
+            if s.press == "1" && s.w * s.h < least && s.x <= l.x + 1.0 && s.y <= l.y + 1.0 && s.x + s.w >= l.x + l.w - 1.0 && s.y + s.h >= l.y + l.h - 1.0 { tile = .Some(id); least = s.w * s.h }
+        })
+    }
+    let .Some(id) = tile else { fail Broken { reason: "« $title » n'est ni à l'écran ni dans le menu ; à l'écran : ${g.texts()}" } }
+    g.press(id)?
+}
+
+fn Game.texts(g: Game) -> str {
+    let seen = ""
+    g.shown.for_each({ _id, s => if s.w > 20.0 && !s.text.is_empty() && seen.len() < 600 { seen.push("${s.text} | ") } })
+    seen
+}
+
+fn Game.button(g: Game, start: str) -> Option<i64> {
+    let out: Option<i64> = .None
+    g.shown.for_each({ id, s => if s.press == "1" && s.text.starts_with(start) { out = .Some(id) } })
+    out
+}
+
+fn Game.press_text(mut g: Game, start: str) fails { Broken } {
+    g.look()?
+    let .Some(id) = g.button(start) else { fail Broken { reason: "aucun bouton « $start » à l'écran" } }
+    g.press(id)?
+}
+
+// The lowest button that says this and nothing more: the one of the panel, not of the edge.
+fn Game.press_exact(mut g: Game, text: str) fails { Broken } {
+    g.look()?
+    let (out, low): (Option<i64>, f64) = (.None, -1.0e9)
+    g.shown.for_each({ id, s => if s.press == "1" && s.text == text && s.y > low { out = .Some(id); low = s.y } })
+    let .Some(id) = out else { fail Broken { reason: "aucun bouton « $text » à l'écran" } }
+    g.press(id)?
+}
+
+// The cross of the panel is above those that let a pet go.
+fn Game.close(mut g: Game) fails { Broken } {
+    let out: Option<i64> = .None
+    let top: f64 = 1.0e9
+    g.shown.for_each({ id, s => if s.press == "1" && s.text == "X" && s.y < top { out = .Some(id); top = s.y } })
+    let .Some(id) = out else { fail Broken { reason: "aucun panneau à fermer" } }
+    g.press(id)?
+}
+
+// The button at the right of this label. A panel is less than 340 pixels wide: the
+// buttons of the game are farther. `beside` is another button that the row must have.
+fn Game.row(g: Game, label: str, press: str, beside: str) -> Option<i64> {
+    let labels = Vec.new<Shown>()
+    g.shown.for_each({ _id, s => if s.press != "1" && (s.text == label || s.text.starts_with("$label +")) { labels.push(s.clone()) } })
+    // The first one of the screen.
+    labels.sort_by({ (a: Shown, b: Shown) -> std.Ordering => if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { .Equal } })
+    let out: Option<i64> = .None
+    let near: f64 = 40.0
+    for l in labels {
+        if out.is_some() { break }
+        if !beside.is_empty() {
+            let here = false
+            g.shown.for_each({ _id, s => if s.press == "1" && s.text == beside && s.x > l.x && s.x < l.x + 340.0 && (s.y + s.h / 2.0 - l.y - l.h / 2.0).abs() < 20.0 { here = true } })
+            if !here { continue }
+        }
+        g.shown.for_each({ id, s =>
+            let gap = (s.y + s.h / 2.0 - l.y - l.h / 2.0).abs()
+            if s.press == "1" && s.x > l.x && s.x < l.x + 340.0 && gap < near && (press.is_empty() || s.text == press) { out = .Some(id); near = gap }
+        })
+    }
+    out
+}
+
+fn Game.press_row(mut g: Game, label: str, press: str, beside: str) -> i64 fails { Broken } {
+    let id = g.find_row(label, press, beside)?
+    g.press(id)?
+    id
+}
+
+// The same, pressed at this moment.
+fn Game.press_row_at(mut g: Game, label: str, press: str, at: i64) fails { Broken } {
+    let id = g.find_row(label, press, "")?
+    g.until(at)?
+    g.press(id)?
+}
+
+fn Game.find_row(mut g: Game, label: str, press: str, beside: str) -> i64 fails { Broken } {
+    for n in 0u64..200 {
+        if g.row(label, press, beside) is .Some(id) { return id }
+        // To the top of the list first, then down.
+        let list: Option<i64> = .None
+        g.shown.for_each({ id, s => if s.press == "2" { list = .Some(id) } })
+        let .Some(id) = list else { break }
+        g.send("wheel\t$WHO\t$id\t${if n == 0 { 400i64 } else { -1i64 }}\n")?
+        g.pass(0)?
+    }
+    let seen = ""
+    g.shown.for_each({ _id, s => if s.w > 20.0 && !s.text.is_empty() && seen.len() < 600 { seen.push("${s.text} | ") } })
+    fail Broken { reason: "« $label » n'est pas dans le menu ; à l'écran : $seen" }
+}
+
+/// One moment of the two lives.
+pub struct Moment { pub what: str, pub model: i64, pub played: i64, pub model_purse: Vec<u64>, pub played_purse: Vec<u64> }
+
+pub struct Match {
+    pub who: str,
+    pub minutes: u64,
+    pub moments: Vec<Moment>,
+    pub objects: u64,
+    pub errors: u64,
+    pub first: str,
+    /// Shooter: eliminations in a minute, played and counted, then matches won, both.
+    pub rhythm: Vec<f64> = [],
+    /// Why it stopped before its end, or nothing.
+    pub broken: str = "",
+}
+
+/// The largest distance in time at a moment, in thousandths of the real time. Under
+/// ten seconds of play, a distance is told in seconds, not in parts.
+pub fn Match.worst(m: Match) -> i64 {
+    let out: i64 = 0
+    for t in m.moments { if t.played >= 10000 { out = std.num.max(out, (t.model - t.played).abs() * 1000 / t.played) } }
+    out
+}
+
+pub fn Match.same_money(m: Match) -> bool {
+    for t in m.moments { if t.model_purse != t.played_purse { return false } }
+    !m.moments.is_empty()
+}
+
+struct Words { tree: str, tree_next: str, tree_buy: str, tree_sure: str, bag: str, grow: str, renew: str, renew_go: str, renew_yes: str, renew_start: str, levels: str, go_word: str, again: str, album: str, menu: str, quests: str, daily: str, shop: str, pets: str, goal: str, ready: str, all: str, go: str, call: str, rest: str, gift: str, new: str }
+
+fn before(text: str) -> str { let at = text.find("%") ?? return text.clone(); text[0..at].clone() }
+
+fn said_by(f: game.Fiche, own: Vec<(str, str, str)>, kit: str, key: str) -> str {
+    for (k, name, text) in own { if k == kit && name == key { return text.clone() } }
+    game.word(f, kit, key)
+}
+// The words of the screens: those of the game when somebody changed them, or the fiche's.
+fn words_for(f: game.Fiche, own: Vec<(str, str, str)>) -> Words {
+    Words {
+        tree: said_by(f, own, "Arbre", "Title"), tree_next: said_by(f, own, "Arbre", "Ready_now").replace("%s", "").trim().clone(), tree_buy: said_by(f, own, "Arbre", "Buy"), tree_sure: said_by(f, own, "Arbre", "Sure"),
+        bag: said_by(f, own, "Sac", "Title"), grow: said_by(f, own, "Sac", "Grow"),
+        renew: said_by(f, own, "Rebirth", "Title"), renew_go: said_by(f, own, "Rebirth", "Go"), renew_yes: said_by(f, own, "Rebirth", "Yes"), renew_start: said_by(f, own, "Rebirth", "Start"),
+        levels: said_by(f, own, "Ameliorations", "Title"), go_word: said_by(f, own, "Course", "Go"), again: said_by(f, own, "Obby", "Again"), album: said_by(f, own, "Collection", "Title"), menu: said_by(f, own, "Menu", "Open"), quests: said_by(f, own, "Quetes", "Title"), daily: said_by(f, own, "Quotidien", "Title"),
+        shop: said_by(f, own, "Boutique", "Open"), pets: said_by(f, own, "Pets", "Open"), goal: before(said_by(f, own, "Zones", "Goal")), ready: before(said_by(f, own, "Zones", "Ready")),
+        all: said_by(f, own, "Zones", "All"), go: said_by(f, own, "Zones", "Go"), call: said_by(f, own, "Pets", "Call"), rest: said_by(f, own, "Pets", "Rest"),
+        gift: before(said_by(f, own, "Quotidien", "Ready")), new: said_by(f, own, "Pets", "New"),
+    }
+}
+
+// The sheet of this node, then its button. The button above the tree goes from one node
+// that can be paid to the next; a choice asks twice.
+fn Game.node(mut g: Game, u: Up, level: u64, w: Words, at: i64) fails { Broken } {
+    g.open(w.tree, w)?
+    let wanted = if u.most > 1 { "${u.name} $level/${u.most}" } else { u.name.clone() }
+    for _n in 0u64..12 {
+        g.look()?
+        let (seen, next): (bool, Option<i64>) = (false, .None)
+        // The sheet writes larger than the tree: the button to buy is under its name.
+        g.shown.for_each({ id, s =>
+            if s.press != "1" && s.text == wanted && (u.most > 1 || s.h > 20.0) { seen = true }
+            if s.press == "1" && s.text.ends_with(w.tree_next) && !w.tree_next.is_empty() { next = .Some(id) }
+        })
+        if seen && g.button("${w.tree_buy} ").is_some() { break }
+        let .Some(id) = next else { break }
+        g.press(id)?
+    }
+    g.until(if u.not.is_empty() { at } else { at - 100 })?
+    g.press_text("${w.tree_buy} ")?
+    if !u.not.is_empty() && level == 0 { g.press_text(w.tree_sure)? }
+}
+
+fn Game.zones(mut g: Game, w: Words) fails { Broken } {
+    g.look()?
+    for start in [w.goal.clone(), w.ready.clone(), w.all.clone()] { if g.button(start) is .Some(id) { g.press(id)?; return } }
+    fail Broken { reason: "le bouton des zones n'est pas à l'écran" }
+}
+
+// The blocks of this object: those whose middle is in its place.
+fn Game.parts(g: Game, r: Rock) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    g.blocks.for_each({ id, b => if b.y > 0.6 && b.y < 12.0 && (b.x - r.x).abs() < r.w && (b.z - r.z).abs() < r.d { out.push(id) } })
+    out
+}
+
+fn Game.up(g: Game, ids: Vec<i64>) -> bool {
+    for id in ids { if g.blocks.lookup(id) is .Some(b) { if b.up { return true } } }
+    false
+}
+
+// Straight to this place, until it is this near.
+fn Game.walk(mut g: Game, r: Rock, near: f64) fails { Broken } {
+    let begin = g.now
+    while true {
+        if g.now > begin + 600000 { fail Broken { reason: "le joueur n'arrive pas" } }
+        let far = away(g.x, g.z, r)
+        // A last step of nothing would never end.
+        if far <= near + 0.01 { break }
+        // A tenth of a second of walking at most, as a window tells it.
+        let long = std.num.min((far - near) / g.speed, 0.1)
+        let (a, b) = side(g.x, g.z, r)
+        g.x += a * long * g.speed / far
+        g.z += b * long * g.speed / far
+        g.send("at\t$WHO\t${g.x}\t${g.y}\t${g.z}\n")?
+        g.pass(std.num.max((long * 1000.0).ceil().to_i64(), 1))?
+    }
+}
+
+// The block of this size that stands there.
+fn Game.block(g: Game, r: Rock) -> Option<i64> {
+    let out: Option<i64> = .None
+    g.blocks.for_each({ id, b => if b.up && (b.x - r.x).abs() < 0.1 && (b.z - r.z).abs() < 0.1 && (b.w - r.w).abs() < 0.1 && (b.d - r.d).abs() < 0.1 { out = .Some(id) } })
+    out
+}
+
+// As Life.apart.
+fn Game.apart(mut g: Game) fails { Broken } { if g.now % TICK == 0 { g.pass(1)? } }
+
+// A coin that is back at this very instant is not seen yet. As Life.pick.
+fn Game.fresh(mut g: Game, id: i64) -> bool {
+    if g.taken.lookup(id) is .Some(at) { if g.now == at { return false } }
+    g.taken.insert(id, g.now + g.again)
+    true
+}
+
+fn Game.near_block(g: Game, x: f64, z: f64, y: f64) -> i64 {
+    let out: i64 = -1
+    g.blocks.for_each({ id, b => if (b.x - x).abs() < 0.1 && (b.z - z).abs() < 0.1 && (b.y - y).abs() < 0.1 { out = id } })
+    out
+}
+
+// Walk on a block, and touch it.
+fn Game.tread(mut g: Game, r: Rock, what: str) fails { Broken } {
+    g.walk(r, BODY)?
+    g.apart()?
+    let .Some(id) = g.block(r) else { fail Broken { reason: "« $what » n'est pas sur la carte" } }
+    g.send("touch\t$WHO\t$id\n")?
+    g.pass(0)?
+}
+
+// Each step of a way, and what the body touches there. The kit says what it gives,
+// and a slab that is away lets the player fall.
+fn Game.follow(mut g: Game, steps: Vec<Trace>, coins: Vec<i64>, slabs: Map<u64, i64>) fails { Broken } {
+    for s in steps {
+        g.x = s.x; g.y = s.y + 3.0; g.z = s.z
+        g.send("at\t$WHO\t${g.x}\t${g.y}\t${g.z}\n")?
+        g.pass(s.ms)?
+        if s.slab > 0 {
+            let .Some(id) = slabs.lookup(s.slab) else { fail Broken { reason: "la dalle ${s.slab} n'est pas dans la partie" } }
+            if g.blocks.lookup(id) is .Some(b) { if !b.solid { fail Broken { reason: "la dalle ${s.slab} n'est plus là après ${g.now} ms : le joueur tombe" } } }
+        }
+        for k in s.coins { if g.blocks.lookup(coins[k]) is .Some(b) { if b.up && g.fresh(b.id) { g.send("touch\t$WHO\t${b.id}\n")?; g.pass(0)? } } }
+    }
+}
+
+// The blocks of a track in the real game.
+struct Lane { grid: i64, gates: Vec<i64>, boosts: Vec<i64>, coins: Vec<i64> }
+
+fn Game.off_beat(mut g: Game) fails { Broken } { if g.now % BEAT == 0 { g.pass(1)? } }
+
+// Straight to this place, as fast as the game lets the player run now.
+fn Game.dash(mut g: Game, who: Profile, t: Track, n: Lane, x: f64, z: f64, mut hurdles: u64) fails { Broken } {
+    while true {
+        let far = ((x - g.x) * (x - g.x) + (z - g.z) * (z - g.z)).sqrt()
+        if far <= 0.01 { return }
+        let ms = stride_ms(t, g.x, g.z, far, g.speed)
+        let way = std.num.min(ms.to_f64() * g.speed / 1000.0 / far, 1.0)
+        let (a, b) = (g.x, g.z)
+        g.x += (x - a) * way
+        g.z += (z - b) * way
+        g.send("at\t$WHO\t${g.x}\t${g.y}\t${g.z}\n")?
+        g.pass(ms)?
+        g.off_beat()?
+        let met = Vec.new<i64>()
+        if touching(t.grid, g.x, g.z) && !touching(t.grid, a, b) { met.push(n.grid) }
+        for i in 0..t.gates.len() { if touching(t.gates[i], g.x, g.z) && !touching(t.gates[i], a, b) { met.push(n.gates[i]) } }
+        for i in 0..t.boosts.len() { if touching(t.boosts[i], g.x, g.z) && !touching(t.boosts[i], a, b) { met.push(n.boosts[i]) } }
+        for i in 0..t.coins.len() {
+            if !touching(t.coins[i], g.x, g.z) || touching(t.coins[i], a, b) { continue }
+            if g.blocks.lookup(n.coins[i]) is .Some(c) { if c.up && g.fresh(c.id) { met.push(c.id) } }
+        }
+        if !met.is_empty() {
+            for id in met { g.send("touch\t$WHO\t$id\n")? }
+            g.pass(0)?
+        }
+        for h in t.hurdles {
+            if !crossed(h, a, b, g.x, g.z) { continue }
+            hurdles += 1
+            if hurdles % who.slip == 0 { g.pass(STUMBLE)?; g.off_beat()? }
+        }
+    }
+}
+
+// To the grid, until the game says to go, then the laps.
+fn Game.race(mut g: Game, f: Field, who: Profile, t: Track, n: Lane, missed: u64, go: str) fails { Broken } {
+    let hurdles = missed
+    g.off_beat()?
+    g.dash(who, t, n, t.grid.x, t.grid.z, mut hurdles)?
+    let late = g.now + 60000
+    // The seconds are on the screen: nobody looks for the start before the last one.
+    // They began at the edge of the grid, up to half a second before its middle.
+    let soon = (f.rules.wait * 1000.0).to_i64() - 700
+    if soon > 0 { g.pass(soon)?; g.off_beat()? }
+    while true {
+        g.pass(BEAT - g.now % BEAT + 1)?
+        g.look()?
+        if !g.text(go).is_empty() { break }
+        if g.now > late { fail Broken { reason: "la course « ${t.name} » ne part jamais" } }
+    }
+    for _n in 0..t.laps { for i in 0..t.turns.len() {
+        if i < t.heights.len() { g.y = t.heights[i] + 3.0 }
+        let (x, z) = t.turns[i]
+        g.dash(who, t, n, x, z, mut hurdles)?
+    } }
+}
+
+// Walk until the object is in reach, look at it, wait until it stands, hit until it falls.
+fn Game.hit(mut g: Game, who: Profile, near: f64, ids: Vec<i64>) fails { Broken } {
+    let (x0, x1, z0, z1) = (1.0e9f64, -1.0e9f64, 1.0e9f64, -1.0e9f64)
+    for id in ids {
+        let .Some(b) = g.blocks.lookup(id) else { continue }
+        x0 = std.num.min(x0, b.x - b.w); x1 = std.num.max(x1, b.x + b.w)
+        z0 = std.num.min(z0, b.z - b.d); z1 = std.num.max(z1, b.z + b.d)
+    }
+    let r = Rock { ore: 0, x: (x0 + x1) / 2.0, z: (z0 + z1) / 2.0, w: (x1 - x0) / 2.0, d: (z1 - z0) / 2.0 }
+    let begin = g.now
+    g.walk(r, near)?
+    if g.now < begin + who.look { g.pass(begin + who.look - g.now)? }
+    // An object is back after an hour at most.
+    let late = g.now + 3700000
+    while !g.up(ids) { if g.now > late { fail Broken { reason: "un objet ne revient pas" } }; g.pass(50)? }
+    for n in 0u64..2100 {
+        if n > 0 { g.pass(who.click)? }
+        // Any block of it that stands.
+        let target = ids[0]
+        for id in ids { if g.blocks.lookup(id) is .Some(b) { if b.up { target = id } } }
+        g.send("click\t$WHO\t$target\n")?
+        g.pass(0)?
+        if !g.up(ids) { return }
+    }
+    fail Broken { reason: "un objet ne casse pas" }
+}
+
+/// Play the first visit of this player in the real game, `minutes` at most.
+/// `program` is the game, made by `studio play`; `engine` is bloodstudio-luau.
+pub fn compare(engine: str, program: str, fiche: game.Fiche, field: Field, who: Profile, minutes: u64, seconds: u64) -> Match needs { std.sys.Process, std.sys.Fs } fails { Broken } {
+    let cmd = std.sys.argv_command(tied.words(tied.here(), [engine.clone(), "--live", "--game"]))
+    // A game that is too slow for this machine stops there: what was compared is told.
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => fail Broken { reason: "bloodstudio-luau est introuvable : make game-tools" } }
+    let f = field.clone()
+    f.war.heal = 0.0
+    for t in mut f.twins { t.war.heal = 0.0 }
+    let g = Game { child: move child, rest: std.bytes.Bytes.new(), at: 0, now: 0, x: 0.0, y: 0.0, z: 0.0, speed: WALK, blocks: Map.new<i64, Block>(), shown: Map.new<i64, Shown>(), marks: Set.new<i64>(), lit: [], chunk: if halves_rich(f) { 250 } else { 60000 }, items: Set.new<i64>(), fallen: [], wide: false, parted: "", taken: Map.new<i64, i64>(), again: f.rules.again, fates: [], bouts: [b.id.clone() for b in f.duel.bouts], errors: 0, first: "" }
+    let out = Match { who: who.name.clone(), minutes, moments: [], objects: 0, errors: 0, first: "" }
+    let hands = program.replace("HANDS 3.5 0.6 0.3", "HANDS ${who.aim} ${who.look.to_f64() / 1000.0} ${who.click.to_f64() / 1000.0}")
+    let told = try { follow(mut g, mut out, hands, fiche, f, who, minutes)? }
+    // Where the two lives parted, to say why.
+    let last = g.parted.clone()
+    let Game { child: open, .. } = move g
+    std.sys.IoChild.abort(move open)
+    // What was the same until then is worth telling.
+    if told is .Err(e) { out.broken = "${who.name} : ${e.reason}$last" }
+    out
+}
+
+fn halves_rich(f: Field) -> bool { if f.rich { return true }; for t in f.twins { if t.rich { return true } }; false }
+
+fn Game.money(g: Game, f: Field) -> Vec<u64> { [g.purse(m) ?? 0 for m in f.moneys] }
+
+/// The half where chance decides what falls. With two of them no comparison can tell
+/// which one a cube comes from.
+fn chancy(f: Field) -> Option<u64> {
+    for n in 0..f.halves() { let one = if n == 0 { f.sort == .Fight || f.rich } else { f.twins[n - 1].sort == .Fight || f.twins[n - 1].rich }; if one { return .Some(n) } }
+    .None
+}
+/// Can the two lives be compared? Enemies among the objects of a zone strike who harvests
+/// there, and this player only meets them when it fights.
+pub fn comparable(f: Field) -> bool { !(f.plays(.Mine) && f.plays(.Fight)) }
+
+/// Why nobody can walk there again, or nothing.
+fn no_walk(f: Field) -> Option<str> {
+    if f.way.flat { return .Some("ce parcours est mis à plat pour le calcul, et le joueur de la comparaison ne sait pas le grimper ; ses gains vus dans les parties sont en haut") }
+    for t in f.tracks { if t.seen > 0.0 { return .Some("les temps de course viennent déjà du vrai jeu, et le joueur de la comparaison ne sait pas conduire ; ses gains vus dans les parties sont en haut") } }
+    .None
+}
+
+fn follow(mut g: Game, mut out: Match, program: str, fiche: game.Fiche, f: Field, who: Profile, minutes: u64) fails { Broken } {
+    let w = words_for(fiche, f.words)
+    g.send("program ${program.len()}\n")?
+    g.send(program)?
+    g.send("screen\t1280\t720\njoin\t$WHO\t0\t5\t0\n")?
+    g.pass(4000)?
+    g.now = 0
+    g.lit = []
+    // Each half with its own things. `h` is the one of zones or tracks where the player
+    // went last, `c` the one where chance decides what falls, `t` the one of the plot.
+    let halves = [if n == 0 { f.clone() } else { f.twins[n - 1].clone() } for n in 0..f.halves()]
+    let (h, side, c, t) = (halves[0].clone(), 0u64, halves[chancy(f) ?? 0].clone(), halves[f.plot() ?? 0].clone())
+    let all_rocks = [[[g.parts(r) for r in p.rocks] for p in one.places] for one in halves]
+    let rocks = all_rocks[0].clone()
+    let money = [g.near_block(x, z, y) for (x, y, z) in c.war.coins]
+    // A coin is known by its place, a slab by its place too.
+    let coins = [g.near_block(x, z, y) for (x, y, z) in f.way.coins]
+    let slabs = Map.new<u64, i64>()
+    for (n, r) in f.way.slabs { if g.block(r) is .Some(id) { slabs.insert(n, id) } }
+    let tracks = [Lane { grid: g.block(t.grid) ?? -1, gates: [g.block(r) ?? -1 for r in t.gates], boosts: [g.block(r) ?? -1 for r in t.boosts], coins: [g.block(r) ?? -1 for r in t.coins] } for t in f.tracks]
+    let until = std.num.min(minutes, who.minutes).to_i64() * 60000
+    let forced = Vec.new<u64>()
+    let (loot, doubts) = (Vec.new<u64>(), Vec.new<u64>())
+    let rares = Vec.new<bool>()
+    // No draw explains the purse: the two lives are apart for good.
+    let lost = false
+    let arena = f.sort == .Shoot
+    let (acts, masks, births) = if arena { month_shot(f, who, forced, g.fates, 0, until) } else { month(f, who, forced, loot, rares, until) }
+    let n: u64 = 0
+    while n < acts.len() {
+        let act = acts[n].clone()
+        let begin = g.now
+        let (what, menu) = ("", true)
+        match act.deed {
+            .Gift => {
+                what = "cadeau du jour"
+                g.look()?
+                let alone = g.button(w.gift).is_some()
+                if !alone { g.open(w.daily, w)? }
+                g.until(begin + who.menu - SHUT)?
+                g.press_text(w.gift)?
+                if !alone { g.close()? }
+            },
+            .Go { place } => {
+                g.zones(w)?
+                g.press_row_at(h.places[place].name, w.go, begin + who.menu - SHUT)?
+                // The panel stays when nobody went anywhere.
+                if g.row(h.places[place].name, "", "").is_some() { g.close()? }
+            },
+            .Hit { place, rock } => {
+                if rocks[place][rock].is_empty() { fail Broken { reason: "un objet de la carte n'est pas dans la partie" } }
+                g.hit(who, f.rules.reach - MARGIN, rocks[place][rock])?
+                out.objects += 1
+            },
+            .Till => { g.tread(t.till, "Caisse")?; menu = false; what = "caisse" },
+            .Climb { stage, fell } => {
+                menu = false
+                g.follow(act.steps, coins, slabs)?
+                let pad = f.way.stages[stage]
+                if fell {
+                    // The kit puts the player back where the stage began.
+                    g.pass(BACK)?
+                    let back = if stage == 0 { f.way.start } else { f.way.stages[stage - 1] }
+                    if (g.x - back.x).abs() > 1.0 || (g.z - back.z).abs() > 1.0 { fail Broken { reason: "tombé avant « ${pad.name} », et resté en ${g.x} ${g.y} ${g.z}" } }
+                    what = "chute avant « ${pad.name} »"
+                } else {
+                    let .Some(id) = g.block(pad.pad) else { fail Broken { reason: "« ${pad.name} » n'est pas sur la carte" } }
+                    g.send("touch\t$WHO\t$id\n")?
+                    g.pass(0)?
+                    what = "étape « ${pad.name} »"
+                    out.objects += 1
+                }
+            },
+            .Race { place, missed } => {
+                menu = false
+                g.race(f, who, f.tracks[place], tracks[place], missed, w.go_word)?
+                what = "course « ${f.tracks[place].name} »"
+                out.objects += 1
+            },
+            .Again => {
+                menu = false
+                g.until(begin + who.look - 100)?
+                g.press_text(w.again)?
+                what = "recommence"
+            },
+            .Fight | .Die | .Chest { .. } => {
+                menu = false
+                for s in act.steps {
+                    g.x = s.x; g.y = s.y + 3.0; g.z = s.z
+                    g.send("at\t$WHO\t${g.x}\t${g.y}\t${g.z}\n")?
+                    g.pass(s.ms)?
+                    for k in s.coins { if g.blocks.lookup(money[k]) is .Some(b) { if b.up && g.fresh(b.id) { g.send("touch\t$WHO\t${b.id}\n")? } } }
+                    if s.chest >= 0 {
+                        let box = c.war.chests[s.chest.to_u64()]
+                        let .Some(id) = g.block(box.place) else { fail Broken { reason: "le coffre « ${box.id} » n'est pas sur la carte" } }
+                        g.send("touch\t$WHO\t$id\n")?
+                    }
+                    if s.press { g.send("key\t$WHO\tF\tdown\nkey\t$WHO\tF\tup\n")? }
+                }
+                g.pass(0)?
+                match act.deed {
+                    .Die => { what = "battu"; if (g.x - f.x).abs() > 1.0 || (g.z - f.z).abs() > 1.0 { what = "battu, et pas revenu au départ" } },
+                    .Chest { number } => { what = "coffre « ${c.war.chests[number].id} »" },
+                    _ => { what = "combat"; out.objects += 1 },
+                }
+            },
+            .Level { up, level } => {
+                let u = f.ups[up]
+                if u.tree { g.node(u, level, w, begin + who.menu - SHUT)? } else {
+                    g.open(w.levels, w)?
+                    g.press_row_at("${u.name} $level/${u.most}", "", begin + who.menu - SHUT)?
+                }
+                g.close()?
+                what = "${u.name} ${level + 1}"
+            },
+            .Renew => {
+                // The screen, its button, and two questions.
+                g.open(w.renew, w)?
+                g.until(begin + who.menu - SHUT - 200)?
+                g.press_exact(w.renew_go)?
+                g.press_exact(w.renew_yes)?
+                g.press_exact(w.renew_start)?
+                g.close()?
+                what = "renaissance"
+            },
+            .Dig { place, rock } => {
+                menu = false
+                what = "objet"
+                out.objects += 1
+                for s in act.steps {
+                    g.x = s.x; g.y = s.y + 3.0; g.z = s.z
+                    g.send("at\t$WHO\t${g.x}\t${g.y}\t${g.z}\n")?
+                    g.pass(s.ms)?
+                    if s.chest < 0 { continue }
+                    let ids = rocks[place][s.chest.to_u64()]
+                    if ids.is_empty() { fail Broken { reason: "un objet de la carte n'est pas dans la partie" } }
+                    let target = ids[0]
+                    for id in ids { if g.blocks.lookup(id) is .Some(b) { if b.up { target = id } } }
+                    g.send("click\t$WHO\t$target\n")?
+                }
+                let _ = rock
+                g.pass(0)?
+            },
+            .Sell { stall } => {
+                menu = false
+                what = "vente au marchand"
+                for s in act.steps {
+                    g.x = s.x; g.y = s.y + 3.0; g.z = s.z
+                    g.send("at\t$WHO\t${g.x}\t${g.y}\t${g.z}\n")?
+                    g.pass(s.ms)?
+                }
+                let s = f.bags.stalls[stall]
+                let .Some(id) = g.block(Rock { ore: 0, x: s.x, z: s.z, w: s.w, d: s.d }) else { fail Broken { reason: "le marchand n'est pas sur la carte" } }
+                g.send("click\t$WHO\t$id\n")?
+                g.pass(0)?
+            },
+            .Cross { side: to, place } => {
+                side = to
+                h = halves[to].clone()
+                rocks = all_rocks[to].clone()
+                if h.sort == .Obby {
+                    // Who jumps into the void is put back on the last checkpoint.
+                    g.until(begin + who.menu - SHUT - BACK)?
+                    g.y = -500.0
+                    g.send("at\t$WHO\t${g.x}\t${g.y}\t${g.z}\n")?
+                } else {
+                    g.zones(w)?
+                    g.press_row_at(h.places[place].name, w.go, begin + who.menu - SHUT)?
+                    if g.row(h.places[place].name, "", "").is_some() { g.close()? }
+                }
+            },
+            .Shots => {
+                menu = false
+                while g.fates.len() < act.rolls && g.now < until { g.pass(std.num.min(50, until - g.now))? }
+                if g.fates.len() >= act.rolls && act.rolls > 0 { let f = g.fates[act.rolls - 1]; what = if f.end { if f.won { "partie gagnée" } else { "partie finie" } } else { "élimination" }; g.until(std.num.min(f.at + NOTICED, until))? }
+            },
+            .Rest => { g.until(until)?; menu = false; what = "rien à faire" },
+            .Wait { amount } => {
+                menu = false
+                what = "argent attendu"
+                let late = g.now + 3700000
+                let seen: u64 = 0
+                while true {
+                    g.look()?
+                    let now = g.purse(f.moneys[0]) ?? 0
+                    if now >= amount { break }
+                    if g.now > late { fail Broken { reason: "la caisse ne donne jamais $amount" } }
+                    // The till gives once a second: nothing to see before.
+                    if now != seen && seen > 0 { g.pass(3 * TICK)? }
+                    seen = now
+                    g.pass(TICK - g.now % TICK + 1)?
+                }
+            },
+            .Build { good } => { g.tread(f.goods[good].button, f.goods[good].name)?; menu = false; what = f.goods[good].name.clone(); out.objects += 1 },
+            .Claim { quest, first, last } => {
+                menu = first
+                let q = f.quests[quest]
+                if q.list == .Album {
+                    if first { g.open(w.album, w)?; g.until(begin + who.menu - SHUT)? }
+                    g.press_text("+${q.reward}")?
+                } else if first { g.open(w.quests, w)?; g.press_row_at(q.name, "", begin + who.menu - SHUT)? } else { let _ = g.press_row(q.name, "", "")? }
+                what = "quête « ${q.name} »"
+                if last { g.close()? } else { menu = false; g.pass(NEXT - 100)? }
+            },
+            .Swap { rest, call } => {
+                g.open(w.pets, w)?
+                g.press_row_at(f.animals[rest].name, w.rest, begin + who.menu - SHUT - 100)?
+                let _ = g.press_row(f.animals[call].name, w.call, "")?
+                g.close()?
+            },
+            .Free { pet, out } => {
+                // The game asks twice.
+                g.open(w.pets, w)?
+                let id = g.find_row(f.animals[pet].name, "X", if out { w.rest } else { w.call })?
+                g.until(begin + who.menu - SHUT - 100)?
+                g.press(id)?
+                g.press(id)?
+                g.close()?
+            },
+            .Buy { good, pet } => {
+                let thing = f.goods[good]
+                match thing.kind { .Zone => g.zones(w)?, .Article | .Work => g.open(w.shop, w)?, .Egg => g.open(w.pets, w)?, .Bag => g.open(w.bag, w)? }
+                if thing.kind == .Bag {
+                    g.until(begin + who.menu - SHUT)?
+                    g.press_text(before(w.grow.replace("%d", "${f.bags.places[thing.at]}")))?
+                } else { g.press_row_at(thing.name, "", begin + who.menu - SHUT)? }
+                what = thing.name.clone()
+                if thing.kind == .Egg {
+                    let said = g.text("${w.new} ")
+                    let came = f.animals.len()
+                    for i in 0..f.animals.len() { if said == "${w.new} ${f.animals[i].name}" { came = i } }
+                    if came == f.animals.len() { fail Broken { reason: "l'œuf « ${thing.name} » n'a rien donné" } }
+                    what.push(" (${f.animals[came].name})")
+                    forced.push(came)
+                    // The dice of the game decide. The month starts again with them.
+                    if came != pet && !arena { let (next, drawn, more) = month(f, who, forced, loot, rares, until); acts = next.clone(); masks = drawn.clone(); births = more.clone() }
+                }
+                g.close()?
+            },
+        }
+        // Nobody knows when somebody falls: the month starts again with what was seen.
+        if arena {
+            if act.deed is .Buy { .. } | .Swap { .. } | .Free { .. } | .Claim { .. } | .Level { .. } | .Gift { } { if menu { g.until(begin + who.menu)? } }
+            let (again, _, _) = month_shot(f, who, forced, g.fates, g.now, until)
+            acts = again.clone()
+            if acts.len() <= n { break }
+        }
+        // Chance is the one of the real game. The month starts again with it.
+        if c.sort == .Fight || c.rich {
+            g.look()?
+            let played = g.money(f)
+            let differs = false
+            // One that comes back at this very instant is seen at the next act.
+            while rares.len() < act.born && births[rares.len()].at <= g.now - SIGHT {
+                let b = births[rares.len()]
+                let shines = false
+                for id in rocks[b.place][b.rock] { for (lit, when) in g.lit { if lit == id && when >= b.at - 2 && when <= b.at + 2 * g.chunk { shines = true } } }
+                if shines != b.rare { differs = true }
+                rares.push(shines)
+            }
+            let from = loot.len()
+            // What falls at this very instant too.
+            while loot.len() < act.rolls && (!c.rich || masks[loot.len()].at <= g.now - SIGHT) { loot.push(0); doubts.push(loot.len() - 1) }
+            let rolls = loot.len()
+            let later = Vec.new<Cube>()
+            for cube in g.fallen {
+                // The nearest of those that fell, with a line of this colour that is still free.
+                let (best, line, least) = (rolls, 0u64, 6.0f64)
+                for k in from..rolls {
+                    let bit: u64 = 1
+                    for d in drops_of(c, masks[k].breed) {
+                        let far = apart(cube.x, 0.0, cube.z, masks[k].x, 0.0, masks[k].z)
+                        if d.color == cube.color && loot[k] / bit % 2 == 0 && far < least && (!c.rich || (cube.at >= masks[k].at - 2 && cube.at <= masks[k].at + 2 * g.chunk)) { best = k; line = bit; least = far }
+                        bit *= 2
+                    }
+                }
+                if best < rolls { loot[best] += line } else if c.rich && cube.at > g.now - 600 { later.push(cube.clone()) }
+            }
+            for k in from..rolls { if loot[k] != masks[k].mask { differs = true } }
+            if differs {
+                let (again, next, more) = month(f, who, forced, loot, rares, until)
+                acts = again.clone()
+                masks = next.clone()
+                births = more.clone()
+            }
+            // Two things of the same colour: the purse says which one, at once, or later
+            // when it was not taken at once.
+            if acts.len() > n && acts[n].purse != played && !lost {
+                // The last draws first: several objects can fall together.
+                let (last, all) = (Vec.new<u64>(), 1u64)
+                for i in 0..doubts.len() {
+                    let k = doubts[doubts.len() - 1 - i]
+                    let wide = lines_of(drops_of(c, masks[k].breed).len())
+                    if all * wide > GUESSES { break }
+                    all *= wide
+                    last.push(k)
+                }
+                let seen = colors_of(c, masks, loot)
+                lost = true
+                for code in 0..all {
+                    let (guess, rest) = (loot.clone(), code)
+                    for k in last { let wide = lines_of(drops_of(c, masks[k].breed).len()); guess[k] = rest % wide; rest /= wide }
+                    // As many of each colour as were seen.
+                    if guess == loot || colors_of(c, masks, guess) != seen { continue }
+                    let (again, next, more) = month(f, who, forced, guess, rares, until)
+                    if again.len() <= n || again[n].purse != played { continue }
+                    let same = true
+                    for i in 0..n { if again[i].at != acts[i].at || again[i].purse != acts[i].purse { same = false } }
+                    if same { acts = again.clone(); masks = next.clone(); births = more.clone(); loot = guess.clone(); lost = false; break }
+                }
+            }
+            // What was taken is known.
+            if act.deed is .Fight { doubts = [] }
+            while doubts.len() > 6 { let _ = doubts.remove(0) catch { std.NotFound => break } }
+            // What is sure to fall was seen too.
+            g.fallen = later
+            g.lit = [(id, when) for (id, when) in g.lit if when > g.now - 600]
+        }
+        if act.deed is .Hit { .. } {} else if menu { g.until(begin + who.menu)? }
+        if f.plays(.Tycoon) { g.apart()? }
+        if !what.is_empty() && g.parted.is_empty() {
+            g.look()?
+            let here = g.money(f)
+            let there = acts[n].purse.clone()
+            if here != there { g.parted = " (d'abord à « $what », ${g.now} ms joué, ${acts[n].at} ms calculé : ${std.text.join(["$v" for v in here], ", ")} et non ${std.text.join(["$v" for v in there], ", ")})" }
+        }
+        if !what.is_empty() { g.look()?; out.moments.push(Moment { what, model: acts[n].at, played: g.now, model_purse: acts[n].purse.clone(), played_purse: g.money(f) }) }
+        n += 1
+    }
+    let _ = side
+    // The machines of a tycoon do not wait, nor do pets that harvest.
+    let still = !f.plays(.Tycoon) && !c.rich
+    if still { g.pass(100)? }
+    g.look()?
+    if arena {
+        let alone = Life.new(f, who, 1, forced, true)
+        let _ = alone.live(f, until)
+        while alone.now < until { if !alone.work(f, 0) { break } }
+        let played = [x for x in g.fates if x.at >= 0]
+        let time = until.to_f64() / 60000.0
+        out.objects = [x for x in played if !x.end].len()
+        out.rhythm = [out.objects.to_f64() / time, alone.arena.kills.to_f64() / time, [x for x in played if x.won].len().to_f64(), alone.arena.wins.to_f64(), [x for x in played if x.end].len().to_f64(), alone.arena.ends.to_f64()]
+        n = std.num.min(n, acts.len())
+    }
+    // Who falls in the last tenth of a second is paid on the screen, and told to nobody yet.
+    let late = arena && n > 0 && ![x for x in g.fates if x.at > acts[n - 1].at].is_empty()
+    if n > 0 && !late { out.moments.push(Moment { what: "fin", model: if arena { g.now - 100 } else { acts[n - 1].at }, played: if still { g.now - 100 } else { g.now }, model_purse: acts[n - 1].purse.clone(), played_purse: g.money(f) }) }
+    out.errors = g.errors
+    out.first = g.first.clone()
+}
+
+// Who looks for a pet that comes once in two hundred opens eggs until the simulator
+// has no memory left: what is compared stops before.
+const EGGS: u64 = 60
+
+/// Draws that are tried to explain one purse of the real game, at most.
+const GUESSES: u64 = 1024
+
+// How many ways these lines can come out.
+fn lines_of(count: u64) -> u64 { let out: u64 = 1; for _n in 0..count { out *= 2 }; out }
+
+// The colours of all that these draws let fall, in order.
+fn colors_of(f: Field, draws: Vec<Draw>, masks: Vec<u64>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for i in 0..std.num.min(draws.len(), masks.len()) {
+        let bit: u64 = 1
+        for d in drops_of(f, draws[i].breed) { if masks[i] / bit % 2 == 1 { out.push(d.color.clone()) }; bit *= 2 }
+    }
+    out.sort()
+    out
+}
+
+// The same in an arena: `fates` is all that fell and ended until `known`.
+fn month_shot(f: Field, who: Profile, forced: Vec<u64>, fates: Vec<Fate>, known: i64, until: i64) -> (Vec<Act>, Vec<Draw>, Vec<Birth>) {
+    let l = Life.among(f, who, 1, forced, true, fates, known)
+    let _ = l.live(f, until)
+    l.need = 0
+    while l.now < until { if l.claim(f) || l.improve(f) { continue }; if !l.work(f, 0) { break } }
+    ([a.clone() for a in l.acts if a.at <= until + 1], [], [])
+}
+
+// What the player does during the first visit.
+fn month(f: Field, who: Profile, forced: Vec<u64>, loot: Vec<u64>, rares: Vec<bool>, until: i64) -> (Vec<Act>, Vec<Draw>, Vec<Birth>) {
+    let l = Life.new(f, who, 1, forced, true)
+    l.told_loot = loot.clone()
+    l.told_rare = rares.clone()
+    let _ = l.live(f, until)
+    // Who has bought everything goes on playing: the whole visit is compared.
+    if f.plays(.Obby) || f.plays(.Race) || f.plays(.Fight) { l.need = 0; while l.now < until { if l.hunted(f) { if l.work(f, 0) { continue } }; if l.claim(f) || l.improve(f) { continue }; if !l.work(f, 0) { break } } }
+    // Machines go on for who has nothing left to do.
+    if f.plays(.Tycoon) && l.now < until { l.run(f, until - l.now); l.did(.Rest) }
+    let out = Vec.new<Act>()
+    let eggs: u64 = 0
+    for a in l.acts {
+        if a.deed is .Buy { good, .. } { if f.goods[good].kind == .Egg { eggs += 1 } }
+        if a.at > until + 1 || eggs > EGGS { break }
+        out.push(a.clone())
+    }
+    if chancy(f) is .Some(n) { l.turn_to(n) }
+    (out, l.fight.masks.clone(), l.born.clone())
+}

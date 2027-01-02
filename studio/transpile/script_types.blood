@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What a value is, so that a call gets the right sign: `.` for a function kept
+// in a table or a library, `:` for a method of a Roblox object.
+//
+// A type is a text, as written in Blood. Four more exist only here:
+//   ""        unknown: the sign is chosen while the game runs
+//   "@object" any value of Roblox: instance, event, CFrame, RaycastResult...
+//   "@module" the table that `extern` or `roblox` gives
+//   "@lib"    a library of Luau or the constructors of a Roblox type
+namespace transpile
+
+priv const LUAU_LIBRARIES: str = " string table math bit32 os debug coroutine buffer utf8 task vector _G shared SharedTable "
+// Their functions are called with a dot and make values whose methods want a colon.
+priv const MAKERS: str = " Axes BrickColor CFrame CatalogSearchParams Color3 ColorSequence ColorSequenceKeypoint Content DateTime DockWidgetPluginGuiInfo Faces FloatCurveKey Font Instance NumberRange NumberSequence NumberSequenceKeypoint OverlapParams Path2DControlPoint PathWaypoint PhysicalProperties Random Ray RaycastParams Rect Region3 Region3int16 RotationCurveKey TweenInfo UDim UDim2 Vector2 Vector2int16 Vector3 Vector3int16 "
+priv const ROOTS: str = " game workspace script plugin Enum "
+priv const LUAU_FUNCTIONS: str = " print warn error assert pcall xpcall require select next pairs ipairs type typeof tostring tonumber unpack rawget rawset rawequal rawlen setmetatable getmetatable tick time wait delay spawn elapsedTime settings UserSettings newproxy gcinfo "
+// Only tells the types of Roblox from those of another file, which an
+// annotation writes alike. An absent name costs speed, never the right sign.
+priv const KNOWN_TYPES: str = " Instance Player Players Humanoid BasePart Part Model Workspace RunService ReplicatedStorage ServerStorage ServerScriptService StarterGui StarterPlayer StarterPack SoundService Lighting Debris CollectionService HttpService DataStoreService TweenService UserInputService ContextActionService MarketplaceService PathfindingService PhysicsService TeleportService TextService TextChatService Teams Team BadgeService PolicyService ProximityPromptService DataStore OrderedDataStore GlobalDataStore DataStorePages Pages RemoteEvent UnreliableRemoteEvent RemoteFunction BindableEvent BindableFunction RBXScriptSignal RBXScriptConnection Camera Terrain SpawnLocation MeshPart UnionOperation WedgePart CornerWedgePart TrussPart Seat VehicleSeat Tool Accessory Backpack PlayerGui PlayerScripts Folder Configuration Script LocalScript ModuleScript Animator Animation AnimationTrack AnimationController HumanoidDescription HumanoidRootPart Attachment Motor6D Weld WeldConstraint Beam Trail ParticleEmitter Fire Smoke Sparkles Highlight Explosion Sound SoundGroup Decal Texture SurfaceAppearance PointLight SpotLight SurfaceLight Sky Atmosphere ProximityPrompt ClickDetector DragDetector Mouse InputObject ScreenGui SurfaceGui BillboardGui GuiObject GuiButton GuiBase2d Frame ScrollingFrame CanvasGroup ViewportFrame TextLabel TextButton TextBox ImageLabel ImageButton UIListLayout UIGridLayout UIPadding UICorner UIStroke UIGradient UIScale UIAspectRatioConstraint IntValue NumberValue StringValue BoolValue ObjectValue CFrameValue Vector3Value Color3Value LinearVelocity AngularVelocity AlignPosition AlignOrientation VectorForce BodyVelocity BodyPosition BodyGyro HingeConstraint SpringConstraint RopeConstraint PrismaticConstraint Tween Path EnumItem RaycastResult "
+// Methods that give an array of Luau, which starts at one.
+priv const LIST_METHODS: str = " GetChildren GetDescendants GetPlayers GetTagged GetTags GetAllTags GetAccessories GetConnectedParts GetTouchingParts GetPartsInPart GetPartBoundsInBox GetPartBoundsInRadius GetPartsObscuringTarget GetJoints GetEnumItems GetEnums GetWaypoints GetPlayingAnimationTracks GetTeams GetCurrentPage GetKeysPressed GetMouseButtonsPressed GetConnectedGamepads GetNavigationGamepads GetSupportedGamepadKeyCodes GetGuiObjectsAtPosition GetRegisteredCollisionGroups GetLogHistory QueryDescendants "
+// Events keep their colon even when nothing else is known of them.
+priv const EVENT_METHODS: str = " Connect ConnectParallel Once Wait Disconnect "
+
+priv fn listed(list: str, name: str) -> bool { !name.contains(" ") && list.contains(" $name ") }
+
+priv fn is_number(ty: str) -> bool {
+    "i32 i64 u8 u16 u32 u64 f32 f64".split(" ").contains(ty)
+}
+priv fn is_float(ty: str) -> bool { ty == "f32" || ty == "f64" }
+priv fn is_list(ty: str) -> bool { ty.starts_with("Vec<") }
+priv fn is_func(ty: str) -> bool { ty.starts_with("(") && ty.contains(" -> ") }
+
+/// The inside of `Vec<T>` or `Option<T>`.
+priv fn inside(ty: str) -> str {
+    let start = (ty.find("<") catch { std.NotFound => return "" }) + 1
+    ty[start..ty.len() - 1].clone()
+}
+
+/// Blood checks that an option is full before it is used: look at the value.
+priv fn bare(ty: str) -> str { if ty.starts_with("Option<") { bare(inside(ty)) } else { ty.clone() } }
+
+/// `(Part, i32) -> bool` as `["Part", "i32", "bool"]`: the result comes last.
+priv fn signature(ty: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let (depth, start, i) = (0u64, 1u64, 0u64)
+    while i < ty.len() {
+        let c = ty.byte(i)
+        if c == 40 || c == 60 { depth += 1 }
+        // The `>` of an arrow closes nothing.
+        let arrow = c == 62 && i > 0 && ty.byte(i - 1) == 45
+        if c == 41 || (c == 62 && !arrow) { depth -= 1 }
+        if (c == 44 && depth == 1) || (c == 41 && depth == 0) {
+            let one = ty[start..i].trim()
+            if !one.is_empty() { out.push("$one") }
+            start = i + 1
+            if depth == 0 { break }
+        }
+        i += 1
+    }
+    out.push(if i + 5 <= ty.len() { ty[i + 5..ty.len()].clone() } else { "" })
+    out
+}
+
+priv fn result_of(ty: str) -> str {
+    if !is_func(ty) { return "" }
+    let all = signature(ty)
+    all[all.len() - 1].clone()
+}
+
+fn Emit.declare(mut e: Emit, name: str, ty: str, line: u64) fails { Invalid } {
+    if reserved_word(name) { fail Invalid { reason: "Ligne $line, « $name » est un mot de Luau : choisis un autre nom." } }
+    e.names.push(name.clone())
+    e.kinds.push(ty.clone())
+}
+
+fn Emit.leave(mut e: Emit, depth: u64) {
+    while e.names.len() > depth { let _ = e.names.pop() ?? ""; let _ = e.kinds.pop() ?? "" }
+}
+
+fn Emit.local_type(e: Emit, name: str) -> Option<str> {
+    let i = e.names.len()
+    while i > 0 {
+        i -= 1
+        if e.names[i] == name { return .Some(e.kinds[i].clone()) }
+    }
+    .None
+}
+
+/// A written type, with the names of Roblox reduced to `@object`.
+fn Emit.seen(e: Emit, ty: str) -> str {
+    if ty.is_empty() || ty == "any" { return "" }
+    if by_value(ty) || ty == "()" || is_func(ty) { return ty.clone() }
+    if is_list(ty) { return "Vec<${e.seen(inside(ty))}>" }
+    if ty.starts_with("Option<") { return e.seen(inside(ty)) }
+    if ty.contains("<") { return "" }
+    if e.structs.contains(ty) || e.enums.contains(ty) { return ty.clone() }
+    // Without another file, a name that this one does not declare is Roblox's.
+    if e.modules.is_empty() || listed(KNOWN_TYPES, ty) || listed(MAKERS, ty) { return "@object" }
+    ""
+}
+
+/// The type of a field of a struct, or nothing when it has no such field.
+fn Emit.field_type(e: Emit, owner: str, field: str) -> Option<str> {
+    let .Some(id) = e.structs.lookup(owner) else { return .None }
+    for kid in e.parse.nodes[id].kids {
+        if e.parse.nodes[kid].text == field { return .Some(e.parse.nodes[kid].extra.clone()) }
+    }
+    .None
+}
+
+/// The type of a name of the file, when no local hides it.
+fn Emit.name_type(e: Emit, name: str) -> Option<str> {
+    if e.local_type(name) is .Some(ty) { return .Some(ty) }
+    if e.consts.lookup(name) is .Some(ty) { return .Some(e.seen(ty)) }
+    if e.fns.lookup(name) is .Some(ty) { return .Some(ty) }
+    if e.modules.contains(name) || name == "roblox" { return .Some("@module") }
+    if listed(ROOTS, name) { return .Some("@object") }
+    if listed(LUAU_LIBRARIES, name) || listed(MAKERS, name) { return .Some("@lib") }
+    if listed(LUAU_FUNCTIONS, name) { return .Some("() -> ") }
+    .None
+}
+
+/// Is this node the name of a declared type, and not of a local?
+fn Emit.names_type(e: Emit, id: u64) -> str {
+    let n = e.parse.nodes[id].clone()
+    if n.kind != .Name || e.local_type(n.text).is_some() { return "" }
+    if e.structs.contains(n.text) || e.enums.contains(n.text) || n.text == "Vec" { n.text.clone() } else { "" }
+}
+
+fn Emit.type_of(e: Emit, id: u64) -> str {
+    let n = e.parse.nodes[id].clone()
+    match n.kind {
+        .Int => if n.text.ends_with("f32") || n.text.ends_with("f64") { "f64" } else { "i64" },
+        .Float => "f64",
+        .Str => "str",
+        .True | .False => "bool",
+        .Name => e.name_type(n.text) ?? "",
+        .Unary => if n.text == "!" { "bool" } else { e.type_of(n.kids[0]) },
+        .Binary => e.binary_type(n),
+        .Field => {
+            if !e.names_type(n.kids[0]).is_empty() { return e.names_type(n.kids[0]) }
+            let owner = bare(e.type_of(n.kids[0]))
+            if owner == "@object" { return "@object" }
+            if owner == "@lib" { return if listed(MAKERS, e.parse.nodes[n.kids[0]].text) { "@object" } else { "" } }
+            e.seen(e.field_type(owner, n.text) ?? "")
+        },
+        .Index => {
+            let owner = bare(e.type_of(n.kids[0]))
+            if is_list(owner) { inside(owner) } else { "" }
+        },
+        .List => if n.kids.is_empty() { "Vec<>" } else { "Vec<${e.type_of(n.kids[0])}>" },
+        .StructLit => e.seen(if e.structs.contains(n.text) { n.text.clone() } else { "" }),
+        .Closure => "() -> ",
+        .Call => e.call_type(n),
+        .If => {
+            if n.kids.len() < 3 { return "" }
+            let (yes, no) = (e.last_type(n.kids[1]), e.last_type(n.kids[2]))
+            if yes == no { yes } else { "" }
+        },
+        _ => ""
+    }
+}
+
+/// The value of a block of one expression. A longer block has its own names.
+fn Emit.last_type(e: Emit, id: u64) -> str {
+    let n = e.parse.nodes[id].clone()
+    if n.kind != .Block { return e.type_of(id) }
+    if n.kids.len() != 1 || e.parse.nodes[n.kids[0]].kind != .Expr || e.parse.nodes[n.kids[0]].kids.is_empty() { return "" }
+    e.type_of(e.parse.nodes[n.kids[0]].kids[0])
+}
+
+fn Emit.binary_type(e: Emit, n: Node) -> str {
+    if "== != < <= > >=".split(" ").contains(n.text) { return "bool" }
+    let (l, r) = (bare(e.type_of(n.kids[0])), bare(e.type_of(n.kids[1])))
+    if n.text == "??" { return if l.is_empty() || l == "()" { "" } else { l } }
+    if n.text == "&&" || n.text == "||" || n.text == "and" || n.text == "or" { return if l == r { l } else { "" } }
+    if is_float(l) && is_number(r) || is_float(r) && is_number(l) { return "f64" }
+    // A number of Roblox can have decimals, and a Vector3 is divided too.
+    if l == "@object" || r == "@object" { return "@object" }
+    if is_number(l) && is_number(r) { l } else { "" }
+}
+
+fn Emit.call_type(e: Emit, n: Node) -> str {
+    let callee = e.parse.nodes[n.kids[0]].clone()
+    if callee.kind == .Name {
+        if callee.text == "tostring" && e.local_type("tostring").is_none() { return "str" }
+        return e.seen(result_of(bare(e.type_of(n.kids[0]))))
+    }
+    if callee.kind != .Field { return "" }
+    let (owner, name) = (e.parse.nodes[callee.kids[0]].clone(), callee.text.clone())
+    let of = e.names_type(callee.kids[0])
+    if of == "Vec" { return "Vec<${e.seen(callee.extra)}>" }
+    if !of.is_empty() { return if e.enums.contains(of) { of } else { e.seen(result_of(e.fns.lookup("$of.$name") ?? "")) } }
+    let ty = bare(e.type_of(callee.kids[0]))
+    if e.structs.contains(ty) || e.enums.contains(ty) {
+        if e.field_type(ty, name) is .Some(made) { return e.seen(result_of(made)) }
+        if e.fns.lookup("$ty.$name") is .Some(made) { return e.seen(result_of(made)) }
+        return if name == "clone" { ty } else { "" }
+    }
+    if ty == "@module" { return if owner.text == "roblox" { "@object" } else { "" } }
+    if ty == "@lib" { return if listed(MAKERS, owner.text) { "@object" } else { "" } }
+    if name == "len" { return "i64" }
+    if name == "clone" { return ty }
+    if name == "contains" || name == "starts_with" || name == "ends_with" || name == "is_empty" { return "bool" }
+    if name == "split" && ty == "str" { return "Vec<str>" }
+    if name == "trim" || name == "replace" || name == "lower" || name == "upper" { return "str" }
+    if is_list(ty) && (name == "pop" || name == "get" || name == "get_cloned") { return inside(ty) }
+    if is_number(ty) { return if name == "sqrt" { "f64" } else if name.starts_with("to_") { name[3..name.len()].clone() } else { ty } }
+    if listed(LIST_METHODS, name) { return "Vec<@object>" }
+    // A BindableFunction gives back any table, functions included.
+    if ty == "@object" && name != "Invoke" { return "@object" }
+    ""
+}

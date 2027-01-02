@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// From a file to its cells: each movement, each of its pictures, each direction.
+namespace pixel
+
+/// A place in every cell, from its top left corner.
+pub struct Anchor { name: str, fixed: bool, at: Vec<(f64, f64)> }
+
+/// The cells of one drawing. Cell = (first picture of the movement + picture) * ways + way.
+pub struct Baked {
+    cells: Vec<Vec<u8>>, anchors: Vec<Anchor>, foot: (f64, f64),
+    // Where its first cell is in the picture, and how many on a line.
+    page: u64, x: u64, y: u64, columns: u64,
+    // The cells that are on the picture, and where each cell finds its own among them.
+    slots: Vec<u64>, place: Vec<u64>,
+}
+
+pub fn Drawing.frames(d: Drawing) -> u64 { let n = 0u64; for m in d.moves { n += m.count }; n }
+pub fn Drawing.first(d: Drawing, name: str) -> u64 { let n = 0u64; for m in d.moves { if m.name == name { return n }; n += m.count }; 0 }
+
+priv fn Drawing.foot_at(d: Drawing) -> (f64, f64) {
+    if d.foot is .Some(f) { return f }
+    let (w, h) = (d.w.to_f64(), d.h.to_f64())
+    match d.view { "trois_quarts" => (w * 0.5, if d.rise < 40.0 { h - 6.0 } else { (h * 0.62).round() }), "cote" => (w * 0.5, h - 4.0), _ => (w * 0.5, h * 0.5) }
+}
+
+priv fn Pick.fits(p: Pick, name: str, frame: u64, way: u64) -> bool {
+    (p.anim.is_empty() || p.anim == name) && (p.frame == 0 || p.frame == frame + 1) && (p.way < 0 || p.way == way.to_i64())
+}
+
+pub fn bake(s: Sheet, d: Drawing, mut faults: Vec<Fault>) -> Baked needs { std.tasks.Tasks } fails { BadPixel } {
+    if d.auto > 0 && d.moves.len() == 1 && d.moves[0].name == "carreaux" {
+        // First the five pictures, then the tiles that they make.
+        let five = d.clone()
+        five.moves = [Move { name: "modele", count: 5, speed: 1, loops: true, times: [] }]
+        let b = bake(s, five, mut faults)?
+        b.cells = made_of_five(b.cells, d.w, d.h, d.auto)
+        for i in 0..b.anchors.len() { let p = b.anchors[i].at[0]; b.anchors[i].at = Vec.filled<(f64, f64)>(b.cells.len(), p) }
+        b.sort_out(d.once)
+        return b
+    }
+    let foot = d.foot_at()
+    let out = Baked { cells: [], anchors: [], foot, page: 0, x: 0, y: 0, columns: 1, slots: [], place: [] }
+    let ramps: Vec<u64> = []
+    let levels: Vec<u64> = []
+    if d.recipe is .Some(a) {
+        let .Some(known) = recipe_of(a.name) else { fail BadPixel { reason: "pas de recette ${a.name}" } }
+        for (part, usual) in known.ramps {
+            let name = a.words.lookup(part) ?? usual.clone()
+            let .Some(k) = s.palette.find_ramp(name) else { fail BadPixel { reason: "pas de rampe $name" } }
+            ramps.push(k)
+            levels.push(s.palette.ramps[k].colors.len())
+        }
+    }
+    // One job for each cell; the cores share them, the order stays.
+    let (models, flats, jobs) = (Vec.new<Option<Model>>(), Vec.new<Vec<u8>>(), Vec.new<Job>())
+    for m in d.moves { for frame in 0u64..m.count {
+        let moment = Moment { name: m.name.clone(), time: frame.to_f64() / m.count.to_f64(), frame }
+        let made: Option<Model> = .None
+        let flat: Vec<u8> = []
+        if d.recipe is .Some(a) {
+            if a.name == "eau" { flat = sea(a, moment, d.w, d.h, levels[0])? } else { made = .Some(cook(a, moment)?) }
+        }
+        models.push(move made)
+        flats.push(move flat)
+        for way in 0u64..d.ways { jobs.push(Job { name: m.name.clone(), frame, way, model: models.len() - 1 }) }
+    } }
+    let done = std.tasks.par_map(jobs, { j => s.cell(d, j, models[j.model], flats[j.model], foot, ramps, levels) })
+    let kept = Vec.new<Vec<bool>>()
+    for n in 0u64..jobs.len() {
+        let j = jobs[n].clone()
+        if models[j.model] is .Some(model) { for (name, at, fixed) in model.anchors { note(mut out.anchors, name, fixed, place(d.eye(s, j.way), at, foot.0, foot.1), n) } }
+        for p in d.spots { if p.pick.fits(j.name, j.frame, j.way) { note(mut out.anchors, p.name, p.fixed, (p.x, p.y), n) } }
+        out.cells.push(done[n].0.clone())
+        kept.push(done[n].1.clone())
+    }
+    for a in out.anchors { if a.at.len() != out.cells.len() { fail BadPixel { reason: "dessin ${d.name} : l'ancre ${a.name} manque dans une image" } } }
+    judge(s, d, out, kept, mut faults)
+    out.sort_out(d.once)
+    out
+}
+
+// Two cells alike are on the sheet once, when it is asked.
+priv fn Baked.sort_out(mut b: Baked, once: bool) {
+    b.slots = []
+    b.place = []
+    let known = Map.new<Vec<u8>, u64>()
+    for n in 0..b.cells.len() {
+        if once { if known.lookup(b.cells[n]) is .Some(k) { b.place.push(k); continue } }
+        if once { known.insert(b.cells[n].clone(), b.slots.len()) }
+        b.place.push(b.slots.len())
+        b.slots.push(n)
+    }
+}
+
+priv struct Job { name: str, frame: u64, way: u64, model: u64 }
+
+priv fn Drawing.eye(d: Drawing, s: Sheet, way: u64) -> Eye {
+    Eye { rise: d.rise, heading: way.to_f64() * 360.0 / d.ways.to_f64(), light: s.light, shadow: d.shadow, outline: d.outline }
+}
+
+// One picture, and which of its pixels may be alone.
+priv fn Sheet.cell(s: Sheet, d: Drawing, j: Job, made: Option<Model>, flat: Vec<u8>, foot: (f64, f64), ramps: Vec<u64>, levels: Vec<u64>) -> (Vec<u8>, Vec<bool>) {
+    let size = d.w * d.h
+    let cell = Vec.filled<u8>(size, CLEAR)
+    let keep = Vec.filled<bool>(size, false)
+    let pose = if d.bones.is_empty() { Vec.new<Held>() } else { d.pose(j.name, j.frame) }
+    for l in d.layers { if l.under { s.lay(d, mut cell, l, j.name, j.frame, j.way, pose) } }
+    if !flat.is_empty() {
+        for i in 0u64..size { cell[i] = s.palette.ramps[ramps[0]].colors[flat[i].to_u64()] }
+        tidy(mut cell, keep, d.w, d.h)
+    }
+    if made is .Some(model) {
+        let dots = draw(model, d.eye(s, j.way), d.w, d.h, foot.0, foot.1, levels)
+        for i in 0u64..size {
+            let dot = dots[i]
+            let color = if dot.ramp == VOID { CLEAR } else if dot.ramp == SHADE { SHADOW } else if dot.ramp == INK { OUTLINE } else { s.palette.ramps[ramps[dot.ramp.to_u64()]].colors[dot.level.to_u64()] }
+            if color == CLEAR || color == SHADOW && cell[i] != CLEAR { continue }
+            cell[i] = color
+            keep[i] = dot.keep
+        }
+        tidy(mut cell, keep, d.w, d.h)
+    }
+    for l in d.layers { if !l.under { s.lay(d, mut cell, l, j.name, j.frame, j.way, pose) } }
+    if !d.effects.is_empty() {
+        let (g, m) = (Grid { w: d.w, h: d.h, cells: move cell }, Mirrors.none())
+        // Each was tried when it was read: one that is refused here leaves the picture as it is.
+        for e in d.effects { let _ = try gesture(mut g, mut m, s.palette, s.light, e.words, e.line) }
+        cell = move g.cells
+    }
+    (cell, keep)
+}
+
+// The same anchor said twice for a cell: the last one counts.
+priv fn note(mut all: Vec<Anchor>, name: str, fixed: bool, at: (f64, f64), cell: u64) {
+    let p = ((at.0 * 100.0).round() / 100.0, (at.1 * 100.0).round() / 100.0)
+    for i in 0u64..all.len() { if all[i].name == name {
+        if all[i].at.len() > cell { all[i].at[cell] = p; all[i].fixed = fixed } else if all[i].at.len() == cell { all[i].at.push(p) }
+        return
+    } }
+    if cell == 0 { all.push(Anchor { name: name.clone(), fixed, at: [p] }) }
+}
+
+// The last picture that fits this cell, turned with its bone, mixed by its mode.
+priv fn Sheet.lay(s: Sheet, d: Drawing, mut cell: Vec<u8>, l: Layer, name: str, frame: u64, way: u64, pose: [Held]) {
+    let best: Option<u64> = .None
+    for i in 0u64..l.sketches.len() { if l.sketches[i].pick.fits(name, frame, way) { best = .Some(i) } }
+    let .Some(k) = best else { return }
+    if l.opacity == 0 { return }
+    let over = l.sketches[k].cells.clone()
+    if d.bone(l.bone) is .Some(b) {
+        let h = pose[b]
+        let from = d.bones[b].from
+        // A bone that does not move keeps every pixel.
+        if h.turn.abs() > 0.01 || h.at.0 != from.0 || h.at.1 != from.1 {
+            over = Grid { w: d.w, h: d.h, cells: move over }.large().turned_by(d.w, d.h, from, h.at, h.turn).cells.clone()
+        }
+    }
+    if l.mode == .Normal && l.opacity == 255 { for i in 0u64..cell.len() { if over[i] != CLEAR { cell[i] = over[i] } }; return }
+    // Every mix takes the nearest colour of the palette: no new one, no mud.
+    let known = Map.new<u32, u8>()
+    for i in 0u64..cell.len() {
+        if over[i] == CLEAR && l.mode != .Inside && l.mode != .Same { continue }
+        let key = cell[i].to_u32() * 256 + over[i].to_u32()
+        cell[i] = known.lookup(key) ?? {
+            let t = mixed(l.mode, s.palette.colors[cell[i].to_u64()].tone, s.palette.colors[over[i].to_u64()].tone, l.opacity)
+            let c = if t.a < 128 { CLEAR } else { s.palette.nearest(Tone { r: t.r, g: t.g, b: t.b, a: 255 }) }
+            known.insert(key, c)
+            c
+        }
+    }
+}
+
+// Has this pixel a neighbour of its colour, corners included?
+priv fn alone(cell: [u8], w: u64, h: u64, x: u64, y: u64) -> bool {
+    let c = cell[y * w + x]
+    for dy in -1i64..2 { for dx in -1i64..2 {
+        let (p, q) = (x.to_i64() + dx, y.to_i64() + dy)
+        if dx == 0 && dy == 0 || p < 0 || q < 0 || p >= w.to_i64() || q >= h.to_i64() { continue }
+        if cell[q.to_u64() * w + p.to_u64()] == c { return false }
+    } }
+    true
+}
+
+// A pixel alone in its colour takes the one that is most around it.
+pub fn tidy(mut cell: Vec<u8>, keep: [bool], w: u64, h: u64) {
+    // A change can leave another one alone: a few turns are enough.
+    for _ in 0..6 { if !tidy_once(mut cell, keep, w, h) { return } }
+}
+
+priv fn tidy_once(mut cell: Vec<u8>, keep: [bool], w: u64, h: u64) -> bool {
+    let (before, changed) = (cell.clone(), false)
+    for y in 0u64..h { for x in 0u64..w {
+        let i = y * w + x
+        if before[i] == CLEAR || before[i] == SHADOW || keep[i] || !alone(before, w, h, x, y) { continue }
+        let near: Vec<u8> = []
+        for dy in -1i64..2 { for dx in -1i64..2 {
+            let (p, q) = (x.to_i64() + dx, y.to_i64() + dy)
+            if dx == 0 && dy == 0 || p < 0 || q < 0 || p >= w.to_i64() || q >= h.to_i64() { continue }
+            near.push(before[q.to_u64() * w + p.to_u64()])
+        } }
+        // A colour first, then the outline, then nothing at all.
+        let (best, most) = (if near.contains(OUTLINE) { OUTLINE } else { CLEAR }, 0u64)
+        for a in near {
+            if a <= SHADOW { continue }
+            let n = 0u64
+            for b in near { if b == a { n += 1 } }
+            if n > most { most = n; best = a }
+        }
+        cell[i] = best
+        changed = true
+        // The next ones see this change: two lone neighbours do not swap their colours.
+        before[i] = best
+    } }
+    changed
+}
+
+pub fn cell_name(d: Drawing, cell: u64) -> str {
+    let (frame, way) = (cell / d.ways, cell % d.ways)
+    for m in d.moves { if frame < m.count { return if d.ways > 1 { "${m.name} ${frame + 1} direction $way" } else { "${m.name} ${frame + 1}" } } else { frame -= m.count } }
+    ""
+}
+
+/// What a player would see and dislike. One line for each kind, with the first place.
+priv fn judge(s: Sheet, d: Drawing, b: Baked, kept: [Vec<bool>], mut faults: Vec<Fault>) {
+    let (lone, lone_cells, lone_at, lone_text) = (0u64, 0u64, 0u64, "")
+    let (cut, cut_at) = (0u64, 0u64)
+    let (pale, pale_at, worst) = (0u64, 0u64, 0.0f64)
+    let near = Vec.new<bool>()
+    for c in s.palette.colors { near.push(c.tone.a == 255 && c.tone.apart(s.back) < 0.11) }
+    for k in 0u64..b.cells.len() {
+        let cell = b.cells[k].view_of()
+        let (here, edge, faint, touch) = (0u64, 0u64, 0u64, false)
+        for y in 0u64..d.h { for x in 0u64..d.w {
+            let c = cell[y * d.w + x]
+            if c == CLEAR || c == SHADOW { continue }
+            if alone(cell, d.w, d.h, x, y) && !kept[k][y * d.w + x] && !d.lone.contains(c) {
+                if lone == 0 && here == 0 { lone_at = k; lone_text = "${s.palette.colors[c.to_u64()].name} en $x $y" }
+                here += 1
+            }
+            let border = x == 0 || y == 0 || x + 1 == d.w || y + 1 == d.h
+            if border { touch = true }
+            if border || cell[y * d.w + x - 1] == CLEAR || cell[y * d.w + x + 1] == CLEAR || cell[(y - 1) * d.w + x] == CLEAR || cell[(y + 1) * d.w + x] == CLEAR {
+                edge += 1
+                if near[c.to_u64()] { faint += 1 }
+            }
+        } }
+        if here > 0 { lone += here; lone_cells += 1 }
+        if touch && !d.tile && d.signs.is_empty() { if cut == 0 { cut_at = k }; cut += 1 }
+        let share = if edge > 0 { faint.to_f64() / edge.to_f64() } else { 0.0 }
+        if share > 0.5 && !d.tile { if pale == 0 { pale_at = k }; if share > worst { worst = share }; pale += 1 }
+    }
+    let all = b.cells.len()
+    if lone > 0 { faults.push(Fault { kind: "pixel_isole", grave: false, drawing: d.name.clone(), cell: cell_name(d, lone_at), text: "$lone pixels isolés dans $lone_cells images sur $all, d'abord $lone_text ; « seul LETTRE » les accepte" }) }
+    if cut > 0 { faults.push(Fault { kind: "coupe", grave: false, drawing: d.name.clone(), cell: cell_name(d, cut_at), text: "$cut images sur $all touchent le bord : agrandir « taille ${d.w} ${d.h} »" }) }
+    if pale > 0 { faults.push(Fault { kind: "contraste", grave: false, drawing: d.name.clone(), cell: cell_name(d, pale_at), text: "$pale images sur $all se perdent sur le fond ${s.back.text()} : ${(worst * 100.0).round().to_u64()} % du bord a presque sa couleur" }) }
+    for a in b.anchors {
+        if !a.fixed { continue }
+        for k in d.ways..a.at.len() {
+            let (p, q) = (a.at[k % d.ways], a.at[k])
+            if p.0 != q.0 || p.1 != q.1 {
+                faults.push(Fault { kind: "ancrage", grave: true, drawing: d.name.clone(), cell: cell_name(d, k), text: "l'ancre ${a.name} est en ${q.0} ${q.1} et non en ${p.0} ${p.1}" })
+                break
+            }
+        }
+    }
+}
+
+pub fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+pub fn most(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+/// Roblox keeps 1024 pixels at most on each side of a picture.
+pub const PAGE: u64 = 1024
+priv const GAP: u64 = 2
+
+/// Put every cell on a picture. Gives the size of each page.
+pub fn pack(s: Sheet, mut all: Vec<Baked>, mut faults: Vec<Fault>) -> Vec<(u64, u64)> {
+    let pages: Vec<(u64, u64)> = [(0, 0)]
+    let y = GAP
+    for k in 0u64..all.len() {
+        let d = s.drawings[k].clone()
+        let n = all[k].slots.len()
+        let fits = (PAGE - GAP) / (d.w + GAP)
+        // Whole sets of directions on each line when there is room.
+        let columns = if d.ways > 1 && fits >= d.ways && !d.once { d.ways } else { least(n, fits) }
+        if columns == d.ways && d.ways > 1 { while columns * 2 <= fits && columns * 2 <= n && (n / columns) * (d.h + GAP) > PAGE / 3 { columns *= 2 } }
+        let lines = (n + columns - 1) / columns
+        let high = lines * (d.h + GAP)
+        if high + GAP > PAGE { faults.push(Fault { kind: "planche", grave: true, drawing: d.name.clone(), cell: "", text: "$n images de ${d.w} sur ${d.h} ne tiennent pas sur $PAGE pixels : moins de directions ou d'images, ou un fichier de plus" }) }
+        if y + high > PAGE && y > GAP { pages.push((0, 0)); y = GAP }
+        let p = pages.len() - 1
+        all[k].page = p
+        all[k].x = GAP
+        all[k].y = y
+        all[k].columns = columns
+        y += high
+        pages[p] = (most(pages[p].0, columns * (d.w + GAP) + GAP), y)
+    }
+    pages
+}
+
+/// Where a place of the sheet is, from its top left.
+pub fn Baked.corner(b: Baked, d: Drawing, slot: u64) -> (u64, u64) { (b.x + (slot % b.columns) * (d.w + GAP), b.y + (slot / b.columns) * (d.h + GAP)) }
+
+priv fn stamp(mut m: Image, s: Sheet, cell: [u8], w: u64, h: u64, x: i64, y: i64) {
+    for j in 0u64..h { for i in 0u64..w { let c = cell[j * w + i]; if c != CLEAR { m.over(x + i.to_i64(), y + j.to_i64(), s.palette.colors[c.to_u64()].tone) } } }
+}
+
+pub fn blank(w: u64, h: u64, t: Tone) -> Image {
+    let m = Image.new(w, h)
+    for i in 0u64..w * h { m.px[i * 4] = t.r; m.px[i * 4 + 1] = t.g; m.px[i * 4 + 2] = t.b; m.px[i * 4 + 3] = 255 }
+    m
+}
+
+/// One page of the sheet; on the colour of the background to be looked at.
+pub fn page(s: Sheet, all: [Baked], number: u64, size: (u64, u64), seen: bool) -> Image {
+    let m = if seen { blank(size.0, size.1, s.back) } else { Image.new(size.0, size.1) }
+    for k in 0u64..all.len() {
+        if all[k].page != number { continue }
+        let d = s.drawings[k].clone()
+        for c in 0u64..all[k].slots.len() {
+            let (x, y) = all[k].corner(d, c)
+            if x + d.w <= m.w && y + d.h <= m.h { stamp(mut m, s, all[k].cells[all[k].slots[c]], d.w, d.h, x.to_i64(), y.to_i64()) }
+        }
+    }
+    m
+}
+
+priv const SPEED: u64 = 16
+
+/// The cell of a drawing at a time of the preview. A movement that plays once
+/// comes back after a moment of rest.
+priv fn cell_at(d: Drawing, p: Posed, time: f64) -> u64 {
+    let turn = if p.turns == 0.0 { 0.0 } else { time / p.turns }
+    let n = d.ways.to_i64()
+    let way = ((((p.way + (turn * n.to_f64()).floor().to_i64()) % n) + n) % n).to_u64()
+    let m = d.moves[0].clone()
+    for x in d.moves { if x.name == p.move_name { m = x.clone() } }
+    let long = m.long()
+    let frame = 0u64
+    if !m.times.is_empty() {
+        let here = if m.loops { time % long } else { time % (long + 0.5) }
+        if here >= long { return if d.moves[0].name == m.name { std.u64.MAX } else { way } }
+        let left = here + 0.0001
+        while frame + 1 < m.count && left >= m.times[frame].to_f64() / 1000.0 { left -= m.times[frame].to_f64() / 1000.0; frame += 1 }
+    }
+    else if m.loops { frame = (time * m.speed.to_f64() + 0.0001).floor().to_u64() % m.count }
+    else {
+        let here = time % (long + 0.5)
+        // At rest it shows its first movement; an effect alone shows nothing.
+        if here >= long { return if d.moves[0].name == m.name { std.u64.MAX } else { way } }
+        frame = (here * m.speed.to_f64() + 0.0001).floor().to_u64()
+        if frame + 1 > m.count { frame = m.count - 1 }
+    }
+    (d.first(m.name) + frame) * d.ways + way
+}
+
+/// How many seconds a movement lasts.
+pub fn Move.long(m: Move) -> f64 {
+    if m.times.is_empty() { return m.count.to_f64() / m.speed.to_f64() }
+    let sum = 0u64
+    for t in m.times { sum += t }
+    sum.to_f64() / 1000.0
+}
+
+@derive(Copy)
+priv struct Put { drawing: u64, cell: u64, left: f64, top: f64, everywhere: bool, posed: u64 }
+
+/// The pictures of the preview, moving.
+pub fn preview(s: Sheet, all: Vec<Baked>) -> Vec<u8> needs { std.tasks.Tasks } fails { BadPixel } {
+    let (w, h, scene) = (s.scene_w, s.scene_h, s.scene.clone())
+    if scene.is_empty() {
+        // Nothing said: every drawing on a line, turning and playing each movement.
+        let (x, high) = (4u64, 0u64)
+        for k in 0u64..all.len() {
+            let d = s.drawings[k].clone()
+            // A font is shown by what it writes.
+            if !d.signs.is_empty() { continue }
+            for m in d.moves {
+                scene.push(Posed { drawing: d.name.clone(), x: x.to_f64() + all[k].foot.0, y: 4.0 + all[k].foot.1, on: "", anchor: "", way: 0, turns: if d.ways > 1 { 4.0 } else { 0.0 }, move_name: m.name.clone(), everywhere: false, under: false, follows: false, size: .None, part: 1.0, text: "", rows: [], maps: false })
+                x += d.w + 4
+            }
+            high = most(high, d.h)
+        }
+        w = least(x, 1600)
+        h = high + 8
+    }
+    let k = least(s.scene_k, most(1600 / most(w, h), 1))
+    let count = most((s.scene_time * SPEED.to_f64()).round().to_u64(), 1)
+    let reel = Reel.new(w * k, h * k, count, SPEED)
+    let numbers: Vec<u64> = []
+    for f in 0u64..count { numbers.push(f) }
+    let done = std.tasks.par_map(numbers, { f => try { packed(shot(s, all, scene, f, w, h)?.larger(k)) } })
+    for one in done { match one { .Ok(bytes) => reel.add(bytes), .Err(BadPixel { reason }) => fail BadPixel { reason: reason.clone() } } }
+    reel.end()
+}
+
+// One picture of the preview.
+priv fn shot(s: Sheet, all: Vec<Baked>, scene: Vec<Posed>, f: u64, w: u64, h: u64) -> Image fails { BadPixel } {
+    let time = f.to_f64() / SPEED.to_f64()
+    let m = blank(w, h, s.back)
+    // Where everything is, then drawn: what goes under comes before its support.
+    let put = Vec.new<Put>()
+    for turn in 0..scene.len() {
+        let p = scene[turn].clone()
+        let n = s.drawing(p.drawing) ?? fail BadPixel { reason: "apercu : pas de dessin ${p.drawing}" }
+        let d = s.drawings[n].clone()
+        let cell = cell_at(d, p, time)
+        if cell == std.u64.MAX { continue }
+        let (x, y, index) = (p.x, p.y, put.len())
+        if !p.on.is_empty() {
+            let held: Option<u64> = .None
+            for i in 0u64..put.len() { if s.drawings[put[i].drawing].name == p.on { held = .Some(i) } }
+            let .Some(i) = held else { continue }
+            let below = put[i]
+            let found = false
+            for a in all[below.drawing].anchors { if a.name == p.anchor { found = true; x = below.left + a.at[below.cell].0; y = below.top + a.at[below.cell].1 } }
+            if !found { fail BadPixel { reason: "apercu : ${p.on} n'a pas d'ancre ${p.anchor}" } }
+            let ways = s.drawings[below.drawing].ways
+            if p.follows { cell = cell / d.ways * d.ways + (below.cell % ways) * d.ways / ways }
+            if p.under { index = i }
+        }
+        // A frame and a gauge are put by their corner, all the rest by its foot.
+        let flat = p.size is .Some(_) || p.part < 1.0 || d.stretch is .Some(_)
+        let (left, top) = if flat { (x.floor(), y.floor()) } else { ((x - all[n].foot.0 + 0.5).floor(), (y - all[n].foot.1 + 0.5).floor()) }
+        let after = Vec.new<Put>()
+        for i in 0u64..put.len() + 1 {
+            if i == index { after.push(Put { drawing: n, cell, left, top, everywhere: p.everywhere, posed: turn }) }
+            if i < put.len() { after.push(put[i]) }
+        }
+        put = move after
+    }
+    for p in put {
+        let d = s.drawings[p.drawing].clone()
+        let asked: view Posed = scene[p.posed]
+        let b: view Baked = all[p.drawing]
+        if asked.maps {
+            for j in 0..asked.rows.len() { for i in 0..asked.rows[j].len() { if tile_at(asked.rows, i, j, most(d.auto, 16)) is .Some(c) { stamp(mut m, s, b.cells[least(c, b.cells.len() - 1)], d.w, d.h, asked.x.to_i64() + (i * d.w).to_i64(), asked.y.to_i64() + (j * d.h).to_i64()) } } }
+            continue
+        }
+        if !asked.text.is_empty() {
+            let x = asked.x.to_i64()
+            for sign in signs_of(asked.text) {
+                let at: Option<u64> = .None
+                for i in 0..d.signs.len() { if d.signs[i] == sign { at = .Some(i) } }
+                let .Some(i) = at else { continue }
+                let (left, wide) = ink_of(b.cells[i], d.w, d.h)
+                stamp(mut m, s, b.cells[i], d.w, d.h, x - left.to_i64(), asked.y.to_i64())
+                x += wide.to_i64() + 1
+            }
+            continue
+        }
+        if asked.size is .Some((wide, high)) {
+            stamp(mut m, s, stretched(b.cells[p.cell], d, wide, high), wide, high, p.left.to_i64(), p.top.to_i64())
+            continue
+        }
+        if asked.part < 1.0 {
+            // A gauge: whole columns of the drawing, never a part of one.
+            let cut = b.cells[p.cell].clone()
+            let wide = (d.w.to_f64() * asked.part).round().to_u64()
+            for i in 0..cut.len() { if i % d.w >= wide { cut[i] = CLEAR } }
+            stamp(mut m, s, cut, d.w, d.h, p.left.to_i64(), p.top.to_i64())
+            continue
+        }
+        if p.everywhere {
+            let y = 0u64
+            while y < h { let x = 0u64; while x < w { stamp(mut m, s, all[p.drawing].cells[p.cell], d.w, d.h, x.to_i64(), y.to_i64()); x += d.w }; y += d.h }
+        } else { stamp(mut m, s, all[p.drawing].cells[p.cell], d.w, d.h, p.left.to_i64(), p.top.to_i64()) }
+    }
+    m
+}
+
+/// The first column where a sign is drawn, and how many it takes. A space takes 3.
+pub fn ink_of(cell: [u8], w: u64, h: u64) -> (u64, u64) {
+    let (left, right) = (w, 0u64)
+    for y in 0..h { for x in 0..w { if cell[y * w + x] != CLEAR { left = least(left, x); right = most(right, x + 1) } } }
+    if right == 0 { (0, 3) } else { (left, right - left) }
+}
+
+/// A frame larger than its drawing: the corners stay, the sides and the middle grow.
+pub fn stretched(cell: [u8], d: Drawing, wide: u64, high: u64) -> Vec<u8> {
+    let e = d.stretch ?? (0, 0, 0, 0)
+    let out = Vec.with_capacity<u8>(wide * high)
+    for y in 0..high { for x in 0..wide { out.push(cell[grown(y, high, d.h, e.1, e.3) * d.w + grown(x, wide, d.w, e.0, e.2)]) } }
+    out
+}
+priv fn grown(x: u64, long: u64, from: u64, first: u64, last: u64) -> u64 {
+    if x < first { return least(x, from - 1) }
+    if x + last >= long { let back = long - x; return if back > from { 0 } else { from - back } }
+    first + (x - first) * (from - first - last) / (long - first - last)
+}

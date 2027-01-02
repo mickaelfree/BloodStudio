@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Where a whole body can go, two studs wide, on blocks at any angle. The rules and
+// the names are those of `studio/robot/ground.blood`, for blocks only: a
+// program cannot depend on another, so `walk_tests.blood` asks that both find the
+// same places and reach the same ones. Change one, change the other.
+namespace world
+
+/// The longest jump, in studs: a little more than a running one at 16 studs a second.
+priv const LEAP: f64 = scene.WALK_LEAP
+priv const MOST_COLUMNS: i64 = 420
+/// Half of a body seen from the front, a hair less: where one goes, one is as wide as this.
+priv const ACROSS: f64 = scene.WALK_WIDE / 2.0 - 0.01
+/// What is lower than this is under the legs: it stops nobody.
+priv const LEGS: f64 = scene.WALK_LEGS
+/// A slope that is walked up without a jump, for one stud forward.
+priv const SLOPE: f64 = scene.WALK_SLOPE
+/// Less than half a hundredth of a stud, squared: it touches.
+priv const NEAR: f64 = 0.000025
+priv const NONE: u64 = 1000000000000
+@derive(Copy)
+pub struct Point { x: f64, y: f64, z: f64 }
+pub fn spot_of(x: f64, y: f64, z: f64) -> Point { Point { x, y, z } }
+
+/// A solid block. `turn` holds the nine numbers of its CFrame, `half` half its size.
+pub struct Stone { at: Point, turn: [f64; 9], half: Point }
+
+@derive(Copy)
+struct Slice { low: f64, high: f64, wall: u64 }
+
+/// A place to stand. `x`, `z`: where a whole body is when it is there, pushed off the
+/// walls. `tight`: between two walls it has no room, unless it turns its side. `top`:
+/// over this height, the lowest wall that pushes it is jumped over. `on`: the part below,
+/// `lean` when it is not flat. `shut`: one bit for each neighbour behind a gap too narrow.
+@derive(Copy)
+pub struct Stand { cell: u64, floor: f64, roof: f64, x: f64, z: f64, tight: bool, top: f64, on: u64, lean: bool, shut: u16 }
+
+pub struct Soil {
+    cell: f64, x: f64, z: f64, wide: u64, deep: u64,
+    /// The spots of the column n are spots[from[n]..from[n + 1]].
+    from: Vec<u64>, spots: Vec<Stand>,
+    /// A column that holds a narrow gap between two walls: 0 no, 1 a gap along x, that is
+    /// crossed along z, 2 the other way. Then where its middle is.
+    slot: Vec<u8>, shift: Vec<f64>,
+}
+
+pub fn Stone.reach(w: Stone) -> Point {
+    let t = w.turn
+    spot_of(t[0].abs() * w.half.x + t[1].abs() * w.half.y + t[2].abs() * w.half.z, t[3].abs() * w.half.x + t[4].abs() * w.half.y + t[5].abs() * w.half.z,
+        t[6].abs() * w.half.x + t[7].abs() * w.half.y + t[8].abs() * w.half.z)
+}
+
+/// Is its top something else than a flat one?
+priv fn Stone.leans(w: Stone) -> bool { (w.turn[3].abs() < 0.999 && w.turn[4].abs() < 0.999 && w.turn[5].abs() < 0.999) }
+
+// Keep what of low..high is under `a + b * y <= 0`.
+priv fn cut(mut low: f64, mut high: f64, a: f64, b: f64) {
+    if b.abs() < 0.000001 { if a > 0.0 { high = low - 1.0 }; return }
+    let y = -a / b
+    if b > 0.0 { high = std.num.min(high, y) } else { low = std.num.max(low, y) }
+}
+
+/// What of this part is on the vertical line at x, z. `more` makes it wider.
+priv fn Stone.span(w: Stone, x: f64, z: f64, more: f64) -> Option<Slice> {
+    let t = w.turn
+    let (dx, dz) = (x - w.at.x, z - w.at.z)
+    let (low, high) = (-FAR, FAR)
+    let size = [w.half.x, w.half.y, w.half.z]
+    let a = [0.0f64, 0.0, 0.0]
+    let b = [t[3], t[4], t[5]]
+    for i in 0u64..3 {
+        a[i] = t[i] * dx + t[i + 6] * dz
+        // Only the sides grow: the top keeps its height.
+        let half = size[i] + (if b[i].abs() > 0.7 { 0.0 } else { more })
+        cut(mut low, mut high, a[i] - half, b[i])
+        cut(mut low, mut high, -a[i] - half, -b[i])
+    }
+    if high < low { return .None }
+    .Some(Slice { low: w.at.y + low, high: w.at.y + high, wall: 0 })
+}
+
+/// How to leave this part, for a body as wide as it is high between these two heights.
+priv fn Stone.push(w: Stone, x: f64, z: f64, low: f64, high: f64) -> Option<(f64, f64)> {
+    let t = w.turn
+    let (dx, dz) = (x - w.at.x, z - w.at.z)
+    let size = [w.half.x, w.half.y, w.half.z]
+    // Two sides and a top: the corners are round.
+    for up in 0u64..3 {
+        if t[3 + up].abs() < 0.999 { continue }
+        if w.at.y + size[up] <= low || w.at.y - size[up] >= high { return .None }
+        let (a, b) = ((up + 1) % 3, (up + 2) % 3)
+        let (u, v) = (t[a] * dx + t[a + 6] * dz, t[b] * dx + t[b + 6] * dz)
+        let (pu, pv) = (u - std.num.clamp(u, -size[a], size[a]), v - std.num.clamp(v, -size[b], size[b]))
+        let (mu, mv) = (0.0f64, 0.0f64)
+        if pu != 0.0 || pv != 0.0 {
+            let .Some(o) = off(pu, pv, 0.0) else { return .None }
+            mu = o.0; mv = o.1
+        } else if size[a] - u.abs() < size[b] - v.abs() { mu = (size[a] + ACROSS - u.abs()) * (if u < 0.0 { -1.0 } else { 1.0 }) }
+        else { mv = (size[b] + ACROSS - v.abs()) * (if v < 0.0 { -1.0 } else { 1.0 }) }
+        return .Some((t[a] * mu + t[b] * mv, t[a + 6] * mu + t[b + 6] * mv))
+    }
+    // Any other way up: by the nearest of its faces.
+    let (best, way) = (FAR, (0.0f64, 0.0f64))
+    for face in 0u64..6 {
+        let (i, side) = (face / 2, if face % 2 == 0 { 1.0f64 } else { -1.0 })
+        let (nx, ny, nz, half) = (t[i] * side, t[i + 3] * side, t[i + 6] * side, size[i])
+        let flat = (nx * nx + nz * nz).sqrt()
+        let far = nx * dx + nz * dz + std.num.min(ny * (low - w.at.y), ny * (high - w.at.y)) - half
+        let need = ACROSS * flat - far
+        if need <= 0.0 { return .None }
+        if flat > 0.3 && need / flat < best { best = need / flat; way = (nx / flat * best, nz / flat * best) }
+    }
+    if best >= FAR { .None } else { .Some(way) }
+}
+/// From a round thing of this size to a body beside it.
+priv fn off(dx: f64, dz: f64, round: f64) -> Option<(f64, f64)> {
+    let far = (dx * dx + dz * dz).sqrt()
+    let need = round + ACROSS - far
+    if need <= 0.0 { return .None }
+    if far < 0.000001 { return .Some((need, 0.0)) }
+    .Some((dx / far * need, dz / far * need))
+}
+
+/// The nearest place where a body with its feet at `floor` has room, and the top of the
+/// lowest wall that pushed it there.
+priv fn Soil.room(g: Soil, walls: Vec<Stone>, around: Vec<Vec<u64>>, from: (f64, f64), floor: f64, on: u64) -> Option<(f64, f64, f64)> {
+    let (x, z, top) = (from.0, from.1, FAR)
+    for _n in 0..16 {
+        let .Some(c) = g.column(x, z) else { break }
+        let (far, way) = (NEAR, (0.0f64, 0.0f64))
+        for id in around[c] {
+            let w = walls[id]
+            if id == on { continue }
+            let .Some(o) = w.push(x, z, floor + LEGS, floor + TALL) else { continue }
+            let long = o.0 * o.0 + o.1 * o.1
+            if long > NEAR { top = std.num.min(top, w.at.y + w.reach().y) }
+            if long > far { far = long; way = o }
+        }
+        if far <= NEAR { return .Some((x, z, top)) }
+        x += way.0; z += way.1
+    }
+    .None
+}
+/// Does a body go from one of these places to the other without a gap too narrow on the
+/// way? A wall that bends the way is followed; one that is crossed makes a leap.
+priv fn Soil.joined(g: Soil, walls: Vec<Stone>, around: Vec<Vec<u64>>, a: (f64, f64), b: (f64, f64), floor: f64, on: u64, left: u64) -> bool {
+    let (x, z) = (b.0 - a.0, b.1 - a.1)
+    if x * x + z * z < 0.16 { return true }
+    if left == 0 { return false }
+    let .Some(m) = g.room(walls, around, ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), floor, on) else { return false }
+    g.joined(walls, around, a, (m.0, m.1), floor, on, left - 1) && g.joined(walls, around, (m.0, m.1), b, floor, on, left - 1)
+}
+/// Push the spots off the walls around them, and shut the gaps with no room for a body.
+priv fn Soil.settle(mut g: Soil, walls: Vec<Stone>, around: Vec<Vec<u64>>) {
+    let several = Vec.filled<bool>(g.spots.len(), false)
+    for n in 0..g.spots.len() {
+        let s = g.spots[n]
+        let (p, beside) = (g.middle(s), 0u64)
+        s.x = p.x; s.z = p.z
+        for id in around[s.cell] { let w = walls[id]; let high = w.reach().y; if id != s.on && w.at.y + high > s.floor + LEGS && w.at.y - high < s.floor + TALL { beside += 1 } }
+        several[n] = beside > 1
+        if beside > 0 { match g.room(walls, around, (p.x, p.z), s.floor, s.on) { .Some(at) => { s.x = at.0; s.z = at.1; s.top = at.2 }, .None => { s.tight = true; s.top = g.lowest(walls, around[s.cell], s) } } }
+        g.spots[n] = s
+    }
+    for n in 0..g.spots.len() {
+        if !several[n] || g.spots[n].tight { continue }
+        let s = g.spots[n]
+        for way in 0u64..9 {
+            let (i, k) = ((s.cell % g.wide + way % 3).to_i64() - 1, (s.cell / g.wide + way / 3).to_i64() - 1)
+            if way == 4 || i < 0 || k < 0 || i >= g.wide.to_i64() || k >= g.deep.to_i64() { continue }
+            let c = k.to_u64() * g.wide + i.to_u64()
+            for m in g.from[c]..g.from[c + 1] {
+                let to = g.spots[m]
+                if to.tight || (several[m] && m < n) || (to.floor - s.floor).abs() > LEGS { continue }
+                if g.joined(walls, around, (s.x, s.z), (to.x, to.z), std.num.max(s.floor, to.floor), s.on, 5) { continue }
+                g.spots[n].shut |= 1u16 << way.to_u16()
+                g.spots[m].shut |= 1u16 << (8 - way).to_u16()
+            }
+        }
+    }
+}
+/// The lowest of the walls that leave no room there.
+priv fn Soil.lowest(g: Soil, walls: Vec<Stone>, ids: Vec<u64>, s: Stand) -> f64 {
+    let top = FAR
+    for id in ids { if id != s.on && walls[id].push(s.x, s.z, s.floor + LEGS, s.floor + TALL) is .Some(_) { top = std.num.min(top, walls[id].at.y + walls[id].reach().y) } }
+    top
+}
+
+pub fn Soil.column(g: Soil, x: f64, z: f64) -> Option<u64> {
+    let (i, k) = (((x - g.x) / g.cell).floor().to_i64(), ((z - g.z) / g.cell).floor().to_i64())
+    if i < 0 || k < 0 || i >= g.wide.to_i64() || k >= g.deep.to_i64() { return .None }
+    .Some(k.to_u64() * g.wide + i.to_u64())
+}
+pub fn Soil.middle(g: Soil, s: Stand) -> Point {
+    let (x, z) = (g.x + ((s.cell % g.wide).to_f64() + 0.5) * g.cell, g.z + ((s.cell / g.wide).to_f64() + 0.5) * g.cell)
+    let side = g.slot[s.cell]
+    spot_of(if side == 1 { x + g.shift[s.cell] } else { x }, s.floor, if side == 2 { z + g.shift[s.cell] } else { z })
+}
+
+/// The places to stand of one column.
+priv fn stands(all: Vec<Slice>, cell: u64) -> Vec<Stand> {
+    let (list, out) = (all.clone(), Vec.new<Stand>())
+    list.sort_by({ (a: Slice, b: Slice) -> std.Ordering => if a.low < b.low { .Less } else if a.low > b.low { .Greater } else { .Equal } })
+    let k: u64 = 0
+    while k < list.len() {
+        let (top, on) = (list[k].high, list[k].wall)
+        k += 1
+        while k < list.len() && list[k].low <= top + 0.1 {
+            if list[k].high > top { top = list[k].high; on = list[k].wall }
+            k += 1
+        }
+        let roof = if k < list.len() { list[k].low } else { FAR }
+        if roof - top >= TALL { out.push(Stand { cell, floor: top, roof, x: 0.0, z: 0.0, tight: false, top: FAR, on, lean: false, shut: 0 }) }
+    }
+    out
+}
+priv fn has_wall(all: Vec<Slice>, n: u64) -> bool { for s in all { if s.wall == n { return true } }; false }
+
+/// Between the middles of two columns, where this wall ends: `from` is inside it, `to` is not.
+priv fn side_of(w: Stone, x: f64, z: f64, along: bool, from: f64, to: f64) -> f64 {
+    let (inside, outside) = (from, to)
+    for _n in 0..24 {
+        let half = (inside + outside) / 2.0
+        if w.span(if along { x + half } else { x }, if along { z } else { z + half }, BODY) is .Some(_) { inside = half } else { outside = half }
+    }
+    outside
+}
+/// A gap that falls between two middles, with a wall on each of them, would be seen or not
+/// by chance. Its two edges say how wide it is: where a body stands, if it can.
+priv fn gap_between(walls: Vec<Stone>, a: Vec<Slice>, b: Vec<Slice>, x: f64, z: f64, along: bool, cell: f64) -> Option<(f64, Vec<Stand>)> {
+    let (low, high, left, right) = (0.0f64, cell, false, false)
+    for s in a { if !has_wall(b, s.wall) && s.high - s.low > 1.5 { left = true; low = std.num.max(low, side_of(walls[s.wall], x, z, along, 0.0, cell)) } }
+    if !left { return .None }
+    for s in b { if !has_wall(a, s.wall) && s.high - s.low > 1.5 { right = true; high = std.num.min(high, side_of(walls[s.wall], x, z, along, cell, 0.0)) } }
+    if !right || high - low < 0.0001 { return .None }
+    let at = (low + high) / 2.0
+    let here = Vec.new<Slice>()
+    for list in [a.clone(), b.clone()] { for s in list {
+        if has_wall(here, s.wall) { continue }
+        if walls[s.wall].span(if along { x + at } else { x }, if along { z } else { z + at }, BODY) is .Some(one) { here.push(Slice { wall: s.wall, ..one }) }
+    } }
+    let (now, was) = (stands(here, 0), stands(a, 0))
+    for s in stands(b, 0) { was.push(s) }
+    // Only a place that none of the two had.
+    for s in now { let known = false; for o in was { if (o.floor - s.floor).abs() < 1.5 { known = true } }; if !known { return .Some((at, now)) } }
+    .None
+}
+
+/// The columns, one way, that this length touches.
+priv fn columns(middle: f64, half: f64, from: f64, cell: f64, most: u64) -> (u64, u64) {
+    let (a, b) = (((middle - half - from) / cell).floor().to_i64(), ((middle + half - from) / cell).floor().to_i64() + 1)
+    (std.num.clamp(a, 0, most.to_i64()).to_u64(), std.num.clamp(b, 0, most.to_i64()).to_u64())
+}
+
+/// The map around `near`.
+pub fn soil_of(walls: Vec<Stone>, near: Point) -> Soil {
+    let (x0, x1, z0, z1) = (near.x, near.x, near.z, near.z)
+    for w in walls {
+        let r = w.reach()
+        // What is very far away says nothing about the place of the game.
+        if (w.at.x - near.x).abs() - r.x > 3000.0 || (w.at.z - near.z).abs() - r.z > 3000.0 { continue }
+        x0 = std.num.min(x0, w.at.x - r.x); x1 = std.num.max(x1, w.at.x + r.x)
+        z0 = std.num.min(z0, w.at.z - r.z); z1 = std.num.max(z1, w.at.z + r.z)
+    }
+    x0 = std.num.max(x0, near.x - 1500.0) - 2.0; x1 = std.num.min(x1, near.x + 1500.0) + 2.0
+    z0 = std.num.max(z0, near.z - 1500.0) - 2.0; z1 = std.num.min(z1, near.z + 1500.0) + 2.0
+    let cell = std.num.max(1.0, std.num.max(x1 - x0, z1 - z0) / MOST_COLUMNS.to_f64())
+    let wide = ((x1 - x0) / cell).ceil().to_i64().to_u64() + 1
+    let deep = ((z1 - z0) / cell).ceil().to_i64().to_u64() + 1
+    let g = Soil { cell, x: x0, z: z0, wide, deep, from: [], spots: [], slot: Vec.filled<u8>(wide * deep, 0), shift: Vec.filled<f64>(wide * deep, 0.0) }
+    let spans = Vec.new<Vec<Slice>>()
+    for _n in 0..wide * deep { spans.push([]) }
+    // The walls that can touch a body whose middle is in this column. What is not
+    // higher than the legs on the lowest ground touches nobody.
+    let around = Vec.filled<Vec<u64>>(wide * deep, [])
+    let lowest = FAR
+    for w in walls { lowest = std.num.min(lowest, w.at.y + w.reach().y) }
+    for id in 0..walls.len() {
+        let w = walls[id]
+        let r = w.reach()
+        let more = cell * BODY
+        let i0 = std.num.max(((w.at.x - r.x - x0) / cell - 1.0).floor().to_i64(), 0)
+        let i1 = std.num.min(((w.at.x + r.x - x0) / cell + 1.0).floor().to_i64(), wide.to_i64() - 1)
+        let k0 = std.num.max(((w.at.z - r.z - z0) / cell - 1.0).floor().to_i64(), 0)
+        let k1 = std.num.min(((w.at.z + r.z - z0) / cell + 1.0).floor().to_i64(), deep.to_i64() - 1)
+        let k = k0
+        while k <= k1 {
+            let i = i0
+            while i <= i1 {
+                let here = w.span(x0 + (i.to_f64() + 0.5) * cell, z0 + (k.to_f64() + 0.5) * cell, more)
+                if here is .Some(s) { spans[k.to_u64() * wide + i.to_u64()].push(Slice { wall: id, ..s }) }
+                i += 1
+            }
+            k += 1
+        }
+        if w.at.y + r.y <= lowest + LEGS { continue }
+        let (rows, across) = (columns(w.at.z, r.z + ACROSS, z0, cell, deep), columns(w.at.x, r.x + ACROSS, x0, cell, wide))
+        for row in rows.0..rows.1 { for i in across.0..across.1 { around[row * wide + i].push(id) } }
+    }
+    let narrow = Map.new<u64, Vec<Stand>>()
+    for k in 0..deep { for i in 0..wide {
+        let n = k * wide + i
+        if spans[n].len() < 1 { continue }
+        let (x, z) = (x0 + (i.to_f64() + 0.5) * cell, z0 + (k.to_f64() + 0.5) * cell)
+        for along in [true, false] {
+            if if along { i + 1 >= wide } else { k + 1 >= deep } { continue }
+            let m = if along { n + 1 } else { n + wide }
+            if spans[m].len() < 1 { continue }
+            let .Some(found) = gap_between(walls, spans[n], spans[m], x, z, along, cell) else { continue }
+            let (at, spots) = found
+            // The nearer of the two holds it.
+            let (c, moved) = if at * 2.0 <= cell { (n, at) } else { (m, at - cell) }
+            if g.slot[c] != 0 { continue }
+            g.slot[c] = if along { 1 } else { 2 }
+            g.shift[c] = moved
+            narrow.insert(c, [Stand { cell: c, ..s } for s in spots])
+        }
+    } }
+    for n in 0..spans.len() {
+        g.from.push(g.spots.len())
+        let list = if narrow.lookup(n) is .Some(own) { own.clone() } else { stands(spans[n], n) }
+        for s in list { g.spots.push(Stand { lean: walls[s.on].leans(), ..s }) }
+    }
+    g.from.push(g.spots.len())
+    g.settle(walls, around)
+    g
+}
+
+/// A narrow gap is only crossed in its own direction: on its sides are the two walls.
+fn Soil.crossed(g: Soil, cell: u64, di: i64, dk: i64) -> bool { let side = g.slot[cell]; side == 0 || (if side == 1 { di == 0 } else { dk == 0 }) }
+
+/// No way for a body to the spot m from `last`, the place just before, on the way of s.
+fn Soil.parted(g: Soil, s: Stand, last: u64, m: u64, way: u16, c: u64, di: i64, dk: i64, apart: f64) -> bool {
+    let to = g.spots[m]
+    if to.tight { return true }
+    let (x, z) = (g.x + ((c % g.wide).to_i64() - di).to_f64() * g.cell + g.cell / 2.0, g.z + ((c / g.wide).to_i64() - dk).to_f64() * g.cell + g.cell / 2.0)
+    if last != NONE {
+        x = g.spots[last].x; z = g.spots[last].z
+        if g.spots[last].cell == s.cell && (s.shut >> way) & 1 == 1 && (to.floor - s.floor).abs() <= LEGS { return true }
+    }
+    (to.x - x) * (to.x - x) + (to.z - z) * (to.z - z) > apart * apart
+}
+
+/// A jump as high as this goes over the walls of this gap.
+fn Soil.over(g: Soil, cell: u64, high: f64) -> bool { for n in g.from[cell]..g.from[cell + 1] { if g.spots[n].top <= high { return true } }; false }
+
+/// How far every spot is for a player who walks, jumps as high as `jump` and falls. Below zero: no way.
+fn Soil.trip(g: Soil, first: u64, jump: f64) -> Vec<f64> {
+    let far = Vec.filled<f64>(g.spots.len(), -1.0)
+    let queue = Vec.new<u64>()
+    far[first] = 0.0
+    queue.push(first)
+    let most = std.num.max((LEAP / g.cell).floor().to_i64(), 1)
+    let up = jump + 0.3
+    // Between two places side by side, a body that is pushed further than this went through a wall.
+    let apart = std.num.max(ACROSS * 2.0, g.cell * 1.6)
+    let head: u64 = 0
+    while head < queue.len() {
+        let n = queue[head]
+        head += 1
+        let s = g.spots[n]
+        let (ci, ck) = ((s.cell % g.wide).to_i64(), (s.cell / g.wide).to_i64())
+        let beside = s.top < FAR || s.shut != 0
+        let free = !beside && ci > 0 && ck > 0 && ci + 1 < g.wide.to_i64() && ck + 1 < g.deep.to_i64()
+        for way in 0i64..9 {
+            let (di, dk) = (way % 3 - 1, way / 3 - 1)
+            if di == 0 && dk == 0 { continue }
+            // Side by side, `shut` already says where a body has no room; further, a gap has one way.
+            let straight = g.slot[s.cell] == 0 || g.crossed(s.cell, di, dk)
+            let step = if di != 0 && dk != 0 { 1.4142 } else { 1.0 }
+            // Nearly always: one place, as high as this one, and no wall around.
+            if free {
+                let c = (s.cell.to_i64() + dk * g.wide.to_i64() + di).to_u64()
+                let only = g.from[c]
+                if g.slot[c] == 0 && g.from[c + 1] == only + 1 && g.spots[only].top >= FAR {
+                    let floor = g.spots[only].floor
+                    if floor - s.floor <= STEP && floor - s.floor > -1.5 && (if floor > s.floor { floor } else { s.floor }) + TALL <= g.spots[only].roof {
+                        if far[only] < 0.0 { far[only] = far[n] + step * g.cell; queue.push(only) }
+                        continue
+                    }
+                }
+            }
+            let k: i64 = 1
+            // The place of the column before, or none over the void.
+            let last = n
+            while k <= most && (k == 1 || straight) && (k == 1 || k.to_f64() * step * g.cell <= LEAP) {
+                let (i, j) = (ci + di * k, ck + dk * k)
+                if i < 0 || j < 0 || i >= g.wide.to_i64() || j >= g.deep.to_i64() { break }
+                let c = j.to_u64() * g.wide + i.to_u64()
+                if g.slot[c] != 0 && k > 1 && !g.crossed(c, di, dk) && !g.over(c, s.floor + up) { break }
+                let open = g.from[c] == g.from[c + 1]
+                let (flat, next) = (false, NONE)
+                for m in g.from[c]..g.from[c + 1] {
+                    let floor = g.spots[m].floor
+                    if floor > s.floor + up {
+                        if k > 1 || floor > s.floor + (if g.spots[m].lean || s.lean { SLOPE * g.cell } else { STEP }) { continue }
+                    }
+                    if (if floor > s.floor { floor } else { s.floor }) + TALL > g.spots[m].roof { continue }
+                    let top = g.spots[m].top
+                    if (top < FAR || beside || (last != NONE && g.spots[last].top < FAR)) {
+                        if s.floor + up < top && g.parted(s, last, m, way.to_u16(), c, di, dk, apart) { continue }
+                        // Over it, and not in it.
+                        if g.spots[m].tight { open = true; continue }
+                    }
+                    open = true
+                    next = m
+                    if (floor - s.floor).abs() < 1.5 { flat = true }
+                    if far[m] >= 0.0 { continue }
+                    far[m] = far[n] + k.to_f64() * step * g.cell
+                    queue.push(m)
+                }
+                // Walk on from there; or a wall stops the jump.
+                if flat || !open { break }
+                last = next
+                k += 1
+            }
+        }
+    }
+    far
+}
+
+/// The ground under these blocks, around the start of a map.
+pub fn soil(all: Vec<Box>, x: f64, y: f64, z: f64) -> Soil { soil_of([Stone { at: spot_of(b.x, b.y, b.z), turn: b.matrix(), half: spot_of(b.w / 2.0, b.h / 2.0, b.d / 2.0) } for b in all], spot_of(x, y, z)) }
+
+/// The spot of this height on this column.
+pub fn Soil.spot(g: Soil, x: f64, y: f64, z: f64) -> Option<u64> {
+    let .Some(c) = g.column(x, z) else { return .None }
+    for n in g.from[c]..g.from[c + 1] { if (g.spots[n].floor - y).abs() < 1.0 && !g.spots[n].tight { return .Some(n) } }
+    .None
+}
+
+/// How far each spot is from the first one for a whole body that never jumps nor falls:
+/// one step or one slope at a time, and no gap too narrow. Below zero: no way.
+fn Soil.on_foot(g: Soil, first: u64) -> Vec<f64> {
+    let far = Vec.filled<f64>(g.spots.len(), -1.0)
+    let queue: Vec<u64> = [first]
+    far[first] = 0.0
+    let apart = std.num.max(2.0, g.cell * 1.6)
+    let head: u64 = 0
+    while head < queue.len() {
+        let n = queue[head]
+        head += 1
+        let s = g.spots[n]
+        for d in FOUR {
+            let (i, k) = ((s.cell % g.wide).to_i64() + d.0, (s.cell / g.wide).to_i64() + d.1)
+            if i < 0 || k < 0 || i >= g.wide.to_i64() || k >= g.deep.to_i64() { continue }
+            // Between two walls side by side, along them only.
+            let (c, way) = (k.to_u64() * g.wide + i.to_u64(), (d.1 * 3 + d.0 + 4).to_u16())
+            if (s.shut >> way) & 1 == 1 || g.slot[s.cell] == 1 && d.0 != 0 || g.slot[s.cell] == 2 && d.1 != 0 || g.slot[c] == 1 && d.0 != 0 || g.slot[c] == 2 && d.1 != 0 { continue }
+            for m in g.from[c]..g.from[c + 1] {
+                let to = g.spots[m]
+                if far[m] >= 0.0 || to.tight || (to.floor - s.floor).abs() > STEP || std.num.max(to.floor, s.floor) + TALL > to.roof { continue }
+                if (to.x - s.x) * (to.x - s.x) + (to.z - s.z) * (to.z - s.z) > apart * apart { continue }
+                far[m] = far[n] + g.cell
+                queue.push(m)
+            }
+        }
+    }
+    far
+}

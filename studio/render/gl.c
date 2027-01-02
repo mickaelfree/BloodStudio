@@ -1,10 +1,220 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Thin layer over OpenGL 3.3 / OpenGL ES 3.0. It forwards arrays and names.
 // What to draw, in which order and how it is lit is decided in Blood.
-#include <epoxy/egl.h>
-#include <epoxy/gl.h>
+//
+// The libraries of OpenGL are looked for when a program asks for a card, never
+// when it starts: without them, or without these headers, `bs_gl_open` answers
+// 0 and the processor draws (board.blood).
+#include <dlfcn.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(__has_include)
+#if __has_include(<epoxy/egl.h>) && __has_include(<epoxy/gl.h>)
+#define BS_CARD 1
+#endif
+#endif
+
+#ifdef BS_CARD
+#include <epoxy/egl.h>
+#include <epoxy/gl.h>
+
+static void *epoxy;
+static int refused;
+
+// Stands for every function when there is no OpenGL. glGetError then says 1.
+static int64_t bs_nothing(void) { return 1; }
+
+static int bs_found(void) {
+    if (refused) return 0;
+    if (epoxy) return 1;
+    void *egl = dlopen("libEGL.so.1", RTLD_LAZY | RTLD_GLOBAL);
+    if (egl) epoxy = dlopen("libepoxy.so.0", RTLD_LAZY | RTLD_GLOBAL);
+    if (!epoxy) refused = 1;
+    return epoxy != NULL;
+}
+static void *bs_look(const char *name, void **kept) {
+    if (!bs_found()) return NULL;
+    if (!*kept) *kept = dlsym(epoxy, name);
+    return *kept;
+}
+// libepoxy keeps a pointer for each function of OpenGL, and plain functions of its own.
+#define BS_AT(f) ({ static void *kept; void *p = bs_look("epoxy_" #f, &kept); p ? *(__typeof__(epoxy_##f) *)p : (__typeof__(epoxy_##f))(void *)bs_nothing; })
+#define BS_OWN(f) ({ static void *kept; void *p = bs_look(#f, &kept); p ? (__typeof__(&f))p : (__typeof__(&f))(void *)bs_nothing; })
+#define epoxy_gl_version() BS_OWN(epoxy_gl_version)()
+#define epoxy_is_desktop_gl() BS_OWN(epoxy_is_desktop_gl)()
+#define epoxy_has_gl_extension(x) BS_OWN(epoxy_has_gl_extension)(x)
+#define epoxy_has_egl_extension(d, x) BS_OWN(epoxy_has_egl_extension)(d, x)
+#undef eglBindAPI
+#define eglBindAPI BS_AT(eglBindAPI)
+#undef eglChooseConfig
+#define eglChooseConfig BS_AT(eglChooseConfig)
+#undef eglCreateContext
+#define eglCreateContext BS_AT(eglCreateContext)
+#undef eglDestroyContext
+#define eglDestroyContext BS_AT(eglDestroyContext)
+#undef eglGetPlatformDisplayEXT
+#define eglGetPlatformDisplayEXT BS_AT(eglGetPlatformDisplayEXT)
+#undef eglInitialize
+#define eglInitialize BS_AT(eglInitialize)
+#undef eglMakeCurrent
+#define eglMakeCurrent BS_AT(eglMakeCurrent)
+#undef eglQueryDevicesEXT
+#define eglQueryDevicesEXT BS_AT(eglQueryDevicesEXT)
+#undef eglTerminate
+#define eglTerminate BS_AT(eglTerminate)
+#undef glActiveTexture
+#define glActiveTexture BS_AT(glActiveTexture)
+#undef glAttachShader
+#define glAttachShader BS_AT(glAttachShader)
+#undef glBindBuffer
+#define glBindBuffer BS_AT(glBindBuffer)
+#undef glBindBufferBase
+#define glBindBufferBase BS_AT(glBindBufferBase)
+#undef glBindFramebuffer
+#define glBindFramebuffer BS_AT(glBindFramebuffer)
+#undef glBindRenderbuffer
+#define glBindRenderbuffer BS_AT(glBindRenderbuffer)
+#undef glBindTexture
+#define glBindTexture BS_AT(glBindTexture)
+#undef glBindVertexArray
+#define glBindVertexArray BS_AT(glBindVertexArray)
+#undef glBlendFunc
+#define glBlendFunc BS_AT(glBlendFunc)
+#undef glBlitFramebuffer
+#define glBlitFramebuffer BS_AT(glBlitFramebuffer)
+#undef glBufferData
+#define glBufferData BS_AT(glBufferData)
+#undef glCheckFramebufferStatus
+#define glCheckFramebufferStatus BS_AT(glCheckFramebufferStatus)
+#undef glClear
+#define glClear BS_AT(glClear)
+#undef glClearColor
+#define glClearColor BS_AT(glClearColor)
+#undef glClearDepth
+#define glClearDepth BS_AT(glClearDepth)
+#undef glClearDepthf
+#define glClearDepthf BS_AT(glClearDepthf)
+#undef glClipControl
+#define glClipControl BS_AT(glClipControl)
+#undef glColorMask
+#define glColorMask BS_AT(glColorMask)
+#undef glCompileShader
+#define glCompileShader BS_AT(glCompileShader)
+#undef glCreateProgram
+#define glCreateProgram BS_AT(glCreateProgram)
+#undef glCreateShader
+#define glCreateShader BS_AT(glCreateShader)
+#undef glCullFace
+#define glCullFace BS_AT(glCullFace)
+#undef glDeleteBuffers
+#define glDeleteBuffers BS_AT(glDeleteBuffers)
+#undef glDeleteFramebuffers
+#define glDeleteFramebuffers BS_AT(glDeleteFramebuffers)
+#undef glDeleteProgram
+#define glDeleteProgram BS_AT(glDeleteProgram)
+#undef glDeleteRenderbuffers
+#define glDeleteRenderbuffers BS_AT(glDeleteRenderbuffers)
+#undef glDeleteShader
+#define glDeleteShader BS_AT(glDeleteShader)
+#undef glDeleteTextures
+#define glDeleteTextures BS_AT(glDeleteTextures)
+#undef glDeleteVertexArrays
+#define glDeleteVertexArrays BS_AT(glDeleteVertexArrays)
+#undef glDepthFunc
+#define glDepthFunc BS_AT(glDepthFunc)
+#undef glDepthMask
+#define glDepthMask BS_AT(glDepthMask)
+#undef glDisable
+#define glDisable BS_AT(glDisable)
+#undef glDrawArrays
+#define glDrawArrays BS_AT(glDrawArrays)
+#undef glDrawBuffers
+#define glDrawBuffers BS_AT(glDrawBuffers)
+#undef glDrawElementsInstanced
+#define glDrawElementsInstanced BS_AT(glDrawElementsInstanced)
+#undef glEnable
+#define glEnable BS_AT(glEnable)
+#undef glEnableVertexAttribArray
+#define glEnableVertexAttribArray BS_AT(glEnableVertexAttribArray)
+#undef glFinish
+#define glFinish BS_AT(glFinish)
+#undef glFramebufferRenderbuffer
+#define glFramebufferRenderbuffer BS_AT(glFramebufferRenderbuffer)
+#undef glFramebufferTexture2D
+#define glFramebufferTexture2D BS_AT(glFramebufferTexture2D)
+#undef glGenBuffers
+#define glGenBuffers BS_AT(glGenBuffers)
+#undef glGenFramebuffers
+#define glGenFramebuffers BS_AT(glGenFramebuffers)
+#undef glGenRenderbuffers
+#define glGenRenderbuffers BS_AT(glGenRenderbuffers)
+#undef glGenTextures
+#define glGenTextures BS_AT(glGenTextures)
+#undef glGenVertexArrays
+#define glGenVertexArrays BS_AT(glGenVertexArrays)
+#undef glGenerateMipmap
+#define glGenerateMipmap BS_AT(glGenerateMipmap)
+#undef glGetError
+#define glGetError BS_AT(glGetError)
+#undef glGetFloatv
+#define glGetFloatv BS_AT(glGetFloatv)
+#undef glGetIntegerv
+#define glGetIntegerv BS_AT(glGetIntegerv)
+#undef glGetProgramInfoLog
+#define glGetProgramInfoLog BS_AT(glGetProgramInfoLog)
+#undef glGetProgramiv
+#define glGetProgramiv BS_AT(glGetProgramiv)
+#undef glGetShaderInfoLog
+#define glGetShaderInfoLog BS_AT(glGetShaderInfoLog)
+#undef glGetShaderiv
+#define glGetShaderiv BS_AT(glGetShaderiv)
+#undef glGetString
+#define glGetString BS_AT(glGetString)
+#undef glGetUniformBlockIndex
+#define glGetUniformBlockIndex BS_AT(glGetUniformBlockIndex)
+#undef glGetUniformLocation
+#define glGetUniformLocation BS_AT(glGetUniformLocation)
+#undef glLinkProgram
+#define glLinkProgram BS_AT(glLinkProgram)
+#undef glPixelStorei
+#define glPixelStorei BS_AT(glPixelStorei)
+#undef glPolygonOffset
+#define glPolygonOffset BS_AT(glPolygonOffset)
+#undef glReadBuffer
+#define glReadBuffer BS_AT(glReadBuffer)
+#undef glReadPixels
+#define glReadPixels BS_AT(glReadPixels)
+#undef glRenderbufferStorageMultisample
+#define glRenderbufferStorageMultisample BS_AT(glRenderbufferStorageMultisample)
+#undef glScissor
+#define glScissor BS_AT(glScissor)
+#undef glShaderSource
+#define glShaderSource BS_AT(glShaderSource)
+#undef glTexImage2D
+#define glTexImage2D BS_AT(glTexImage2D)
+#undef glTexImage3D
+#define glTexImage3D BS_AT(glTexImage3D)
+#undef glTexParameterf
+#define glTexParameterf BS_AT(glTexParameterf)
+#undef glTexParameteri
+#define glTexParameteri BS_AT(glTexParameteri)
+#undef glTexSubImage3D
+#define glTexSubImage3D BS_AT(glTexSubImage3D)
+#undef glUniform1i
+#define glUniform1i BS_AT(glUniform1i)
+#undef glUniform4fv
+#define glUniform4fv BS_AT(glUniform4fv)
+#undef glUniformBlockBinding
+#define glUniformBlockBinding BS_AT(glUniformBlockBinding)
+#undef glUseProgram
+#define glUseProgram BS_AT(glUseProgram)
+#undef glVertexAttribDivisor
+#define glVertexAttribDivisor BS_AT(glVertexAttribDivisor)
+#undef glVertexAttribPointer
+#define glVertexAttribPointer BS_AT(glVertexAttribPointer)
+#undef glViewport
+#define glViewport BS_AT(glViewport)
 
 static EGLDisplay display = EGL_NO_DISPLAY;
 static EGLContext context = EGL_NO_CONTEXT;
@@ -32,7 +242,8 @@ static int start(EGLDisplay d) {
 
 // A context without a window. way: 0 any, 1 as Mesa does, 2 through the list of
 // graphics cards, for drivers without the first way.
-int32_t bs_gl_open(int32_t way) {
+static int32_t bs_open(int32_t way) {
+    if (!bs_found()) return 0;
     if (context != EGL_NO_CONTEXT) return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
     int mesa = epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_MESA_platform_surfaceless");
     int cards = epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_platform_device")
@@ -45,6 +256,14 @@ int32_t bs_gl_open(int32_t way) {
     for (EGLint i = 0; i < count; i++)
         if (start(eglGetPlatformDisplayEXT(EGL_PLATFORM_DEVICE_EXT, all[i], NULL))) return 1;
     return 0;
+}
+
+// After a refusal nothing calls OpenGL any more: without a context libepoxy
+// would stop the program.
+int32_t bs_gl_open(int32_t way) {
+    int32_t ok = bs_open(way);
+    if (!ok && way == 0) refused = 1;
+    return ok;
 }
 
 void bs_gl_close(void) {
@@ -391,3 +610,33 @@ void bs_gl_read(int32_t target, int32_t w, int32_t h, uint8_t *out, size_t n) {
 }
 
 void bs_gl_wait(void) { glFinish(); }
+
+#else // no headers of OpenGL here: no card.
+int32_t bs_gl_open(int32_t way) { (void)way; return 0; }
+void bs_gl_close(void) { }
+int32_t bs_gl_limit(int32_t what) { (void)what; return 0; }
+int32_t bs_gl_name(uint8_t *out, size_t room) { (void)out; (void)room; return 0; }
+int32_t bs_gl_program(const uint8_t *vs, size_t vn, const uint8_t *fs, size_t fn, uint8_t *log, size_t room) { (void)vs; (void)vn; (void)fs; (void)fn; (void)log; (void)room; return 0; }
+void bs_gl_use(int32_t program) { (void)program; }
+void bs_gl_pass(int32_t program, const float *v, size_t n) { (void)program; (void)v; (void)n; }
+int32_t bs_gl_floats(int32_t kind, int32_t id, const float *v, size_t n, int32_t often) { (void)kind; (void)id; (void)v; (void)n; (void)often; return 0; }
+int32_t bs_gl_indices(int32_t id, const uint32_t *v, size_t n) { (void)id; (void)v; (void)n; return 0; }
+int32_t bs_gl_shape(int32_t vertices, int32_t indices) { (void)vertices; (void)indices; return 0; }
+void bs_gl_drop(int32_t kind, int32_t id) { (void)kind; (void)id; }
+void bs_gl_draw(int32_t shape, int32_t list, int32_t rows, int32_t first, int32_t objects, int32_t from, int32_t indices) { (void)shape; (void)list; (void)rows; (void)first; (void)objects; (void)from; (void)indices; }
+void bs_gl_cover(void) { }
+int32_t bs_gl_texture(int32_t id, int32_t form, int32_t kind, int32_t w, int32_t h, int32_t d, const uint8_t *bytes, size_t n, int32_t flags) { (void)id; (void)form; (void)kind; (void)w; (void)h; (void)d; (void)bytes; (void)n; (void)flags; return 0; }
+void bs_gl_cubes(int32_t id, int32_t x, int32_t y, int32_t z, int32_t w, int32_t h, int32_t d, const uint8_t *bytes, size_t n) { (void)id; (void)x; (void)y; (void)z; (void)w; (void)h; (void)d; (void)bytes; (void)n; }
+void bs_gl_level(int32_t id, int32_t kind, int32_t level, int32_t w, int32_t h, const uint8_t *bytes, size_t n) { (void)id; (void)kind; (void)level; (void)w; (void)h; (void)bytes; (void)n; }
+void bs_gl_cube_level(int32_t id, int32_t kind, int32_t level, int32_t side, const uint8_t *bytes, size_t n) { (void)id; (void)kind; (void)level; (void)side; (void)bytes; (void)n; }
+void bs_gl_bind(int32_t unit, int32_t form, int32_t id) { (void)unit; (void)form; (void)id; }
+int32_t bs_gl_samples(int32_t kind, int32_t w, int32_t h, int32_t samples) { (void)kind; (void)w; (void)h; (void)samples; return 0; }
+int32_t bs_gl_target(int32_t color, int32_t depth, int32_t sampled) { (void)color; (void)depth; (void)sampled; return 0; }
+void bs_gl_into(int32_t target, int32_t x, int32_t y, int32_t w, int32_t h) { (void)target; (void)x; (void)y; (void)w; (void)h; }
+void bs_gl_only(int32_t x, int32_t y, int32_t w, int32_t h) { (void)x; (void)y; (void)w; (void)h; }
+void bs_gl_clear(int32_t what, float r, float g, float b, float a, float depth) { (void)what; (void)r; (void)g; (void)b; (void)a; (void)depth; }
+void bs_gl_copy(int32_t from, int32_t to, int32_t what, int32_t w, int32_t h) { (void)from; (void)to; (void)what; (void)w; (void)h; }
+void bs_gl_state(int32_t flags) { (void)flags; }
+void bs_gl_read(int32_t target, int32_t w, int32_t h, uint8_t *out, size_t n) { (void)target; (void)w; (void)h; (void)out; (void)n; }
+void bs_gl_wait(void) { }
+#endif

@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The game as it was at an older revision, found back from the journal, and
+// what a request changes, object by object and property by property.
+namespace ops
+
+// `mark` is the hash that the journal gives to this text. It is compared with the
+// text itself once, at the end of the walk.
+priv struct Old { text: str, there: bool, ids: Vec<str>, mark: str }
+
+/// A walk back through the journal.
+struct Past {
+    // False: the journal does not know this revision.
+    found: bool,
+    // The files that were another way.
+    files: Map<str, Old>,
+    // The names of a game received from Roblox.
+    names: Vec<str>,
+    // Files that another program changed on the way: nobody knows what they said.
+    dark: Set<str>,
+    // What was done since, the newest first.
+    events: Vec<journal.Event>,
+    // When looking for an event: the one that was found, not taken back.
+    turn: Option<journal.Event>,
+}
+
+/// Where to stop: at a revision, or at what last did or undid an event.
+enum Goal { Revision { at: str }, Undo { n: u64 }, Redo { n: u64 } }
+
+fn Past.step(mut p: Past, g: Game, e: journal.Event, back: bool) -> bool {
+    // Another command wrote whole files: what their objects became is not known.
+    if e.whole { for f in e.files { let _ = p.dark.insert(f.path.clone()) }; return true }
+    for f in e.files {
+        if p.dark.contains(f.path) { continue }
+        let now = Old { text: "", there: false, ids: [], mark: "" }
+        if p.files.lookup(f.path) is .Some(known) { now = known }
+        else { for page in g.everything() { if page.path == f.path { now = Old { text: page.text.clone(), there: page.there, ids: [t.id.clone() for t in page.things], mark: mark_in(g, page) } } } }
+        let (from, goal) = if back { (f.after.clone(), f.before.clone()) } else { (f.before.clone(), f.after.clone()) }
+        if now.mark != from { return false }
+        now.text = journal.through(f, now.text, back) catch { journal.Refused { .. } => return false }
+        now.there = !goal.is_empty()
+        now.mark = goal
+        if !f.ids_before.is_empty() || !f.ids_after.is_empty() { now.ids = if back { f.ids_before.clone() } else { f.ids_after.clone() } }
+        p.files.insert(f.path.clone(), now)
+    }
+    p.names = swapped_names(p.names, e, back)
+    true
+}
+
+// The hash of a page was made when its file was read.
+priv fn mark_in(g: Game, page: Page) -> str {
+    if !page.there { return "" }
+    for m in g.marks { if m.path == page.path { return m.hash.clone() } }
+    journal.text_hash_of(true, page.text)
+}
+
+/// Is every text of this walk the one that the journal says?
+fn Past.sure(p: Past) -> bool {
+    for (path, old) in p.files.entries() { if !p.dark.contains(path) && journal.text_hash_of(old.there, old.text) != old.mark { return false } }
+    true
+}
+
+/// None when the journal lost this event: the walk then stops before it.
+fn known_event(root: str, n: u64) -> Option<journal.Event> needs { std.sys.Fs } {
+    .Some(read_event(root, n) catch { std.sys.IoError { .. } | Refused { .. } => return .None })
+}
+
+/// Take back one event, or the last step of a gesture of several events.
+fn Past.take_back(mut p: Past, g: Game, e: journal.Event) -> bool needs { std.sys.Fs } {
+    if !p.step(g, e, true) { return false }
+    if e.joins == 0 { return true }
+    // The pieces of a gesture go from its start: do again what came before this step.
+    let .Some(first) = known_event(g.root, e.joins) else { return false }
+    p.step(g, first, false)
+}
+
+// An event of an older studio does not say enough to walk over it.
+priv fn walkable(g: Game, e: journal.Event) -> bool { e.schema >= 2 || (e.drag.is_empty() && (!g.existing || e.kind == "change")) }
+
+fn walk_back(g: Game, head: journal.Head, goal: Goal) -> Past needs { std.sys.Fs } {
+    let p = Past { found: false, files: Map.new<str, Old>(), names: names_of(g.place), dark: Set.new<str>(), events: [], turn: .None }
+    for path in outside(g, head) { let _ = p.dark.insert(path.clone()) }
+    let n = head.n
+    // The revision that the event before must have left.
+    let left = head.revision.clone()
+    while n > 0 {
+        let .Some(e) = known_event(g.root, n) else { return p }
+        if e.after != left { return p }
+        let stop = match goal {
+            .Revision { at } => e.after == at,
+            .Undo { n: m } => e.n == m || (e.kind == "redo" && e.of == m),
+            .Redo { n: m } => e.kind == "undo" && e.of == m,
+        }
+        if stop { if goal is .Revision { .. } {} else { p.turn = .Some(e) }; p.found = true; break }
+        if !walkable(g, e) || !p.take_back(g, e) { return p }
+        p.events.push(e.clone())
+        if goal is .Revision { at } { if e.before == at { p.found = true; break } }
+        n -= 1
+        left = e.before.clone()
+        if !e.outside.is_empty() {
+            for path in e.outside { let _ = p.dark.insert(path.clone()) }
+            let .Some(older) = known_event(g.root, n) else { return p }
+            left = older.after
+        }
+    }
+    if p.found && !p.sure() { p.found = false }
+    // The walk must arrive at the very bytes that were read then.
+    if goal is .Revision { at } { if p.found && p.dark.is_empty() && revision_at(g, p) != at { p.found = false } }
+    p
+}
+
+priv fn revision_at(g: Game, p: Past) -> str {
+    let marks = [m.clone() for m in g.marks if !p.files.contains(m.path)]
+    for (path, old) in p.files.entries() { if old.there { marks.push(journal.Mark { path: path.clone(), hash: journal.text_hash_of(true, old.text) }) } }
+    journal.sorted(mut marks)
+    journal.revision(marks)
+}
+
+/// Nothing is known of the place received from Roblox when one of its files is dark.
+fn Past.blind(p: Past) -> bool {
+    for path in p.dark.items_view() { if path.starts_with("src/") || path.starts_with("changes/") || path == BASE { return true } }
+    false
+}
+
+/// The whole game of that moment, without its dark files.
+fn Past.game(p: Past, g: Game) -> Game fails { Refused } {
+    let out = g.clone()
+    out.pages = []
+    for page in g.pages { if !p.dark.contains(page.path) && !p.files.contains(page.path) { out.pages.push(page.clone()) } }
+    let paths = [path.clone() for path in p.files.keys_view()]
+    paths.sort()
+    for path in paths {
+        let .Some(old) = p.files.lookup(path) else { continue }
+        if !old.there || p.dark.contains(path) || g.is_beside(path) { continue }
+        let things = read_things(path, old.text) catch { Refused { .. } => [] }
+        for i in 0..things.len() { if i < old.ids.len() { things[i].id = old.ids[i].clone() } }
+        out.pages.push(Page { path: path.clone(), text: old.text.clone(), there: true, things })
+    }
+    if g.existing { out.place = if p.blind() { .None } else { .Some(open_live(g.base, g.scripts_at(out.pages), out.pages, live_rows(p.names), true, g.stamp)?) } }
+    out
+}
+
+/// Every object of a game, by its stable name.
+struct Look { things: Map<str, Thing>, live: Option<Live> }
+
+fn look_of(pages: Vec<Page>, live: Option<Live>) -> Look {
+    let out = Look { things: Map.new<str, Thing>(), live: live.clone() }
+    for p in pages { if p.there { for t in p.things { out.things.insert(t.id.clone(), t.clone()) } } }
+    out
+}
+
+fn Look.ids(l: Look) -> Vec<str> {
+    let out = [id.clone() for id in l.things.keys_view()]
+    if l.live is .Some(live) { for id in live.by_id.keys_view() { out.push(id.clone()) } }
+    out.sort()
+    out
+}
+
+/// What is true of one object, whatever the others do: its parent is known by
+/// its stable name, so a new name of the parent changes nothing here.
+fn Look.facts(l: Look, id: str) -> Option<Map<str, str>> {
+    let out = Map.new<str, str>()
+    if l.things.lookup(id) is .Some(t) {
+        out.insert("Class", t.class_name.clone())
+        out.insert("File", t.file.clone())
+        out.insert("Name", t.name.clone())
+        for p in t.props {
+            if p.name == "Inside" { continue }
+            out.insert(p.name.clone(), if out.lookup(p.name) is .Some(more) { "$more\n${p.value}" } else { p.value.clone() })
+        }
+        return .Some(out)
+    }
+    let .Some(live) = l.live else { return .None }
+    let at = live.by_id.lookup(id)?
+    let place = live.place
+    out.insert("Class", place.class_name(at))
+    out.insert("Name", place.name(at))
+    out.insert("Parent", live.ids.lookup(place.parent(at)) ?? "")
+    for name in place.properties(at) {
+        // One object that gets a property gives it to its whole class in the
+        // file, with the usual value: for the others nothing changed.
+        if name == "Name" || place.is_usual(at, name) { continue }
+        let v = place.get(at, name) ?? "?"
+        if v == "?" { continue }
+        if v != "nil" && place.kind(at, name) == .Some("Ref") { if place.find(v) is .Some(far) { v = live.ids.lookup(far) ?? v } }
+        out.insert(name.clone(), v)
+    }
+    .Some(out)
+}
+
+/// What a request does to one object. `props` are those that differ.
+struct Wish { id: str, what: str, was: Map<str, str>, now: Map<str, str>, props: Vec<str> }
+
+fn differing(a: Map<str, str>, b: Map<str, str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for name in a.keys_view() { if b.lookup(name) != a.lookup(name) { out.push(name.clone()) } }
+    for name in b.keys_view() { if !a.contains(name) { out.push(name.clone()) } }
+    out.sort()
+    out
+}
+
+fn wish_between(id: str, move was: Option<Map<str, str>>, move now: Option<Map<str, str>>) -> Option<Wish> {
+    if was.is_none() && now.is_none() { return .None }
+    let what = if was.is_none() { "added" } else if now.is_none() { "deleted" } else { "changed" }
+    let (x, y) = (was ?? Map.new<str, str>(), now ?? Map.new<str, str>())
+    let props = differing(x, y)
+    if props.is_empty() { .None } else { .Some(Wish { id: id.clone(), what, was: x, now: y, props }) }
+}
+
+fn wishes(a: Look, b: Look, ids: Vec<str>) -> Vec<Wish> {
+    let out = Vec.new<Wish>()
+    for id in ids { if wish_between(id, a.facts(id), b.facts(id)) is .Some(w) { out.push(w) } }
+    out
+}
+
+/// The objects that are not the same on both sides.
+fn touched_ids(a: Vec<Page>, b: Vec<Page>, more: Vec<str>) -> Vec<str> {
+    let out = [r.thing.id.clone() for r in compared(all_things(a), all_things(b))]
+    for id in more { if !out.contains(id) { out.push(id.clone()) } }
+    out
+}
+
+/// The first object of `wanted` that somebody changed between these two
+/// moments in the same way, and the property. Empty when nobody did.
+fn clash(then: Look, now: Look, wanted: Vec<Wish>, back: bool) -> Option<(Wish, str)> {
+    for w in wanted {
+        let today = now.facts(w.id)
+        if w.what == "added" {
+            // A new object takes a free name. One that comes back has its own.
+            if back && today.is_some() { return .Some((w.clone(), "")) }
+            continue
+        }
+        let .Some(seen) = today else { return .Some((w.clone(), "")) }
+        for name in differing(then.facts(w.id) ?? w.was, seen) { if w.what == "deleted" || w.props.contains(name) { return .Some((w.clone(), name.clone())) } }
+    }
+    .None
+}
+
+// A name given to a new object may be another one at another moment.
+priv fn value_in(l: Look, v: str) -> str {
+    if !looks_like_id(v) || l.things.contains(v) { return v.clone() }
+    if l.live is .Some(live) { if live.by_id.contains(v) { return v.clone() } }
+    "a new object"
+}
+
+/// Does the same request ask the same thing at two moments?
+fn same_wishes(a: Vec<Wish>, from_a: Look, b: Vec<Wish>, from_b: Look) -> bool {
+    if a.len() != b.len() { return false }
+    let others = Map.new<str, u64>()
+    for i in 0..b.len() { if b[i].what != "added" { others.insert(b[i].id.clone(), i) } }
+    let fresh = [w.clone() for w in b if w.what == "added"]
+    let rank: u64 = 0
+    for w in a {
+        let at = others.lookup(w.id)
+        let twin = if w.what != "added" { if at is .Some(i) { b[i].clone() } else { return false } } else if rank < fresh.len() { rank += 1; fresh[rank - 1].clone() } else { return false }
+        if w.what != twin.what { return false }
+        if w.what == "deleted" { continue }
+        // The copy of a button is called Buy2 or Buy3: what is free.
+        let screen = w.what == "added" && (w.now.lookup("File") ?? "").ends_with(".ui")
+        if w.props != twin.props { return false }
+        for name in w.props {
+            if screen && name == "Name" { continue }
+            let (x, y) = (w.now.lookup(name), twin.now.lookup(name))
+            if x.is_some() != y.is_some() || value_in(from_a, x ?? "") != value_in(from_b, y ?? "") { return false }
+        }
+    }
+    true
+}
+
+/// Who changed this property of this object last, in a few words. Nothing when
+/// the journal did not keep its line.
+fn culprit(events: Vec<journal.Event>, id: str, name: str) -> str {
+    let seen = if name == "Parent" { "Path" } else { name.clone() }
+    for e in events {
+        for row in e.what {
+            if !row.contains("\"id\":\"$id\"") || (!name.is_empty() && !row.contains("${q(seen)}:")) { continue }
+            return "${if e.by.is_empty() { "" } else { " by ${e.by}" }} at event ${e.n}"
+        }
+    }
+    ""
+}
+
+fn clash_words(w: Wish, name: str, now: Look, events: Vec<journal.Event>) -> str {
+    let called = "${(if w.was.is_empty() { w.now } else { w.was }).lookup("Name") ?? ""} (${w.id})"
+    let who = culprit(events, w.id, name)
+    if !name.is_empty() { return "$name of $called was changed$who" }
+    if now.facts(w.id).is_some() { "$called is there again$who" } else { "$called was deleted$who" }
+}

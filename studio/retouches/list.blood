@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The list of what the studio made, `studio.made`: `HASH PATH` lines, and the text that
+// was written, packed in a line that starts with `#=`. What a person did is what differs.
+namespace retouches
+
+priv const ROW: str = "#="
+/// Only a run that was stopped leaves these two: what it was writing, and the text that
+/// the studio had made for it, without the changes of the owner.
+pub const NEXT: str = "next/"
+pub const PLAIN: str = "plain/"
+
+pub fn hash_of(text: str) -> str {
+    let out = Vec.new<u8>()
+    for b in std.crypto.sha256(std.bytes.of_str(text)) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+/// The line that keeps this text.
+pub fn packed(text: str) -> str { "$ROW ${hash_of(text)} ${std.enc.base64_str(std.compress.deflate.deflate_zlib(std.bytes.of_str(text)), .Standard)}" }
+
+/// The hash of every packed text, and its line.
+pub fn rows(list: str) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for line in list.lines() {
+        if !line.starts_with("$ROW ") || line.len() < 68 { continue }
+        out.insert(line[3..67].clone(), line.trim().clone())
+    }
+    out
+}
+
+priv fn unpack(line: str) -> Option<str> {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(line[68..line.len()]), .Standard) ?? return .None
+    let bytes = std.compress.deflate.inflate_zlib(raw, std.compress.deflate.Options { max_out: 16_777_216 }) ?? return .None
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .None }
+    if hash_of(text) == line[3..67] { .Some(text.clone()) } else { .None }
+}
+
+/// What the studio had written in the maps and the models of a game, and the files that
+/// changed since without a text to compare with: a list of before, or cut by hand.
+pub fn bases(list: str, now: Vec<File>) -> (Vec<File>, Vec<str>) {
+    let (out, lost) = (Vec.new<File>(), Vec.new<str>())
+    let (all, marks) = (rows(list), Map.new<str, str>())
+    let order = Vec.new<str>()
+    for line in list.lines() {
+        if line.len() < 66 || line.byte(64) != 32 || line.starts_with("#") { continue }
+        let path = line[65..line.len()].clone()
+        if of_objects(path) || (path.starts_with(NEXT) && of_objects(path[NEXT.len()..path.len()])) { order.push(path.clone()) }
+        marks.insert(path, line[0..64].clone())
+    }
+    let seen = Set.new<str>()
+    for name in order {
+        let path = if name.starts_with(NEXT) { name[NEXT.len()..name.len()].clone() } else { name.clone() }
+        if !seen.insert(path.clone()) { continue }
+        let mark = marks.lookup(path) ?? ""
+        let next = marks.lookup("$NEXT$path") ?? ""
+        let text = text_in(now, path)
+        if text is .Some(t) {
+            let h = hash_of(t)
+            if h == next && marks.lookup("$PLAIN$path") is .Some(plain) { mark = plain }
+            else if h == mark || h == next { out.push(File { path, text: t }); continue }
+        } else if mark.is_empty() { continue }
+        let old: Option<str> = if all.lookup(mark) is .Some(line) { unpack(line) } else { .None }
+        if old is .Some(t) { out.push(File { path, text: t }) } else { lost.push(path) }
+    }
+    (out, lost)
+}
+
+/// The maps and the models of a game, made again with what was changed by hand.
+pub struct Remade {
+    /// What the studio makes: the next list compares with it.
+    pub plain: Vec<File>,
+    /// What goes on the disk. A path of `plain` that is not here stays as its owner left it.
+    pub files: Vec<File>,
+    pub stays: Vec<str>,
+    pub kept: Vec<Intent>,
+    pub waits: Vec<Intent>,
+    /// The text of `studio.retouches`, empty when the file is not needed.
+    pub memory: str,
+    /// Models of before that a change by hand still uses: they stay, and are now its owner's.
+    pub needs: Vec<str>,
+    /// Zones where everything moved, for want of a free place.
+    pub again: Vec<str>,
+}
+
+/// `now` are the maps and the models on the disk. `still`: what was there keeps its place,
+/// as when a line comes in the fiche; without it the map is a new one.
+pub fn remake(list: str, now: Vec<File>, fresh: Vec<File>, memory: str, still: bool, refused: Vec<str>) -> Remade {
+    let (base, lost) = bases(list, now)
+    let (plain, again) = if still { hold(base, fresh) } else { (fresh.clone(), Vec.new<str>()) }
+    let (stays, goal, models) = (lost.clone(), Vec.new<File>(), Vec.new<str>())
+    for f in now {
+        // There before the studio wanted one of that name.
+        if text_in(base, f.path).is_none() && !stays.contains(f.path) && text_in(plain, f.path) is .Some(t) { if t != f.text { stays.push(f.path.clone()) } }
+        if f.path.starts_with("models/") { models.push(stem(f.path)) }
+    }
+    for f in plain { if of_objects(f.path) && !stays.contains(f.path) { goal.push(f.clone()) } }
+    let d = replay(base, [f.clone() for f in now if of_objects(f.path)], goal, models, memory, refused)
+    for path in d.whole { stays.push(path.clone()) }
+    for path in d.gone { if !stays.contains(path) { stays.push(path.clone()) } }
+    let needs = Vec.new<str>()
+    for i in d.kept {
+        let name = if i.verb is .Add && i.kind == "modele" { i.name.clone() } else { i.get("modele") ?? "" }
+        if name.is_empty() { continue }
+        for f in now { if f.path.starts_with("models/") && stem(f.path) == name && text_in(plain, f.path).is_none() && !needs.contains(f.path) { needs.push(f.path.clone()) } }
+    }
+    Remade { plain, needs, files: d.files, stays, kept: d.kept, waits: d.waits, memory: d.memory, again }
+}
+
+/// Did somebody change a file of a map, in this game, since the studio wrote it?
+pub fn Remade.touched(r: Remade) -> bool { !r.kept.is_empty() || !r.waits.is_empty() || !r.stays.is_empty() }
+
+test "the text that was made is found again" {
+    let (old, mine) = ("Roc 0 0.5 0\n", "Roc 1 0.5 0\n")
+    let list = "${hash_of(old)} maps/A.place\n${packed(old)}\n"
+    let (got, lost) = bases(list, [File { path: "maps/A.place", text: mine.clone() }])
+    assert got.len() == 1 && got[0].text == old && lost.is_empty()
+    let (none, bad) = bases("${hash_of(old)} maps/A.place\n", [File { path: "maps/A.place", text: mine.clone() }])
+    assert none.is_empty() && bad == ["maps/A.place"]
+    // Stopped after its last file was written.
+    let half = "${hash_of("x")} maps/A.place\n${hash_of(mine)} next/maps/A.place\n${hash_of(old)} plain/maps/A.place\n${packed(old)}\n"
+    assert bases(half, [File { path: "maps/A.place", text: mine.clone() }]).0[0].text == old
+}
+
+test "a file that the studio never wrote is not touched" {
+    let r = remake("", [File { path: "maps/A.place", text: "Roc 1 0 0\n" }], [File { path: "maps/A.place", text: "Roc 2 0 0\n" }], "", true, [])
+    assert r.stays == ["maps/A.place"] && r.files.is_empty()
+}
+
+/// What was changed by hand in a game, now: what stands in its maps, then what waits.
+pub struct Seen { pub all: Vec<Intent>, pub unknown: Vec<str>, pub bad: Vec<str> }
+
+pub fn seen(list: str, now: Vec<File>, memory: str) -> Seen {
+    let (base, lost) = bases(list, now)
+    let (known, bad) = read_memory(memory)
+    let all = found(base, [f.clone() for f in now if of_objects(f.path)], known)
+    for i in known { if !i.why.is_empty() { all.push(i.clone()) } }
+    Seen { all, unknown: lost, bad }
+}
+
+/// The maps without these changes (their places in `seen`), which are forgotten.
+pub fn give_back(list: str, now: Vec<File>, memory: str, some: Vec<u64>) -> Done {
+    let s = seen(list, now, memory)
+    let (base, _lost) = bases(list, now)
+    let left = Vec.new<Intent>()
+    for n in 0..s.all.len() { if !some.contains(n) { left.push(s.all[n].clone()) } }
+    let models = [stem(f.path) for f in now if f.path.starts_with("models/")]
+    again(base, left, models, s.bad)
+}
+
+test "a change is listed, then given back" {
+    let old = "Roc 0 0.5 0\nRoc 9 0.5 0\n"
+    let list = "${hash_of(old)} maps/A.place\n${packed(old)}\n"
+    let now = [File { path: "maps/A.place", text: "Roc 0 0.5 3\nRoc 9 0.5 0 1\n" }].to_vec()
+    let memory = "maps/B.place\n  enleve Roc 1 # B n'existe plus\n"
+    let s = seen(list, now, memory)
+    assert s.all.len() == 3 && s.all[0].told() == "A : change Roc 1 place 0 0 +3"
+    let one = give_back(list, now, memory, [0])
+    assert one.files[0].text == "Roc 0 0.5 0\nRoc 9 0.5 0 1\n" && one.memory.contains("enleve Roc 1 # B") && one.memory.contains("change Roc 2 angle 1")
+    let none = give_back(list, now, memory, [0, 1, 2])
+    assert none.files[0].text == old && none.memory.is_empty()
+}

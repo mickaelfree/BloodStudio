@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// glTF 2.0 and GLB, whole: places, shapes, skeletons, movements, forms,
+// matters, pictures, sparse and packed data. Written from the norm; the helpers
+// that read the list come from sculta/src/received.blood.
+namespace fbx
+
+/// The largest file that is read, and the most corners in it.
+pub const MOST_BYTES: u64 = 268_435_456
+pub const MOST_POINTS: u64 = 4_000_000
+
+priv struct Gltf {
+    root: std.json.Value,
+    buffers: Vec<Vec<u8>>,
+    // The views that were packed, once opened.
+    opened: Map<u64, Vec<u8>>,
+}
+
+priv fn count_of(x: std.json.Value, key: str) -> u64 { if x.get_view(key) is .Some(y) { if y.is_array() { y.len() } else { 0 } } else { 0 } }
+priv fn whole_at(x: std.json.Value, key: str) -> Option<u64> { if x.get_view(key) is .Some(y) { y.as_u64() } else { .None } }
+priv fn real_at(x: std.json.Value, key: str, other: f64) -> f64 { if x.get_view(key) is .Some(y) { y.as_f64() ?? other } else { other } }
+priv fn text_at(x: std.json.Value, key: str) -> str { if x.get_view(key) is .Some(y) { y.as_str() ?? "" } else { "" } }
+priv fn flag_at(x: std.json.Value, key: str) -> bool { if x.get_view(key) is .Some(y) { y.as_bool() ?? false } else { false } }
+priv fn at_key(x: std.json.Value, key: str) -> Option<std.json.Value> { if x.get_view(key) is .Some(y) { .Some(y.to_owned()) } else { .None } }
+priv fn wholes_at(x: std.json.Value, key: str) -> Vec<u64> fails { Wrong } {
+    let .Some(list) = x.get_view(key) else { return [] }
+    let out = Vec.new<u64>()
+    for i in 0u64..list.len() { if list.at_view(i) is .Some(y) { out.push(y.as_u64() ?? fail no("$key holds something that is not a place")) } }
+    out
+}
+priv fn reals_at(x: std.json.Value, key: str, other: Vec<f64>) -> Vec<f64> fails { Wrong } {
+    let .Some(list) = x.get_view(key) else { return other.clone() }
+    if list.len() != other.len() { fail no("$key needs ${other.len()} numbers") }
+    let out = Vec.new<f64>()
+    for i in 0u64..list.len() {
+        let .Some(y) = list.at_view(i) else { fail no("$key is cut") }
+        let n = y.as_f64() ?? fail no("$key holds something that is not a number")
+        if !n.is_finite() { fail no("$key holds a number without end") }
+        out.push(n)
+    }
+    out
+}
+
+priv fn words_at(x: std.json.Value, key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if x.get_view(key) is .Some(l) { for i in 0u64..l.len() { if l.at_view(i) is .Some(y) { out.push(y.as_str() ?? "") } } }
+    out
+}
+
+priv fn Gltf.item(g: Gltf, list: str, i: u64) -> std.json.Value fails { Wrong } {
+    if g.root.get_view(list) is .Some(all) { if all.at_view(i) is .Some(x) { return x.to_owned() } }
+    fail no("the file names $list $i, which is not there")
+}
+
+// The bytes of a part of a buffer.
+priv fn Gltf.span(g: Gltf, view: std.json.Value) -> (u64, u64, u64) fails { Wrong } {
+    let b = whole_at(view, "buffer") ?? 0
+    if b >= g.buffers.len() { fail no("its data $b is not there") }
+    let from = whole_at(view, "byteOffset") ?? 0
+    let long = whole_at(view, "byteLength") ?? fail no("a bufferView has no length")
+    if from > g.buffers[b].len() || long > g.buffers[b].len() - from { fail no("a bufferView goes past the end of the file") }
+    (b, from, from + long)
+}
+
+priv fn Gltf.unpack_views(mut g: Gltf) fails { Wrong } {
+    for i in 0u64..count_of(g.root, "bufferViews") {
+        let view = g.item("bufferViews", i)?
+        let .Some(more) = view.get_view("extensions") else { continue }
+        for name in ["EXT_meshopt_compression", "KHR_meshopt_compression"] {
+            let .Some(x) = more.get_view(name) else { continue }
+            let (b, from, to) = g.span(x.to_owned())?
+            let data = mesh.read_meshopt(g.buffers[b].view_of()[from..to], whole_at(x, "count") ?? 0, whole_at(x, "byteStride") ?? 0, text_at(x, "mode"), text_at(x, "filter")) catch { mesh.BadMesh { reason } => fail no("packed data $i: $reason") }
+            if data.len() != (whole_at(view, "byteLength") ?? 0) { fail no("packed data $i does not have the length it says") }
+            g.opened.insert(i, move data)
+            break
+        }
+    }
+}
+
+priv fn size_of_kind(kind: u64) -> u64 fails { Wrong } { match kind { 5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4, _ => fail no("unknown kind of number $kind") } }
+priv fn width_of(shape: str) -> u64 fails { Wrong } { match shape { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16, _ => fail no("unknown kind of accessor $shape") } }
+
+// Whole numbers become shares.
+priv fn share_of(x: f64, kind: u64) -> f64 { match kind { 5120 => (x / 127.0).max(-1.0), 5121 => x / 255.0, 5122 => (x / 32767.0).max(-1.0), 5123 => x / 65535.0, _ => x } }
+
+priv fn number_in(d: [u8], at: u64, kind: u64) -> f64 {
+    match kind {
+        5120 => { let x = d[at].to_i64(); (if x > 127 { x - 256 } else { x }).to_f64() }
+        5121 => d[at].to_f64(),
+        5122 => { let x = std.bytes.load_u16_le(d, at).to_i64(); (if x > 32767 { x - 65536 } else { x }).to_f64() }
+        5123 => std.bytes.load_u16_le(d, at).to_f64(),
+        5125 => std.bytes.load_u32_le(d, at).to_f64(),
+        _ => std.f32.from_bits(std.bytes.load_u32_le(d, at)).to_f64(),
+    }
+}
+
+// `n` groups of `wide` numbers, `step` bytes apart or one after the other.
+priv fn Gltf.read_view(g: Gltf, view_id: u64, first: u64, n: u64, wide: u64, kind: u64, normal: bool) -> Vec<f64> fails { Wrong } {
+    let view = g.item("bufferViews", view_id)?
+    let one = size_of_kind(kind)?
+    let step = whole_at(view, "byteStride") ?? one * wide
+    if g.opened.get_view(view_id) is .Some(data) { return groups_in(data.view_of(), first, n, wide, kind, normal, one, step)? }
+    let (b, from, to) = g.span(view)?
+    groups_in(g.buffers[b].view_of()[from..to], first, n, wide, kind, normal, one, step)?
+}
+
+priv fn groups_in(whole: [u8], first: u64, n: u64, wide: u64, kind: u64, normal: bool, one: u64, step: u64) -> Vec<f64> fails { Wrong } {
+    if step < one * wide || step > 1024 || first > whole.len() || n > 0 && (n - 1) * step + one * wide > whole.len() - first { fail no("an accessor goes past the end of its data") }
+    let out = Vec.with_capacity<f64>(n * wide)
+    for i in 0u64..n { for j in 0u64..wide {
+        let x = number_in(whole, first + i * step + j * one, kind)
+        if !x.is_finite() { fail no("an accessor holds a number without end") }
+        out.push(if normal { share_of(x, kind) } else { x })
+    } }
+    out
+}
+
+priv fn Gltf.numbers(g: Gltf, id: u64, shape: str) -> Vec<f64> fails { Wrong } {
+    let a = g.item("accessors", id)?
+    if text_at(a, "type") != shape { fail no("an accessor is ${text_at(a, "type")}, not $shape") }
+    let wide = width_of(shape)?
+    let kind = whole_at(a, "componentType") ?? 0
+    let n = whole_at(a, "count") ?? 0
+    if n > MOST_POINTS * 3 { fail no("an accessor has $n numbers: ${MOST_POINTS * 3} at most") }
+    let normal = flag_at(a, "normalized")
+    let out = if whole_at(a, "bufferView") is .Some(view) { g.read_view(view, whole_at(a, "byteOffset") ?? 0, n, wide, kind, normal)? } else { Vec.filled<f64>(n * wide, 0.0) }
+    if a.get_view("sparse") is .Some(s) {
+        let some = whole_at(s, "count") ?? 0
+        if some > n { fail no("a sparse accessor changes more than it has") }
+        let (i, v) = (at_key(s, "indices") ?? fail no("a sparse accessor is cut"), at_key(s, "values") ?? fail no("a sparse accessor is cut"))
+        let places = g.read_view(whole_at(i, "bufferView") ?? fail no("a sparse accessor is cut"), whole_at(i, "byteOffset") ?? 0, some, 1, whole_at(i, "componentType") ?? 0, false)?
+        let values = g.read_view(whole_at(v, "bufferView") ?? fail no("a sparse accessor is cut"), whole_at(v, "byteOffset") ?? 0, some, wide, kind, normal)?
+        for k in 0u64..some {
+            let to = places[k].to_u64()
+            if to >= n { fail no("a sparse accessor changes what is not there") }
+            for j in 0u64..wide { out[to * wide + j] = values[k * wide + j] }
+        }
+    }
+    out
+}
+
+// --- Opening ---------------------------------------------------------------
+
+/// The other files a glTF needs, by the names it gives them.
+pub fn gltf_wants(bytes: [u8]) -> Vec<str> fails { Wrong } {
+    let (root, _) = gltf_list(bytes)?
+    let out = Vec.new<str>()
+    for list in ["buffers", "images"] { if root.get_view(list) is .Some(all) { for i in 0u64..all.len() { if all.at_view(i) is .Some(x) {
+        let uri = text_at(x, "uri")
+        if uri != "" && !uri.starts_with("data:") { out.push(plain_uri(uri)) }
+    } } } }
+    out
+}
+
+// %20 and its like become what they stand for.
+priv fn plain_uri(uri: str) -> str {
+    if !uri.contains("%") { return uri.clone() }
+    let (b, out, i) = (std.bytes.of_str(uri), std.bytes.Bytes.new(), 0u64)
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() { let x = std.num.parse_u64_radix(std.text.from_utf8_lossy(b.view_of()[i + 1..i + 3]), 16) catch { std.Malformed { .. } | std.Overflow { .. } => 256u64 }; if x < 256 { out.push_byte(x.to_u8()); i += 3; continue } }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => uri.clone() }
+}
+
+priv fn gltf_list(bytes: [u8]) -> (std.json.Value, Vec<u8>) fails { Wrong } {
+    if bytes.len() > MOST_BYTES { fail no("it is larger than ${MOST_BYTES / 1048576} MiB") }
+    if bytes.len() < 4 || std.bytes.load_u32_le(bytes, 0) != 0x46546c67 { return (std.json.Value.parse_bytes(bytes) catch { _ => fail no("it is neither a GLB nor a glTF") }, []) }
+    if bytes.len() < 20 { fail no("it is cut") }
+    if std.bytes.load_u32_le(bytes, 4) != 2 { fail no("it is glTF ${std.bytes.load_u32_le(bytes, 4)}, only 2 is read") }
+    if std.bytes.load_u32_le(bytes, 8).to_u64() > bytes.len() { fail no("it is cut: ${bytes.len()} bytes for ${std.bytes.load_u32_le(bytes, 8)}") }
+    let long = std.bytes.load_u32_le(bytes, 12).to_u64()
+    if std.bytes.load_u32_le(bytes, 16) != 0x4e4f534a || long > bytes.len() - 20 { fail no("its first part is not its list") }
+    let root = std.json.Value.parse_bytes(bytes[20..20 + long]) catch { _ => fail no("its list is not JSON") }
+    let at = 20 + long
+    while at + 8 <= bytes.len() {
+        let size = std.bytes.load_u32_le(bytes, at).to_u64()
+        if size > bytes.len() - at - 8 { fail no("its data is cut") }
+        if std.bytes.load_u32_le(bytes, at + 4) == 0x004e4942 { return (move root, bytes[at + 8..at + 8 + size].to_vec()) }
+        at += 8 + size
+    }
+    (move root, [])
+}
+
+priv fn bytes_of_uri(uri: str, files: Map<str, Vec<u8>>) -> Option<Vec<u8>> {
+    if uri.starts_with("data:") {
+        let at = uri.find(";base64,") ?? return .None
+        return .Some(std.enc.base64_decode_vec(uri[at + 8..uri.len()], .Standard) catch { std.Malformed { .. } => return .None })
+    }
+    files.get_cloned(plain_uri(uri))
+}
+
+priv const KNOWN: [str; 6] = ["KHR_mesh_quantization", "EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_draco_mesh_compression", "KHR_texture_transform", "KHR_materials_emissive_strength"]
+
+/// A whole glTF or GLB. `files`: what `gltf_wants` asked for and was found.
+pub fn read_gltf(bytes: [u8], files: Map<str, Vec<u8>>) -> Scene fails { Wrong } {
+    let (root, bin) = gltf_list(bytes)?
+    let g = Gltf { root: move root, buffers: [], opened: Map.new<u64, Vec<u8>>() }
+    let asset = at_key(g.root, "asset") ?? fail no("it does not say which glTF it is")
+    if !text_at(asset, "version").starts_with("2") { fail no("it is glTF ${text_at(asset, "version")}, only 2 is read") }
+    let out = Scene { kind: "glTF" }
+    for (list, must) in [("extensionsRequired", true), ("extensionsUsed", false)] { for name in words_at(g.root, list) {
+        if KNOWN.to_vec().contains(name) { continue }
+        if must { fail no("it needs $name, which is not read: export it without") }
+        out.say("$name is not read")
+    } }
+    for i in 0u64..count_of(g.root, "buffers") {
+        let b = g.item("buffers", i)?
+        let uri = text_at(b, "uri")
+        // A buffer that only holds packed data elsewhere has no bytes of its own.
+        g.buffers.push(if uri == "" { if i == 0 { bin.clone() } else { Vec.new<u8>() } } else { bytes_of_uri(uri, files) ?? fail no("its data is in $uri, which is not beside it") })
+    }
+    // Some old files have their data without naming it.
+    if g.buffers.is_empty() { g.buffers.push(bin.clone()) }
+    g.unpack_views()?
+    g.sheets(mut out, files)?
+    for i in 0u64..count_of(g.root, "materials") { let p = g.paper(i, mut out)?; out.papers.push(move p) }
+    for i in 0u64..count_of(g.root, "meshes") { let s = g.shape(i, mut out)?; out.shapes.push(move s) }
+    g.hang(mut out)?
+    g.skeletons(mut out)?
+    g.movements(mut out)?
+    if at_key(g.root, "extras") is .Some(x) { out.memo = text_at(x, "studio") }
+    if out.memo == "" { if at_key(asset, "extras") is .Some(x) { out.memo = text_at(x, "studio") } }
+    out.ordered()?
+    out.mark_bones()
+    out.sound()?
+    out
+}
+
+priv fn Gltf.sheets(g: Gltf, mut out: Scene, files: Map<str, Vec<u8>>) fails { Wrong } {
+    for i in 0u64..count_of(g.root, "images") {
+        let m = g.item("images", i)?
+        let uri = text_at(m, "uri")
+        let name = text_at(m, "name")
+        if name == "" { name = if uri != "" && !uri.starts_with("data:") { stem_of(plain_uri(uri)) } else { "picture$i" } }
+        let bytes = Vec.new<u8>()
+        if whole_at(m, "bufferView") is .Some(k) {
+            let (b, from, to) = g.span(g.item("bufferViews", k)?)?
+            bytes = g.buffers[b].view_of()[from..to].to_vec()
+        } else if bytes_of_uri(uri, files) is .Some(found) { bytes = move found }
+        else { out.say("the picture $name is not beside the file: its matter has only its colour") }
+        let mime = mime_of(bytes)
+        if !bytes.is_empty() && mime == "" { out.say("the picture $name is neither PNG nor JPEG: it is left out"); bytes = [] }
+        out.sheets.push(Sheet { name, mime, bytes: move bytes })
+    }
+}
+
+pub fn mime_of(bytes: [u8]) -> str { if std.bytes.starts_with(bytes, b"\x89PNG") { "image/png" } else if std.bytes.starts_with(bytes, b"\xff\xd8") { "image/jpeg" } else { "" } }
+
+/// The last name of a path, without its end: `a/b.png` is `b`.
+pub fn stem_of(path: str) -> str {
+    let all = path.replace("\\", "/").split("/")
+    let last = all[all.len() - 1].clone()
+    let parts = last.split(".")
+    if parts.len() > 1 { last[0..last.len() - parts[parts.len() - 1].len() - 1].clone() } else { last }
+}
+
+priv fn Gltf.print_of(g: Gltf, holder: std.json.Value, key: str, mut out: Scene) -> Print fails { Wrong } {
+    let .Some(use) = holder.get_view(key) else { return Print {} }
+    let t = g.item("textures", whole_at(use, "index") ?? fail no("$key has no index"))?
+    let .Some(source) = whole_at(t, "source") else { out.say("a $key has no PNG or JPEG picture: it is not read"); return Print {} }
+    if source >= out.sheets.len() { fail no("$key names a picture that is not there") }
+    if out.sheets[source].bytes.is_empty() { return Print {} }
+    let p = Print { sheet: source, set: whole_at(use, "texCoord") ?? 0, strength: real_at(use, "scale", real_at(use, "strength", 1.0)) }
+    if use.get_view("extensions") is .Some(more) { if at_key(more, "KHR_texture_transform") is .Some(x) {
+        let (a, b) = (reals_at(x, "offset", [0.0, 0.0])?, reals_at(x, "scale", [1.0, 1.0])?)
+        p.move_x = a[0]; p.move_y = a[1]; p.times_x = b[0]; p.times_y = b[1]; p.turn = real_at(x, "rotation", 0.0)
+        if whole_at(x, "texCoord") is .Some(set) { p.set = set }
+    } }
+    if whole_at(t, "sampler") is .Some(s) { let w = g.item("samplers", s)?; p.across = whole_at(w, "wrapS") ?? 10497; p.down = whole_at(w, "wrapT") ?? 10497 }
+    p
+}
+
+priv fn Gltf.paper(g: Gltf, i: u64, mut out: Scene) -> Paper fails { Wrong } {
+    let m = g.item("materials", i)?
+    let name = text_at(m, "name")
+    if name == "" { name = "matter$i" }
+    let empty = std.json.Value.parse("{}") catch { _ => fail no("no list") }
+    let pbr = at_key(m, "pbrMetallicRoughness") ?? empty.clone()
+    let c = reals_at(pbr, "baseColorFactor", [1.0, 1.0, 1.0, 1.0])?
+    let e = reals_at(m, "emissiveFactor", [0.0, 0.0, 0.0])?
+    let more = at_key(m, "extensions") ?? empty
+    if at_key(more, "KHR_materials_emissive_strength") is .Some(x) { let k = real_at(x, "emissiveStrength", 1.0); for j in 0u64..3 { e[j] = e[j] * k } }
+    Paper {
+        name, tint: [c[0], c[1], c[2], c[3]], metal: real_at(pbr, "metallicFactor", 1.0), rough: real_at(pbr, "roughnessFactor", 1.0), shine: [e[0], e[1], e[2]],
+        color: g.print_of(pbr, "baseColorTexture", mut out)?, matter: g.print_of(pbr, "metallicRoughnessTexture", mut out)?, glow: g.print_of(m, "emissiveTexture", mut out)?,
+        normal: g.print_of(m, "normalTexture", mut out)?, dark: g.print_of(m, "occlusionTexture", mut out)?,
+        mode: if text_at(m, "alphaMode") == "" { "OPAQUE" } else { text_at(m, "alphaMode") }, cutoff: real_at(m, "alphaCutoff", 0.5), both: flag_at(m, "doubleSided"),
+    }
+}
+
+// --- Shapes ----------------------------------------------------------------
+
+// The triangles of one list, whatever way it has them.
+priv fn listed(list: Vec<u32>, mode: u64) -> Vec<u32> {
+    if mode == 4 { return list.view_of()[0..list.len() / 3 * 3].to_vec() }
+    let out = Vec.new<u32>()
+    for i in 2u64..list.len() {
+        let t = if mode == 6 { [list[0], list[i - 1], list[i]] } else if i % 2 == 0 { [list[i - 2], list[i - 1], list[i]] } else { [list[i - 1], list[i - 2], list[i]] }
+        if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] { for x in t { out.push(x) } }
+    }
+    out
+}
+
+// Values of one primitive at the end of those of the shape, which may not have
+// had any until now: `n` points without any come first, as `none`.
+priv fn join_values(mut to: Vec<f32>, n: u64, wide: u64, more: Vec<f64>, count: u64, none: f32) {
+    if more.is_empty() && to.is_empty() { return }
+    while to.len() < n * wide { to.push(none) }
+    if more.is_empty() { for _ in 0u64..count * wide { to.push(none) } } else { for x in more { to.push(x.to_f32()) } }
+}
+
+priv fn Gltf.attribute(g: Gltf, attrs: std.json.Value, name: str, shapes: [str], packed: Map<str, Vec<f64>>, count: u64) -> Vec<f64> fails { Wrong } {
+    if packed.get_view(name) is .Some(v) { return v.to_owned() }
+    let .Some(id) = whole_at(attrs, name) else { return [] }
+    let own = text_at(g.item("accessors", id)?, "type")
+    for s in shapes { if s == own {
+        let v = g.numbers(id, s)?
+        if count > 0 && v.len() != count * width_of(s)? { fail no("$name has ${v.len() / width_of(s)?} values for $count corners") }
+        return v
+    } }
+    fail no("$name is $own")
+}
+
+// The values of a Draco stream, by the names of the glTF.
+priv fn Gltf.packed(g: Gltf, x: std.json.Value, attrs: std.json.Value) -> (Vec<u32>, Map<str, Vec<f64>>) fails { Wrong } {
+    let (b, from, to) = g.span(g.item("bufferViews", whole_at(x, "bufferView") ?? fail no("a Draco shape has no data"))?)?
+    let (faces, _, found) = mesh.read_packed(g.buffers[b].view_of()[from..to]) catch { mesh.BadMesh { reason } => fail no("Draco: $reason") }
+    let names = at_key(x, "attributes") ?? fail no("a Draco shape has no values")
+    let out = Map.new<str, Vec<f64>>()
+    for name in ["POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0", "JOINTS_0", "JOINTS_1", "JOINTS_2", "JOINTS_3", "WEIGHTS_0", "WEIGHTS_1", "WEIGHTS_2", "WEIGHTS_3"] {
+        let .Some(id) = whole_at(names, name) else { continue }
+        let (kind, normal) = (5126u64, false)
+        if whole_at(attrs, name) is .Some(a) { let own = g.item("accessors", a)?; kind = whole_at(own, "componentType") ?? 5126; normal = flag_at(own, "normalized") }
+        let ok = false
+        for f in found { if f.id == id { ok = true; out.insert(name.clone(), [if normal { share_of(v.to_f64(), kind) } else { v.to_f64() } for v in f.numbers]) } }
+        if !ok { fail no("the Draco shape has no $name") }
+    }
+    (move faces, move out)
+}
+
+priv fn Gltf.shape(g: Gltf, id: u64, mut out: Scene) -> Shape fails { Wrong } {
+    let form = g.item("meshes", id)?
+    let name = text_at(form, "name")
+    if name == "" { name = "Shape$id" }
+    let s = Shape { name: name.clone() }
+    let names = Vec.new<str>()
+    if at_key(form, "extras") is .Some(x) { if x.get_view("targetNames") is .Some(l) { for i in 0u64..l.len() { if l.at_view(i) is .Some(t) { names.push(t.as_str() ?? "") } } } }
+    let prims = at_key(form, "primitives") ?? return s
+    let cut = false
+    for k in 0u64..prims.len() {
+        let prim = prims.at(k) ?? continue
+        let mode = whole_at(prim, "mode") ?? 4
+        if mode < 4 { out.say("$name: its points or lines are not a surface, they are left out"); continue }
+        if mode > 6 { fail no("$name: unknown kind of surface $mode") }
+        let attrs = at_key(prim, "attributes") ?? fail no("$name has a surface without corners")
+        let packed = Map.new<str, Vec<f64>>()
+        let list: Option<Vec<u32>> = .None
+        if at_key(prim, "extensions") is .Some(more) { if at_key(more, "KHR_draco_mesh_compression") is .Some(x) {
+            let (faces, values) = g.packed(x, attrs) catch { Wrong { why } => fail no("$name: $why") }
+            packed = move values
+            list = .Some(move faces)
+            mode = 4
+        } }
+        let points = g.attribute(attrs, "POSITION", ["VEC3"], packed, 0)?
+        if points.is_empty() { fail no("$name has a surface without places") }
+        let count = points.len() / 3
+        let n = s.count()
+        if n + count > MOST_POINTS { fail no("$name has more than $MOST_POINTS corners") }
+        let corners = if list is .Some(f) { f.clone() } else if whole_at(prim, "indices") is .Some(i) { [x.to_u32() for x in g.numbers(i, "SCALAR")?] } else { [i.to_u32() for i in 0u64..count] }
+        for i in corners { if i.to_u64() >= count { fail no("$name: a face names corner $i of $count") } }
+        let matter = if whole_at(prim, "material") is .Some(p) { if p >= out.papers.len() { fail no("$name uses matter $p, which is not there") }; p.to_u32() } else { BARE }
+        for i in listed(corners, mode) { s.faces.push(i + n.to_u32()) }
+        while s.papers.len() < s.faces.len() / 3 { s.papers.push(matter) }
+        join_values(mut s.points, n, 3, points, count, 0.0)
+        let normals = g.attribute(attrs, "NORMAL", ["VEC3"], packed, count)?
+        if normals.is_empty() { cut = true }
+        join_values(mut s.normals, n, 3, normals, count, 0.0)
+        join_values(mut s.tangents, n, 4, g.attribute(attrs, "TANGENT", ["VEC4"], packed, count)?, count, 0.0)
+        join_values(mut s.uvs, n, 2, g.attribute(attrs, "TEXCOORD_0", ["VEC2"], packed, count)?, count, 0.0)
+        join_values(mut s.uvs2, n, 2, g.attribute(attrs, "TEXCOORD_1", ["VEC2"], packed, count)?, count, 0.0)
+        let colors = g.attribute(attrs, "COLOR_0", ["VEC3", "VEC4"], packed, count)?
+        if colors.len() == count * 3 { colors = [if i % 4 == 3 { 1.0 } else { colors[i / 4 * 3 + i % 4] } for i in 0u64..count * 4] }
+        join_values(mut s.colors, n, 4, colors, count, 1.0)
+        if attrs.get_view("TEXCOORD_2").is_some() || attrs.get_view("COLOR_1").is_some() { out.say("$name: only two places in a picture and one colour are kept for each corner") }
+        g.hold(attrs, packed, mut s, n, count)?
+        // Changes of shape: a primitive without them stays still.
+        let targets = count_of(prim, "targets")
+        while s.targets.len() < targets { let i = s.targets.len(); s.targets.push(Target { name: if i < names.len() && names[i] != "" { names[i].clone() } else { "Form$i" }, points: Vec.filled<f32>(n * 3, 0.0), normals: [] }) }
+        for i in 0u64..s.targets.len() {
+            let t: Option<std.json.Value> = .None
+            if prim.get_view("targets") is .Some(l) { if l.at_view(i) is .Some(y) { t = .Some(y.to_owned()) } }
+            let (p, q) = if t is .Some(x) { (g.attribute(x, "POSITION", ["VEC3"], Map.new<str, Vec<f64>>(), count)?, g.attribute(x, "NORMAL", ["VEC3"], Map.new<str, Vec<f64>>(), count)?) } else { (Vec.new<f64>(), Vec.new<f64>()) }
+            if p.is_empty() { p = Vec.filled<f64>(count * 3, 0.0) }
+            join_values(mut s.targets[i].points, n, 3, p, count, 0.0)
+            join_values(mut s.targets[i].normals, n, 3, q, count, 0.0)
+        }
+    }
+    if s.mend_normals() && cut { out.say("$name has no normals: they are computed, smooth") }
+    s
+}
+
+// Bones and weights, four or more for each corner.
+priv fn Gltf.hold(g: Gltf, attrs: std.json.Value, packed: Map<str, Vec<f64>>, mut s: Shape, n: u64, count: u64) fails { Wrong } {
+    let sets = 0u64
+    while sets < 4 && attrs.get_view("JOINTS_$sets").is_some() && attrs.get_view("WEIGHTS_$sets").is_some() { sets += 1 }
+    let wide = std.num.max(s.wide, sets * 4)
+    if wide == 0 { return }
+    if wide != s.wide {
+        // More bones than the primitives before: theirs are spread.
+        let (j, w) = (Vec.filled<u32>(n * wide, 0), Vec.filled<f32>(n * wide, 0.0))
+        for i in 0u64..n { for k in 0u64..s.wide { j[i * wide + k] = s.joints[i * s.wide + k]; w[i * wide + k] = s.weights[i * s.wide + k] } }
+        s.joints = move j; s.weights = move w; s.wide = wide
+    }
+    let (from, all) = (s.joints.len(), (n + count) * wide)
+    while s.joints.len() < all { s.joints.push(0); s.weights.push(0.0) }
+    for k in 0u64..sets {
+        let (j, w) = (g.attribute(attrs, "JOINTS_$k", ["VEC4"], packed, count)?, g.attribute(attrs, "WEIGHTS_$k", ["VEC4"], packed, count)?)
+        for i in 0u64..count { for c in 0u64..4 {
+            s.joints[from + i * wide + k * 4 + c] = if w[i * 4 + c] > 0.0 { j[i * 4 + c].to_u32() } else { 0 }
+            s.weights[from + i * wide + k * 4 + c] = w[i * 4 + c].max(0.0).to_f32()
+        } }
+    }
+}
+
+// --- Objects, skeletons, movements -----------------------------------------
+
+priv fn stand_at(node: std.json.Value, name: str, mut out: Scene) -> Stand fails { Wrong } {
+    if node.get_view("matrix") is .Some(_) {
+        let m = matrix_of(reals_at(node, "matrix", Vec.filled<f64>(16, 0.0))?, 0)
+        let s = m.stand()
+        if s.matrix().apart(m) > 1.0e-4 * (1.0 + m.x.length() + m.y.length() + m.z.length()) { out.say("$name leans: a place, a turn and a size cannot say it whole") }
+        return s
+    }
+    let t = reals_at(node, "translation", [0.0, 0.0, 0.0])?
+    let q = reals_at(node, "rotation", [0.0, 0.0, 0.0, 1.0])?
+    let s = reals_at(node, "scale", [1.0, 1.0, 1.0])?
+    Stand { at: anim.vec(t[0], t[1], t[2]), turn: turn_of(q), size: anim.vec(s[0], s[1], s[2]) }
+}
+priv fn matrix_of(m: Vec<f64>, at: u64) -> M { M { x: anim.vec(m[at], m[at + 1], m[at + 2]), y: anim.vec(m[at + 4], m[at + 5], m[at + 6]), z: anim.vec(m[at + 8], m[at + 9], m[at + 10]), at: anim.vec(m[at + 12], m[at + 13], m[at + 14]) } }
+
+priv fn Gltf.hang(g: Gltf, mut out: Scene) fails { Wrong } {
+    let n = count_of(g.root, "nodes")
+    if n > 100000 { fail no("it has $n objects") }
+    for i in 0u64..n {
+        let node = g.item("nodes", i)?
+        let name = text_at(node, "name")
+        let form = whole_at(node, "mesh")
+        if name == "" && form is .Some(m) { name = text_at(g.item("meshes", m)?, "name") }
+        if name == "" { name = "Object$i" }
+        let one = Node { name: name.clone(), rest: stand_at(node, name, mut out)? }
+        if form is .Some(m) {
+            if m >= out.shapes.len() { fail no("$name has a shape that is not there") }
+            one.shape = m
+            one.forms = reals_at(node, "weights", reals_at(g.item("meshes", m)?, "weights", Vec.filled<f64>(out.shapes[m].targets.len(), 0.0))?)?
+        }
+        if whole_at(node, "skin") is .Some(k) { if out.shapes.len() > 0 && one.shape != NOBODY { if out.shapes[one.shape].wide > 0 { one.skin = k } } }
+        if at_key(node, "extras") is .Some(x) { one.memo = text_at(x, "studio") }
+        if whole_at(node, "camera").is_some() { out.say("its cameras are left out") }
+        out.nodes.push(move one)
+    }
+    for i in 0u64..n { for c in wholes_at(g.item("nodes", i)?, "children")? {
+        if c >= n { fail no("an object holds one that is not there") }
+        if out.nodes[c].holder != NOBODY { fail no("${out.nodes[c].name} is held twice") }
+        out.nodes[c].holder = i
+    } }
+    if count_of(g.root, "scenes") > 1 { out.say("its ${count_of(g.root, "scenes")} scenes are read as one") }
+}
+
+priv fn Gltf.skeletons(g: Gltf, mut out: Scene) fails { Wrong } {
+    for i in 0u64..count_of(g.root, "skins") {
+        let k = g.item("skins", i)?
+        let bones = wholes_at(k, "joints")?
+        for b in bones { if b >= out.nodes.len() { fail no("a skeleton names a bone that is not there") } }
+        let binds = Vec.filled<M>(bones.len(), same_place())
+        if whole_at(k, "inverseBindMatrices") is .Some(a) {
+            let m = g.numbers(a, "MAT4")?
+            if m.len() < bones.len() * 16 { fail no("a skeleton is cut") }
+            binds = [matrix_of(m, j * 16) for j in 0u64..bones.len()]
+        }
+        out.skins.push(Skin { name: if text_at(k, "name") == "" { "Skeleton$i" } else { text_at(k, "name") }, bones, binds: move binds })
+    }
+}
+
+priv fn Gltf.movements(g: Gltf, mut out: Scene) fails { Wrong } {
+    for i in 0u64..count_of(g.root, "animations") {
+        let a = g.item("animations", i)?
+        let m = Motion { name: if text_at(a, "name") == "" { "Movement$i" } else { text_at(a, "name") }, length: 0.0, tracks: [] }
+        let (channels, samplers) = (at_key(a, "channels") ?? continue, at_key(a, "samplers") ?? continue)
+        for c in 0u64..channels.len() {
+            let ch = channels.at(c) ?? continue
+            let to = at_key(ch, "target") ?? continue
+            let .Some(node) = whole_at(to, "node") else { out.say("${m.name} moves something other than an object: that part is left out"); continue }
+            if node >= out.nodes.len() { fail no("${m.name} moves an object that is not there") }
+            let s = samplers.at(whole_at(ch, "sampler") ?? 0) ?? fail no("${m.name} is cut")
+            let (times, id) = (g.numbers(whole_at(s, "input") ?? fail no("${m.name} is cut"), "SCALAR")?, whole_at(s, "output") ?? fail no("${m.name} is cut"))
+            let (what, kind) = match text_at(to, "path") { "translation" => (What.At, "VEC3"), "rotation" => (What.Turn, "VEC4"), "scale" => (What.Size, "VEC3"), "weights" => (What.Forms, "SCALAR"), _ => continue }
+            let way = match text_at(s, "interpolation") { "STEP" => Way.Step, "CUBICSPLINE" => Way.Cubic, _ => Way.Straight }
+            let values = g.numbers(id, kind)?
+            if times.is_empty() { continue }
+            let wide = values.len() / times.len() / (if way == .Cubic { 3 } else { 1 })
+            m.length = m.length.max(times[times.len() - 1])
+            if times.len() == 1 && way == .Cubic { values = values.view_of()[wide..wide * 2].to_vec(); way = .Straight }
+            m.tracks.push(Track { node, what, way, wide, times, values: move values })
+        }
+        if !m.tracks.is_empty() { out.motions.push(move m) }
+    }
+}

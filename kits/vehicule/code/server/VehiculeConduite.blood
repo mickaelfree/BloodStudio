@@ -1,0 +1,476 @@
+//! luau
+// Kit vehicule: who drives, and where each vehicle is. A player only sends how much
+// he presses and turns: the speed, the walls and the falls are decided here.
+//
+//   let Conduite = require(game.GetService("ServerScriptService").VehiculeConduite)
+//   Conduite.give(model, player)     his own: nobody else drives it; () for everyone
+//   Conduite.ride(player, model)     gets in; false when he may not
+//   Conduite.leave(player)           brakes, then gets out beside it
+//   Conduite.driver(model)           who drives it, or nil
+//   Conduite.vehicle(player)         what he drives, or nil
+//   Conduite.rescue(model)           back to its last good ground
+//   Conduite.put(model, place)       at rest, its wheels on this point, with its driver
+//   Conduite.boost(model, 1.8, 2)    as many times faster, for these seconds
+//   Conduite.speed(model)            studs in a second, now; less than 0: backwards
+//
+// What a game adds, in a script of its own (README.md has one example of each):
+//   Conduite.add_rule({ player, model => return true })   may drive it? false: no; a text: no,
+//                                    and the player reads it. Asked again every half second:
+//                                    who may no more brakes, then gets out
+//   Conduite.on_enter({ player, model => … })          holds the wheel
+//   Conduite.on_exit({ player, model, studs => … })    no more; how far he has driven
+//   Conduite.on_crash({ player, model, speed => … })   against a wall, at this speed
+//   Conduite.on_rescue({ player, model => … })         fell, and is back on good ground;
+//                                    player: nil when nobody drives
+// Older, still there: Conduite.allow, one function for all, and Conduite.Seat.Event.
+//
+// With the kit course: the attribute Boost of its driver makes a vehicle faster, and
+// DriveSpeed on the driver says how fast it can go. Any kit may write the first and read
+// the second.
+//
+// With the kit mouvements, the character climbs in and out of a vehicle that has the
+// Attachments Poignee and Marche. Without them he sits at once.
+namespace vehicule_conduite
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let RunService = game.GetService("RunService")
+    let Tags = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.VehiculeSettings)
+    let Route = require(ReplicatedStorage.VehiculeRoute)
+    let Vehicule = require(ReplicatedStorage.Vehicule)
+    // What comes and goes is in code/messages/vehicule.txt.
+    let Messages = require(script.Parent.Messages)
+
+    let Conduite = Table { allow: { player, model => return true }, Seat: Instance.new("BindableEvent") }
+    // Model → what is known of it. Player → the one he drives.
+    let cars = Table {}
+    let seats = Table {}
+    // What the kit mouvements does, when the game has it.
+    let climb = ()
+    let get_out = ()
+    let inside = ()
+    let running = ()
+    let wake = ()
+
+    // What the scripts of the game added, by the name of the function that takes it.
+    let added = Table {}
+    for (_, name) in ["on_enter", "on_exit", "on_crash", "on_rescue", "add_rule"] { added[name] = Table {} }
+    fn hook(name, f) {
+        if typeof(f) != "function" { error("Conduite.${name} needs a function") }
+        table.insert(added[name], f)
+    }
+    fn Conduite.on_enter(f) { hook("on_enter", f) }
+    fn Conduite.on_exit(f) { hook("on_exit", f) }
+    fn Conduite.on_crash(f) { hook("on_crash", f) }
+    fn Conduite.on_rescue(f) { hook("on_rescue", f) }
+    fn Conduite.add_rule(f) { hook("add_rule", f) }
+    // It happened: each one runs on its own, and may wait.
+    fn tell_all(name, a, b, c) { for (_, f) in added[name] { task.spawn(f, a, b, c) } }
+
+    // To one player: the vehicle and what was measured of it, a text, or nothing any more.
+    let seat = Instance.new("RemoteEvent")
+    seat.Name = "VehiculeSeat"
+    seat.Parent = ReplicatedStorage
+
+    fn alive(character) {
+        let human = character && character.Parent && character.FindFirstChildOfClass("Humanoid")
+        return human && human.Health > 0 && character.FindFirstChild("HumanoidRootPart") != ()
+    }
+
+    fn may(player, model) {
+        let owner = model.GetAttribute("Owner")
+        if (owner != () && owner != player.UserId) || !Conduite.allow(player, model) { return false }
+        for (_, f) in added.add_rule {
+            let (fine, answer) = pcall(f, player, model)
+            if !fine { warn("Vehicule: a function given to add_rule failed: ${answer}") }
+            if !fine || answer == false { return false }
+            if typeof(answer) == "string" {
+                // Without a vehicle, a text: he reads it.
+                seat.FireClient(player, (), answer)
+                return false
+            }
+        }
+        return true
+    }
+
+    // What the wheels and the walls of this vehicle meet. The kit zones opens a barrier
+    // on the computer of its player only: for who drives through, it is open here too.
+    fn eyes_of(car) {
+        let eyes = Route.eyes(car.Model)
+        let found = car.Driver && script.Parent.FindFirstChild("Zones")
+        if !found || !found.IsA("ModuleScript") { return eyes }
+        let Zones = require(found)
+        // An older copy of that kit does not say it.
+        if Zones.walls { eyes.AddToFilter((Zones.walls)(car.Driver)) }
+        return eyes
+    }
+
+    // Its speed may change while it is driven: an upgrade, no more fuel, a boost.
+    fn tune(car) {
+        let boost = car.Driver && car.Driver.GetAttribute("Boost")
+        let times = (if typeof(boost) == "number" && boost > 0 { boost } else { 1 }) * (car.Push || 1)
+        let now = if times == 1 { () } else { times }
+        if car.Model.GetAttribute("Boost") != now { car.Model.SetAttribute("Boost", now) }
+        Route.tune(car.About, car.Model)
+        if car.Driver && car.Driver.GetAttribute("DriveSpeed") != car.About.Speed { car.Driver.SetAttribute("DriveSpeed", car.About.Speed) }
+    }
+
+    fn Conduite.boost(model, times, seconds) {
+        let car = cars[model]
+        if !car || typeof(times) != "number" || !(times > 0 && times <= 20) || typeof(seconds) != "number" || !(seconds > 0) { return false }
+        car.Push = times
+        car.Pushes = (car.Pushes || 0) + 1
+        let mine = car.Pushes
+        tune(car)
+        wake(car, 1)
+        task.delay(seconds, { => if car.Pushes == mine {
+            car.Push = ()
+            if cars[model] { tune(car) }
+        } })
+        return true
+    }
+    fn Conduite.speed(model) { return if cars[model] { cars[model].State.Speed } else { 0 } }
+
+    // In and out ---------------------------------------------------------------
+
+    fn sit(player, car) {
+        car.Driver = player
+        car.Person = player.Character
+        car.Throttle = 0
+        car.Steer = 0
+        car.Number = 0
+        car.Heard = os.clock()
+        car.Leaving = false
+        car.Asked = os.clock()
+        car.Ridden = 0
+        wake(car, 1)
+        seats[player] = car
+        car.Model.SetAttribute("Driver", player.UserId)
+        seat.FireClient(player, car.Model, car.About)
+        Conduite.Seat.Fire(player, car.Model, true)
+        tune(car)
+        car.Hears = player.GetAttributeChangedSignal("Boost").Connect({ => tune(car) })
+        tell_all("on_enter", player, car.Model)
+    }
+
+    fn stand_of(character) {
+        let human = character.FindFirstChildOfClass("Humanoid")
+        let leg = character.FindFirstChild("Right Leg")
+        return character.HumanoidRootPart.Size.Y / 2 + (if leg { leg.Size.Y } else { human.HipHeight })
+    }
+
+    // Beside the vehicle, where nothing is in the way and there is a ground.
+    fn way_out(car, character) {
+        let (frame, about) = (car.Root.CFrame, car.About)
+        let eyes = Route.eyes(car.Model)
+        let from_ = car.Place.WorldPosition + Vector3.new(0, 2.5, 0)
+        let (wide, long) = (about.Wide / 2 + 2.5, about.Long / 2 + 2.5)
+        for (_, side) in [[-wide, 0], [wide, 0], [0, long], [0, -long]] {
+            let to = frame * Vector3.new(side[1], 0, side[2])
+            let high = Vector3.new(to.X, from_.Y, to.Z)
+            if workspace.Raycast(from_, high - from_, eyes) { continue }
+            let ground = workspace.Raycast(high, Vector3.new(0, -12, 0), eyes)
+            if ground && ground.Normal.Y > 0.5 { return ground.Position + Vector3.new(0, stand_of(character), 0) }
+        }
+        return frame.Position + Vector3.new(0, about.High / 2 + stand_of(character) + 1, 0)
+    }
+
+    fn free(car) {
+        let (player, character) = (car.Driver, car.Person)
+        if !player { return }
+        car.Driver = ()
+        car.Person = ()
+        car.Throttle = 0
+        car.Steer = 0
+        car.Leaving = false
+        seats[player] = ()
+        car.Model.SetAttribute("Driver", ())
+        if car.Weld {
+            car.Weld.Destroy()
+            car.Weld = ()
+            if alive(character) {
+                character.FindFirstChildOfClass("Humanoid").Sit = false
+                character.HumanoidRootPart.CFrame = CFrame.new(way_out(car, character)) * CFrame.Angles(0, car.State.Yaw, 0)
+            }
+        }
+        if player.Parent { seat.FireClient(player) }
+        car.Hears.Disconnect()
+        player.SetAttribute("DriveSpeed", ())
+        tune(car)
+        Conduite.Seat.Fire(player, car.Model, false)
+        tell_all("on_exit", player, car.Model, math.floor(car.Ridden))
+    }
+
+    fn upside(car) { return car.Root.CFrame.UpVector.Y < 0.3 }
+
+    fn near(character, car) {
+        return (car.Place.WorldPosition - character.HumanoidRootPart.Position).Magnitude < Settings.Reach + math.max(car.About.Wide, car.About.Long) / 2 + 4
+    }
+
+    fn Conduite.ride(player, model) {
+        let (car, character) = (cars[model], player.Character)
+        if !car || car.Driver || seats[player] || !alive(character) || !may(player, model) { return false }
+        let human = character.FindFirstChildOfClass("Humanoid")
+        if human.Sit || character.HumanoidRootPart.Anchored || math.abs(car.State.Speed) > 2 || upside(car) || !near(character, car) { return false }
+        if car.Climbs { return climb(character, model) }
+        let weld = Instance.new("Weld")
+        weld.Name = "VehiculeSiege"
+        weld.Part0 = car.Root
+        weld.Part1 = character.HumanoidRootPart
+        weld.C0 = car.Root.CFrame.ToObjectSpace(car.Place.WorldCFrame) * CFrame.new(0, stand_of(character), 0)
+        character.HumanoidRootPart.CFrame = car.Root.CFrame * weld.C0
+        weld.Parent = character.HumanoidRootPart
+        car.Weld = weld
+        human.Sit = true
+        sit(player, car)
+        return true
+    }
+
+    // It brakes first: nobody is thrown out at full speed.
+    fn Conduite.leave(player) {
+        let car = seats[player]
+        if !car { return false }
+        car.Leaving = true
+        return true
+    }
+
+    fn Conduite.driver(model) { return cars[model] && cars[model].Driver }
+    fn Conduite.vehicle(player) { return seats[player] && seats[player].Model }
+    fn Conduite.give(model, player) { model.SetAttribute("Owner", player && player.UserId) }
+
+    // The road -----------------------------------------------------------------
+
+    fn copy(state) { return table.clone(state) }
+
+    // Nobody keeps his speed from a place to another: the players are told to jump.
+    fn put(car, state) {
+        car.State = state
+        state.Speed = 0
+        state.Fall = 0
+        state.Turn = 0
+        state.Ground = false
+        car.Jumps += 1
+        car.Over = 0
+        wake(car, 1)
+        car.Since = 1
+        car.Good = [copy(state)]
+    }
+
+    fn rescue(car) {
+        let now = os.clock()
+        // Twice in a few seconds: that ground is no longer good.
+        let state = copy(if now - car.Rescued < 6 { car.Home } else { car.Good[1] })
+        car.Rescued = now
+        state.At = state.At + Vector3.new(0, 1, 0)
+        put(car, state)
+        tell_all("on_rescue", car.Driver, car.Model)
+    }
+
+    fn Conduite.rescue(model) {
+        if !cars[model] { return false }
+        rescue(cars[model])
+        return true
+    }
+
+    fn Conduite.put(model, place) {
+        let car = cars[model]
+        if !car { return false }
+        let state = copy(car.State)
+        state.At = place + Vector3.new(0, car.About.Ride + 0.2, 0)
+        state.Up = Vector3.yAxis
+        put(car, state)
+        return true
+    }
+
+    fn add(model) {
+        if cars[model] || !model.IsDescendantOf(workspace) { return }
+        let place = model.FindFirstChild("Place", true)
+        if !model.IsA("Model") || !model.PrimaryPart || !place || !place.IsA("Attachment") {
+            return warn("Vehicule: ${model.Name} needs a PrimaryPart and an Attachment named Place")
+        }
+        model.PrimaryPart.Anchored = true
+        let state = Route.of(model.PrimaryPart.CFrame)
+        let car = Table {
+            Model: model, Root: model.PrimaryPart, Place: place, Car: Vehicule.take(model), About: Route.about(model),
+            State: state, Home: copy(state), Good: [copy(state)], Put: model.PrimaryPart.CFrame,
+            Throttle: 0, Steer: 0, Number: 0, Heard: 0, Awake: 1, Since: 0, Over: 0, Kept: 0, Jumps: 0, Rescued: -100, Leaving: false,
+            Asked: 0, Ridden: 0, Pace: 0, Paced: 0,
+        }
+        cars[model] = car
+        // Put somewhere else by a script: it finds its ground again.
+        let hull = model.PrimaryPart
+        hull.GetPropertyChangedSignal("CFrame").Connect({ => if hull.CFrame != car.Put && cars[model] { wake(car, 1) } })
+        // A name of the settings Drive, or nothing: the rest of a model costs nothing.
+        model.AttributeChanged.Connect({ name => if cars[model] && Settings.Drive[name] != () { tune(car) } })
+        wake(car, 1)
+        let prompt = Instance.new("ProximityPrompt")
+        prompt.Name = "VehiculePrompt"
+        prompt.ActionText = if typeof(model.GetAttribute("Enter")) == "string" { model.GetAttribute("Enter") } else { Settings.Enter }
+        prompt.MaxActivationDistance = Settings.Reach
+        prompt.RequiresLineOfSight = false
+        prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
+        prompt.Triggered.Connect({ player => Conduite.ride(player, model) })
+        prompt.Parent = place
+        if climb && model.FindFirstChild("Poignee", true) && model.FindFirstChild("Marche", true) {
+            car.Climbs = true
+            Tags.AddTag(model, require(ReplicatedStorage.MouvementsSettings).Board.Tag)
+        }
+    }
+
+    fn drop(car) {
+        // Its driver stands where he was.
+        if car.Weld && car.Driver {
+            car.Weld.Destroy()
+            car.Weld = ()
+            if alive(car.Person) { car.Person.FindFirstChildOfClass("Humanoid").Sit = false }
+        }
+        free(car)
+        cars[car.Model] = ()
+    }
+
+    // Does he still hold the wheel? He may die, go, or jump out.
+    fn watch(car) {
+        let (player, character) = (car.Driver, car.Person)
+        if !player { return }
+        if !alive(character) || player.Character != character { return free(car) }
+        if os.clock() - car.Asked > 0.5 {
+            car.Asked = os.clock()
+            tune(car)
+            if !car.Leaving && !may(player, car.Model) { car.Leaving = true }
+        }
+        if car.Climbs {
+            if inside(character) != car.Model || character.HumanoidRootPart.Anchored { return free(car) }
+        } else {
+            let human = character.FindFirstChildOfClass("Humanoid")
+            if !human.Sit {
+                car.Leaving = true
+                if math.abs(car.State.Speed) > 2 || !car.State.Ground { human.Sit = true }
+            }
+        }
+        if !car.Leaving || math.abs(car.State.Speed) > 2 || !car.State.Ground { return }
+        if !car.Climbs { return free(car) }
+        car.Leaving = false
+        get_out(character)
+    }
+
+    fn step(car, dt) {
+        let (state, now) = (car.State, car.Root.CFrame)
+        // A script, or the physics, has put it somewhere else.
+        if (now.Position - car.Put.Position).Magnitude > 0.05 || now.LookVector.Dot(car.Put.LookVector) < 0.9999 || now.UpVector.Dot(car.Put.UpVector) < 0.9999 {
+            let good = car.Good
+            state = Route.of(now)
+            put(car, state)
+            car.Good = good
+            car.Put = now
+        }
+        if car.Awake <= 0 && !car.Driver { return }
+        if upside(car) {
+            car.Over += dt
+            if car.Over < Settings.Upside { return }
+            state = Route.of(CFrame.new(now.Position + Vector3.new(0, 2, 0)) * CFrame.Angles(0, state.Yaw, 0))
+            put(car, state)
+        }
+        // A player whose messages stop does not drive on.
+        if os.clock() - car.Heard > 1 { car.Throttle = 0; car.Steer = 0 }
+        let stop = !car.Driver || car.Leaving
+        let before = math.abs(state.Speed)
+        Route.go(state, car.About, car.Throttle, car.Steer, dt, eyes_of(car), stop)
+        car.Ridden += math.abs(state.Speed) * dt
+        // The brakes never take that much at once: a wall did.
+        if car.Driver && before - math.abs(state.Speed) > car.About.Brake * dt + 8 { tell_all("on_crash", car.Driver, car.Model, math.floor(before)) }
+        if state.At.Y < car.Good[1].At.Y - Settings.Deep || state.At.Y < workspace.FallenPartsDestroyHeight + 30 {
+            rescue(car)
+            state = car.State
+        }
+        // The last good ground is half a second old, so not the edge of a hole.
+        car.Kept += dt
+        if car.Kept > 0.5 && state.Ground && state.Up.Y > 0.9 {
+            car.Kept = 0
+            car.Good[1] = car.Good[2] || copy(state)
+            car.Good[2] = copy(state)
+        }
+        let still = state.Ground && math.abs(state.Speed) < 0.05 && car.Throttle == 0 && car.Steer == 0
+        car.Awake = if still { car.Awake - dt } else { 1 }
+        car.Since += dt
+        if car.Since < 0.049 || car.Awake <= 0 && car.Driver { return }
+        car.Since = 0
+        let frame = Route.frame(state)
+        car.Put = frame
+        Vehicule.follow(car.Car, frame)
+        car.Put = car.Root.CFrame
+        let pace = math.round(state.Speed)
+        if pace != car.Pace && (pace == 0 || os.clock() - car.Paced > 0.25) {
+            car.Pace = pace
+            car.Paced = os.clock()
+            car.Model.SetAttribute("Pace", pace)
+        }
+        Messages.vehicule_va_tous(car.Model, state.At, state.Up, state.Yaw, state.Speed, state.Fall, state.Turn, state.Rise, state.Ground, car.Jumps, car.Number, math.min(os.clock() - car.Heard, 60))
+    }
+
+    // Runs only while a vehicle moves or is driven: parked, they cost nothing.
+    fn tick(dt) {
+        if climb {
+            for (_, player) in Players.GetPlayers() {
+                let character = player.Character
+                let model = alive(character) && inside(character)
+                let car = model && cars[model]
+                if car && !car.Driver && !seats[player] && !character.HumanoidRootPart.Anchored { sit(player, car) }
+            }
+        }
+        let (list, busy) = (Table {}, false)
+        for (_, car) in cars { table.insert(list, car) }
+        for (_, car) in list {
+            if !car.Root.IsDescendantOf(workspace) { drop(car); continue }
+            watch(car)
+            step(car, math.min(dt, 0.5))
+            if car.Driver || car.Awake > 0 { busy = true }
+        }
+        if !busy && running {
+            running.Disconnect()
+            running = ()
+        }
+    }
+
+    wake = { car, seconds =>
+        car.Awake = math.max(car.Awake, seconds)
+        if !running { running = RunService.Heartbeat.Connect(tick) }
+    }
+
+    Messages.on_vehicule_mains({ player, throttle, steer, number =>
+        let car = seats[player]
+        // Older than the last one: it took a longer way.
+        if !car || number <= car.Number { return }
+        (car.Throttle, car.Steer, car.Number, car.Heard) = (throttle, steer, number, os.clock())
+    })
+    Messages.on_vehicule_descend({ player => Conduite.leave(player) })
+
+    // The kit mouvements plays the way in and out. What its key asks passes here too:
+    // nobody climbs into the vehicle of another, nor out of one that goes.
+    let found = script.Parent.FindFirstChild("Mouvements")
+    if found && found.IsA("ModuleScript") {
+        let Mouvements = require(found)
+        let (mount, dismount) = (Mouvements.mount, Mouvements.dismount)
+        inside = Mouvements.vehicle
+        get_out = dismount
+        climb = { character, model =>
+            let (car, player) = (cars[model], Players.GetPlayerFromCharacter(character))
+            if car && (car.Driver || upside(car) || math.abs(car.State.Speed) > 2 || player && !may(player, model)) { return false }
+            // Until he is in: he walks to it, then climbs.
+            if car { wake(car, 8) }
+            return mount(character, model)
+        }
+        Mouvements.mount = climb
+        Mouvements.dismount = { character =>
+            let player = Players.GetPlayerFromCharacter(character)
+            let car = player && seats[player]
+            if car && (math.abs(car.State.Speed) > 2 || !car.State.Ground) { car.Leaving = true; return false }
+            return dismount(character)
+        }
+    }
+
+    for (_, model) in Tags.GetTagged(Settings.Tag) { add(model) }
+    Tags.GetInstanceAddedSignal(Settings.Tag).Connect(add)
+    return Conduite
+}

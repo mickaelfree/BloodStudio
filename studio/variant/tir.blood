@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The gun: aim, fire, and what the server makes of it. Made as a kit of the studio.
+namespace variant
+
+priv const TIR_SETTINGS: str = r##"
+//! luau
+// Settings of the kit tir. Change values here, not in the other files.
+namespace tir_settings
+
+pub fn module() {
+    return Table {
+        // Studs, studs per second, and seconds between two shots.
+        Range: 46,
+        Speed: 80,
+        Reload: 0.7,
+        // From more than Long of the range, a hit counts for Far: harder to aim, and to
+        // keep the line free.
+        Far: 2,
+        Long: 0.65,
+        // Degrees: a shot of the mouse or of a finger that is this close goes to it.
+        Aim: 5,
+        // What flies, and what flashes where it lands. Bow 0 flies straight.
+        Size: 1.2,
+        Color: "#2B2B33",
+        Flash: "#FFB347",
+        Bow: 5,
+        // Id of the items of the kit boutique that make the gun grow.
+        Levels: [],
+        // Names of the kit sons: when it leaves, and when it lands.
+        Sound: "ennemis_frappe",
+        Land: "recolte_casse",
+        // Where the shot leaves, above the ground.
+        High: 2,
+        // Told to who shoots.
+        None: "Nothing in range: move closer",
+        Stopped: "Something is in the way",
+        Missed: "Missed!",
+        FarWord: "Long shot! x%s",
+    }
+}
+"##
+
+priv const TIR_SERVER: str = r##"
+//! luau
+// Kit tir: a player shoots, the server decides. The client only gives a direction;
+// where the shot leaves, how far it goes, what stops it, when it lands and the rhythm
+// are computed here.
+//
+//   let Tir = require(game.GetService("ServerScriptService").Tir)
+//   Tir.fire(player, way)        way: a Vector3, its height does not count. "fired", or
+//                                why not: "loading" "dead" "fast" "wrong". A third value,
+//                                an object, is what the player aims at
+//   Tir.at(player, object)       the same, toward this object
+//
+// The kits recolte and ennemis keep their rules, their gains and their files: this kit
+// takes the place of their `strike`. A click, a finger or a step that was a hit is now
+// a shot at the same object, and the hit counts when the shot lands.
+namespace tir
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let CollectionService = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.TirSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+
+    let Tir = Table {}
+    // Tag of the objects → the function of its kit that gives one hit.
+    let hits = Table {}
+    // Player → when they shot last, and 2 while a long shot lands.
+    let last = Table {}
+    let bonus = Table {}
+
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "TirAsk"
+    // To everyone around: who, from where, to where, seconds, and 0 1 2 for a miss, a
+    // hit, a long shot.
+    let show = Instance.new("RemoteEvent")
+    show.Name = "TirShow"
+    show.Parent = ReplicatedStorage
+
+    fn kit(name) {
+        let module = script.Parent.FindFirstChild(name)
+        return if module && module.IsA("ModuleScript") { require(module) } else { () }
+    }
+
+    fn take(name, tag) {
+        let other = kit(name)
+        if !other { return }
+        hits[tag] = other.strike
+        other.strike = { player, object => return Tir.at(player, object) }
+        (other.add_power)({ player => return bonus[player] || 1 })
+    }
+
+    fn box(object) {
+        if object.IsA("Model") { return object.GetBoundingBox() }
+        return (object.CFrame, object.Size)
+    }
+
+    fn root_of(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        if !human || human.Health <= 0 { return () }
+        return player.Character.FindFirstChild("HumanoidRootPart")
+    }
+
+    let solid = RaycastParams.new()
+    solid.FilterType = Enum.RaycastFilterType.Exclude
+    solid.RespectCanCollide = true
+    solid.IgnoreWater = true
+
+    // The barriers of the kit zones fall on the screen of who opened them, and stay up
+    // here: a shot of that player goes through.
+    let gates = Table {}
+    fn gate(part) {
+        let id = (string.match(part.Name, "^Wall_([%w_]+)$") || string.match(part.Name, "^Porte_([%w_]+)$"))
+        if id && part.IsA("BasePart") { gates[part] = id }
+    }
+    workspace.DescendantAdded.Connect(gate)
+    for (_, part) in workspace.GetDescendants() { gate(part) }
+
+    // The first target on the line, how far it is, and if something else came before.
+    // A shot at `wanted` passes over the other targets, never through an obstacle.
+    fn trace(player, muzzle, way, wanted) {
+        let skip = Table {}
+        for (part, id) in gates { if player.GetAttribute("Zone_${id}") == true { table.insert(skip, part) } }
+        for (_, other) in Players.GetPlayers() { if other.Character { table.insert(skip, other.Character) } }
+        let (found, best) = ((), Settings.Range)
+        for (tag, _) in hits {
+            for (_, object) in CollectionService.GetTagged(tag) {
+                if !object.IsDescendantOf(workspace) { continue }
+                table.insert(skip, object)
+                if wanted && object != wanted { continue }
+                let (at, size) = box(object)
+                let gap = Vector3.new(at.Position.X - muzzle.X, 0, at.Position.Z - muzzle.Z)
+                let along = gap.Dot(way)
+                let half = (size.X + size.Z) / 4
+                // What is around the muzzle is hit whatever the way; what is behind never is.
+                let inside = gap.Magnitude <= half
+                if !inside && (along <= 0 || (gap - way * along).Magnitude > half + Settings.Size / 2) { continue }
+                let far = math.max(along - half, 0)
+                // Same distance: by name, so that the same game always does the same.
+                if far < best || (far == best && found && object.Name < found.Name) {
+                    found = object
+                    best = far
+                }
+            }
+        }
+        solid.FilterDescendantsInstances = skip
+        let wall = workspace.Raycast(muzzle, way * best, solid)
+        if wall { return ((), wall.Distance, true) }
+        return (found, best, false)
+    }
+
+    fn strike(player, object, far) {
+        for (tag, hit) in hits {
+            if !object.HasTag(tag) { continue }
+            bonus[player] = if far > Settings.Range * Settings.Long { Settings.Far } else { () }
+            let answer = hit(player, object)
+            bonus[player] = ()
+            return answer
+        }
+        return "gone"
+    }
+
+    fn target(object) {
+        for (tag, _) in hits { if object.HasTag(tag) { return true } }
+        return false
+    }
+
+    fn Tir.fire(player, way, wanted) {
+        if wanted != () && (typeof(wanted) != "Instance" || !target(wanted)) { return "wrong" }
+        // NaN is not equal to itself.
+        if typeof(way) != "Vector3" || way != way { return "wrong" }
+        let flat = Vector3.new(way.X, 0, way.Z)
+        if !(flat.Magnitude > 0.01 && flat.Magnitude < 100000) { return "wrong" }
+        if !Sauvegarde.get(player, "Money") { return "loading" }
+        let root = root_of(player)
+        if !root { return "dead" }
+        let now = os.clock()
+        // A little less: two messages may arrive closer than they left.
+        if now - (last[player] || -math.huge) < Settings.Reload * 0.9 { return "fast" }
+        last[player] = now
+        way = flat.Unit
+        let muzzle = root.Position + Vector3.new(0, Settings.High - 3, 0)
+        let (found, far, stopped) = trace(player, muzzle, way, wanted)
+        let seconds = far / Settings.Speed
+        let kind = if !found { 0 } else if far > Settings.Range * Settings.Long { 2 } else { 1 }
+        for (_, other) in Players.GetPlayers() {
+            if other == player || other.DistanceFromCharacter(muzzle) < 200 { show.FireClient(other, player, muzzle, muzzle + way * far, seconds, kind, stopped) }
+        }
+        if found { task.delay(seconds, { => if found.IsDescendantOf(workspace) { strike(player, found, far) } }) }
+        return "fired"
+    }
+
+    fn Tir.at(player, object) {
+        if typeof(object) != "Instance" || !object.IsDescendantOf(workspace) { return "gone" }
+        let root = root_of(player)
+        if !root { return "dead" }
+        let (at, _) = box(object)
+        let way = at.Position - root.Position
+        // The two are at the same place: straight ahead is as good as anything.
+        if Vector3.new(way.X, 0, way.Z).Magnitude < 0.1 { way = root.CFrame.LookVector }
+        return Tir.fire(player, way, object)
+    }
+
+    take("Recolte", "Recolte")
+    take("Ennemis", "Ennemi")
+    ask.OnServerEvent.Connect({ player, way, wanted => Tir.fire(player, way, wanted) })
+    ask.Parent = ReplicatedStorage
+    Players.PlayerRemoving.Connect({ player => last[player] = () })
+
+    // The gun grows with the tools: everybody sees it.
+    let shop = kit("Boutique")
+    fn level(player) {
+        let best = 1
+        if !shop || !Sauvegarde.get(player, "Money") { return best }
+        for (_, one) in Settings.Levels { if (shop.count)(player, one) > 0 { best += 1 } }
+        return best
+    }
+    task.spawn({ =>
+        while task.wait(1) {
+            for (_, player) in Players.GetPlayers() {
+                let now = level(player)
+                if player.GetAttribute("Level") != now { player.SetAttribute("Level", now) }
+            }
+        }
+    })
+    return Tir
+}
+"##
+
+priv const TIR_MAIN: str = r##"
+//! luau
+// Kit tir: runs even when no other script asks for it.
+namespace tir_main
+
+pub fn main() {
+    require(script.Parent.Tir)
+}
+"##
+
+priv const TIR_SCREEN: str = r##"
+//! luau
+// Kit tir: what this player aims at, and every shot that flies near them.
+//
+//   a click or a finger on the map     shoots there
+//   E, the button Aim                  the next target in range, the nearest first
+//   F, the button Fire                 shoots at it, or straight ahead; in a craft,
+//                                      Space and the jump button too
+//   attribute Aim of the player        where the gun looks, in degrees: 0 is -z
+namespace tir_screen
+
+pub fn main() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let CollectionService = game.GetService("CollectionService")
+    let RunService = game.GetService("RunService")
+    let TweenService = game.GetService("TweenService")
+    let UserInputService = game.GetService("UserInputService")
+    let Settings = require(ReplicatedStorage.WaitForChild("TirSettings"))
+    let player = Players.LocalPlayer
+    let screen = player.WaitForChild("PlayerGui").WaitForChild("Tir")
+    let ask = ReplicatedStorage.WaitForChild("TirAsk")
+    let message = screen.WaitForChild("Message")
+    let button = screen.WaitForChild("Fire")
+
+    fn sound(name, place) {
+        let module = script.Parent.FindFirstChild("Sons")
+        if !module || !name || name == "" { return }
+        let Sons = require(module)
+        Sons.play(name, place)
+    }
+
+    fn root_of(who) {
+        let body = who.Character
+        let human = body && body.FindFirstChildOfClass("Humanoid")
+        if !human || human.Health <= 0 { return () }
+        return body.FindFirstChild("HumanoidRootPart")
+    }
+
+    let turn = 0
+    fn tell(words) {
+        turn += 1
+        let mine = turn
+        message.Text = words
+        message.Visible = true
+        task.wait(2.5)
+        if turn == mine { message.Visible = false }
+    }
+
+    fn middle(object) {
+        return if object.IsA("Model") { object.GetBoundingBox().Position } else { object.Position }
+    }
+
+    fn wide(object) {
+        let size = if object.IsA("Model") { object.GetExtentsSize() } else { object.Size }
+        return (size.X + size.Z) / 4
+    }
+
+    let ray = RaycastParams.new()
+    ray.FilterType = Enum.RaycastFilterType.Exclude
+    ray.RespectCanCollide = true
+    ray.IgnoreWater = true
+
+    // What can be hit from here, the nearest first.
+    fn targets(root) {
+        let (all, skip) = (Table {}, Table {})
+        for (_, who) in Players.GetPlayers() { if who.Character { table.insert(skip, who.Character) } }
+        for (_, tag) in ["Recolte", "Ennemi"] {
+            for (_, object) in CollectionService.GetTagged(tag) {
+                if !object.IsDescendantOf(workspace) { continue }
+                table.insert(skip, object)
+                let at = middle(object)
+                let gap = Vector3.new(at.X - root.Position.X, 0, at.Z - root.Position.Z)
+                let far = math.max(gap.Magnitude - wide(object), 0)
+                if far < Settings.Range && gap.Magnitude > 0.01 { table.insert(all, Table { object: object, gap: gap, far: far }) }
+            }
+        }
+        ray.FilterDescendantsInstances = skip
+        let muzzle = root.Position + Vector3.new(0, Settings.High - 3, 0)
+        let out = Table {}
+        for (_, one) in all {
+            if !workspace.Raycast(muzzle, one.gap.Unit * math.max(one.far, 0.1), ray) { table.insert(out, one) }
+        }
+        table.sort(out, { a, b => return if a.far != b.far { a.far < b.far } else { a.object.Name < b.object.Name } })
+        return out
+    }
+
+    let locked = ()
+    let seen = Table {}
+    let mark = Instance.new("Highlight")
+    mark.Name = "TirCible"
+    mark.FillColor = Color3.fromHex(Settings.Flash)
+    mark.FillTransparency = 0.55
+    mark.OutlineColor = Color3.new(1, 1, 1)
+    mark.Enabled = false
+    mark.Parent = screen
+
+    fn lock(object) {
+        locked = object
+        mark.Adornee = object
+        mark.Enabled = object != ()
+        player.SetAttribute("Target", if object { object.Name } else { "" })
+    }
+
+    fn degrees(way) {
+        return math.deg(math.atan2(-way.X, -way.Z))
+    }
+
+    // Each press takes the nearest one that was not taken yet, then starts again.
+    fn next_target() {
+        let root = root_of(player)
+        if !root { return }
+        let all = targets(root)
+        if !all[1] {
+            lock(())
+            task.spawn(tell, Settings.None)
+            return
+        }
+        for (_, one) in all {
+            if !seen[one.object] {
+                seen[one.object] = true
+                lock(one.object)
+                return
+            }
+        }
+        table.clear(seen)
+        seen[all[1].object] = true
+        lock(all[1].object)
+    }
+
+    fn shoot(way, object) {
+        player.SetAttribute("Aim", degrees(way))
+        ask.FireServer(way, object)
+    }
+
+    fn fire() {
+        let root = root_of(player)
+        if !root { return }
+        if !locked { next_target() }
+        if locked { shoot(middle(locked) - root.Position, locked) } else { shoot(root.CFrame.LookVector) }
+    }
+
+    // A finger is wide: what is almost right goes to the target.
+    fn shoot_there(x, y) {
+        let root = root_of(player)
+        if !root { return }
+        let look = workspace.CurrentCamera.ViewportPointToRay(x, y)
+        if math.abs(look.Direction.Y) < 0.01 { return }
+        let far = (root.Position.Y + Settings.High - 3 - look.Origin.Y) / look.Direction.Y
+        if far <= 0 { return }
+        let way = look.Origin + look.Direction * far - root.Position
+        way = Vector3.new(way.X, 0, way.Z)
+        if way.Magnitude < 0.5 { return }
+        let (best, near) = ((), Settings.Aim)
+        for (_, one) in targets(root) {
+            let apart = math.deg(math.acos(math.clamp(one.gap.Unit.Dot(way.Unit), -1, 1)))
+            if apart < near {
+                near = apart
+                best = one
+            }
+        }
+        if best { lock(best.object) } else { lock(()) }
+        if best { shoot(best.gap, best.object) } else { shoot(way) }
+    }
+
+    UserInputService.InputBegan.Connect({ input, taken =>
+        if taken { return }
+        let (kind, name) = (input.UserInputType, input.KeyCode.Name)
+        if name == "E" || name == "ButtonR1" { next_target() }
+        else if name == "ButtonR2" || name == "F" { fire() }
+        else if kind == Enum.UserInputType.MouseButton1 || kind == Enum.UserInputType.Touch {
+            let at = if kind == Enum.UserInputType.Touch { input.Position + Vector3.new(0, 58, 0) } else { UserInputService.GetMouseLocation() }
+            shoot_there(at.X, at.Y)
+        }
+    })
+    // In a craft, Space and the jump button of a phone fire: see the kit engin. Held,
+    // Roblox asks again and again. On foot they still jump.
+    let craft = ReplicatedStorage.FindFirstChild("EnginSettings")
+    let asked = -1
+    UserInputService.JumpRequest.Connect({ =>
+        if !craft || os.clock() - asked < Settings.Reload { return }
+        asked = os.clock()
+        fire()
+    })
+    screen.WaitForChild("Aim").MouseButton1Click.Connect(next_target)
+    button.MouseButton1Click.Connect(fire)
+
+    // The gun follows its target, and lets it go when it is out of range.
+    RunService.Heartbeat.Connect({ =>
+        if !locked { return }
+        let root = root_of(player)
+        if !root || !locked.IsDescendantOf(workspace) {
+            lock(())
+            return
+        }
+        let gap = middle(locked) - root.Position
+        if Vector3.new(gap.X, 0, gap.Z).Magnitude - wide(locked) > Settings.Range {
+            lock(())
+            return
+        }
+        player.SetAttribute("Aim", degrees(gap))
+    })
+
+    fn shape(name, kind, size, at, color) {
+        let part = Instance.new("Part")
+        part.Name = name
+        part.Shape = kind
+        part.Material = Enum.Material.Neon
+        part.Color = color
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanTouch = false
+        part.CanQuery = false
+        part.CastShadow = false
+        part.Size = size
+        part.Position = at
+        part.Parent = workspace
+        return part
+    }
+
+    fn burst(at, big) {
+        let color = Color3.fromHex(Settings.Flash)
+        for n in 1..=4 {
+            let around = n * math.pi / 2 + 0.4
+            let bit = shape("TirEclat", Enum.PartType.Block, Vector3.new(big, big, big) * 0.35, at, color)
+            let goal = at + Vector3.new(math.cos(around) * big, big * 0.4, math.sin(around) * big)
+            TweenService.Create(bit, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Table { Position: goal, Transparency: 1 }).Play()
+            task.delay(0.45, { => bit.Destroy() })
+        }
+    }
+
+    ReplicatedStorage.WaitForChild("TirShow").OnClientEvent.Connect({ who, muzzle, to, seconds, kind, stopped =>
+        sound(Settings.Sound, muzzle)
+        if who != player { (who).SetAttribute("Aim", degrees(to - muzzle)) }
+        let ball = shape("TirObus", Enum.PartType.Ball, Vector3.new(1, 1, 1) * Settings.Size, muzzle, Color3.fromHex(Settings.Color))
+        burst(muzzle, Settings.Size * 1.2)
+        let begin = os.clock()
+        while os.clock() - begin < seconds {
+            let done = (os.clock() - begin) / seconds
+            ball.Position = muzzle + (to - muzzle) * done + Vector3.new(0, Settings.Bow * 4 * done * (1 - done), 0)
+            RunService.RenderStepped.Wait()
+        }
+        ball.Destroy()
+        burst(to, Settings.Size * (if kind == 0 { 1.5 } else { 3 }))
+        sound(Settings.Land, to)
+        if who != player { return }
+        if kind == 2 { tell(string.format(Settings.FarWord, tostring(Settings.Far))) }
+        if kind == 0 { tell(if stopped { Settings.Stopped } else { Settings.Missed }) }
+    })
+}
+"##
+
+priv const TIR_UI: str = r##"
+// Aim and fire, under the right thumb, and a word for a shot. Style bonbon.
+ui TirHud {
+  theme roblox
+  device phone-wide
+
+  piece BoutonKit TextButton (ton #2FA4F2 fonce #1B5F9C taille 22) {
+    Fill $ton  Corner 14  AutoButtonColor true
+    Write FredokaOne $taille ""  Ink #FFFFFF  Fit 13 $taille
+    UIGradient { Rotation 90  Color 0 #FFFFFF 0.84 #FFFFFF 0.86 #B9B9C8 1 #B9B9C8 }
+    UIStroke Bord { ApplyStrokeMode Border  Color #FFFFFF  Thickness 3 }
+    UIStroke Lettre { Color $fonce  Thickness 2 }
+  }
+
+  ScreenGui Tir {
+    ResetOnSpawn false
+    DisplayOrder 3
+
+    // The jump of Roblox keeps its corner: it fires too.
+    BoutonKit Aim { AnchorPoint 1 1  Position 1 -206 1 -14  Size 0 80 0 60  Text "Aim" }
+    BoutonKit Fire (ton #F2495E fonce #7A1626 taille 24) { AnchorPoint 1 1  Position 1 -106 1 -14  Size 0 92 0 60  Text "Fire" }
+    TextLabel Message { AnchorPoint 0.5 1  Position 0.5 0 1 -84  Size 0 260 0 36  Visible false
+      Fill #5B34AE  Corner 14
+      Write FredokaOne 20 ""  Ink #FFFFFF  Fit 12 20
+      UIPadding { PaddingLeft 0 10  PaddingRight 0 10 }
+      UIStroke Bord { ApplyStrokeMode Border  Color #FFFFFF  Thickness 3 }
+    }
+  }
+}
+"##
+

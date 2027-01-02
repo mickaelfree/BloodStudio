@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Ogg Vorbis, read. A packet says which curve the spectrum follows (the floor),
+// then what is left once it is divided by that curve (the residue).
+namespace studio_audio
+
+priv const FRAMES_MOST: u64 = 60_000_000
+
+/// Bits, the lowest of each byte first. Past the end they are zero and `over` is set.
+priv struct Low { data: Vec<u8>, at: u64, end: u64, over: bool }
+
+priv fn Low.new(data: [u8]) -> Low {
+    let d = Vec.with_capacity<u8>(data.len() + 8)
+    d.push_bytes(data)
+    for _ in 0u64..8 { d.push(0) }
+    Low { data: d, at: 0, end: data.len() * 8, over: false }
+}
+
+@overflow(wrap)
+priv fn Low.peek(b: Low, n: u64) -> u64 {
+    if b.at > b.end { return 0 }
+    (std.bytes.load_u64_le(b.data, b.at / 8) >> (b.at & 7)) & ((1u64 << n) - 1)
+}
+
+priv fn Low.take(mut b: Low, n: u64) -> u64 {
+    let v = b.peek(n)
+    b.at += n
+    if b.at > b.end { b.over = true; return 0 }
+    v
+}
+
+priv fn Low.flag(mut b: Low) -> bool { b.take(1) == 1 }
+
+/// How many bits a number needs.
+pub fn width_of(v: u64) -> u64 { let n: u64 = 0; while n < 64 && (v >> n) > 0 { n += 1 }; n }
+
+/// The words of a code whose lengths are known: each takes the first free one.
+/// The word is written from its highest bit.
+pub fn words_of(lengths: [u8]) -> Vec<u32> fails { Error } {
+    let free: [u64; 33] = [0; 33]
+    let out = Vec.with_capacity<u32>(lengths.len())
+    let used: u64 = 0
+    for l in lengths {
+        let n = l.to_u64()
+        if n == 0 { out.push(0); continue }
+        used += 1
+        let word = free[n]
+        if (word >> n) != 0 { fail bad("OGG: a code of the file is impossible") }
+        out.push(word.to_u32())
+        let j = n
+        while j > 0 {
+            if free[j] & 1 == 1 { if j == 1 { free[1] += 1 } else { free[j] = free[j - 1] << 1 }; break }
+            free[j] += 1
+            j -= 1
+        }
+        for j in n + 1..33 {
+            if (free[j] >> 1) != word { break }
+            word = free[j]
+            free[j] = free[j - 1] << 1
+        }
+    }
+    // A code of one word is allowed to leave the rest empty.
+    if used > 1 { for n in 1u64..33 { if free[n] & ((1u64 << n) - 1) != 0 { fail bad("OGG: a code of the file is incomplete") } } }
+    out
+}
+
+priv const QUICK: u64 = 10
+
+priv struct Book {
+    dims: u64, entries: u64,
+    // For ten bits, the entry and its length; for a longer word, where its tree goes on.
+    quick: Vec<u32>, tree: Vec<i32>,
+    // The values of every entry, when the book has some.
+    values: Vec<f32>, valued: bool,
+}
+
+priv fn book_of(mut b: Low) -> Book fails { Error } {
+    if b.take(24) != 0x564342 { fail bad("OGG: a book of the file is damaged") }
+    let (dims, entries) = (b.take(16), b.take(24))
+    if b.over || entries == 0 || dims > 256 || entries * std.num.max(dims, 1) > 4_000_000 { fail bad("OGG: a book of the file is too big") }
+    let lengths = Vec.with_capacity<u8>(entries)
+    if b.flag() {
+        let size = b.take(5) + 1
+        while lengths.len() < entries {
+            let n = b.take(width_of(entries - lengths.len()))
+            if b.over || size > 32 || lengths.len() + n > entries { fail bad("OGG: a book of the file is damaged") }
+            for _ in 0..n { lengths.push(size.to_u8()) }
+            size += 1
+        }
+    } else {
+        let sparse = b.flag()
+        for _ in 0..entries { lengths.push(if !sparse || b.flag() { (b.take(5) + 1).to_u8() } else { 0 }) }
+    }
+    if b.over { fail bad("OGG: a book of the file is cut") }
+    let words = words_of(lengths)?
+    let k = Book { dims, entries, quick: Vec.filled<u32>(1u64 << QUICK, 0), tree: [0, 0], values: Vec.new<f32>(), valued: false }
+    for e in 0..entries { if lengths[e] > 0 { k.grow(e, words[e], lengths[e].to_u64()) } }
+    let kind = b.take(4)
+    if kind > 2 { fail bad("OGG: a book of the file is of an unknown kind") }
+    if kind == 0 { return k }
+    let (low, step) = (packed(b.take(32)), packed(b.take(32)))
+    let bits = b.take(4) + 1
+    let sums = b.flag()
+    if dims == 0 { fail bad("OGG: a book of the file is damaged") }
+    let count = if kind == 2 { entries * dims } else { root_of(entries, dims) }
+    let marks = Vec.with_capacity<f64>(count)
+    for _ in 0..count { marks.push(b.take(bits).to_f64() * step + low) }
+    if b.over { fail bad("OGG: a book of the file is cut") }
+    k.valued = true
+    for e in 0..entries {
+        let (last, part): (f64, u64) = (0.0, 1)
+        for i in 0..dims {
+            let v = last + marks[if kind == 2 { e * dims + i } else { e / part % count }]
+            if sums { last = v }
+            k.values.push(v.to_f32())
+            if kind == 1 && part <= entries { part *= count }
+        }
+    }
+    k
+}
+
+// A number of 32 bits of this format: sign, power of two, whole part.
+priv fn packed(v: u64) -> f64 {
+    let whole = (v & 0x1fffff).to_f64()
+    let size = (if v & 0x80000000 != 0 { -whole } else { whole })
+    size * std.f64.pow(2.0, ((v >> 21) & 0x3ff).to_f64() - 788.0)
+}
+
+// The biggest number whose power `dims` is not over `entries`.
+priv fn root_of(entries: u64, dims: u64) -> u64 {
+    let r: u64 = 1
+    while true {
+        let (p, big): (u64, bool) = (1, false)
+        for _ in 0..dims { p *= r + 1; if p > entries { big = true; break } }
+        if big { return r }
+        r += 1
+    }
+    r
+}
+
+priv fn Book.grow(mut k: Book, entry: u64, word: u32, size: u64) {
+    if size <= QUICK {
+        let back: u64 = 0
+        for i in 0..size { if (word >> i.to_u32()) & 1 == 1 { back = back | (1u64 << (size - 1 - i)) } }
+        while back < (1u64 << QUICK) { k.quick[back] = (entry << 6 | size).to_u32(); back += 1u64 << size }
+        return
+    }
+    let node: u64 = 0
+    for i in 0..size {
+        let to = node * 2 + ((word >> (size - 1 - i).to_u32()) & 1).to_u64()
+        if i + 1 == size { k.tree[to] = -(entry.to_i32()) - 1; return }
+        if k.tree[to] <= 0 { k.tree[to] = (k.tree.len() / 2).to_i32(); k.tree.push(0); k.tree.push(0) }
+        node = k.tree[to].to_u64()
+    }
+}
+
+// The next entry of the book. Past the end of the packet, `over` is set.
+priv fn Book.read(k: Book, mut b: Low) -> u64 {
+    let q = k.quick[b.peek(QUICK)]
+    if q > 0 { b.at += (q & 63).to_u64(); if b.at > b.end { b.over = true }; return (q >> 6).to_u64() }
+    let node: u64 = 0
+    while !b.over {
+        let to = k.tree[node * 2 + b.take(1)]
+        if to < 0 { return (-(to + 1)).to_u64() }
+        if to == 0 { b.over = true }
+        node = to.to_u64()
+    }
+    0
+}
+
+priv struct FloorClass { dims: u64, bits: u64, master: u64, books: Vec<i32> }
+priv struct Floor { parts: Vec<u8>, classes: Vec<FloorClass>, step: u64, bits: u64, xs: Vec<u64>, order: Vec<u64> }
+priv struct Residue { kind: u64, from: u64, to: u64, size: u64, sorts: u64, book: u64, stages: Vec<[i32; 8]> }
+priv struct Mapping { pairs: Vec<(u64, u64)>, mux: Vec<u64>, subs: Vec<(u64, u64)> }
+
+priv struct Vorbis {
+    channels: u64, rate: u32, sizes: [u64; 2],
+    books: Vec<Book>, floors: Vec<Floor>, residues: Vec<Residue>, maps: Vec<Mapping>, modes: Vec<(bool, u64)>,
+    turns: Vec<Cosines>,
+    // The second half of the block before, already under its window.
+    tail: Vec<Vec<f64>>, before: u64,
+}
+
+priv const SPOILT: str = "OGG: the setup of the sound is damaged"
+
+priv fn head_of(p: [u8], kind: u8) -> Low fails { Error } {
+    if p.len() < 7 || p[0] != kind || !(std.bytes.cmp(p[1..7], "vorbis") is .Equal) { fail bad("OGG: not a Vorbis sound") }
+    Low.new(p[7..p.len()])
+}
+
+priv fn Vorbis.open(ident: [u8], setup: [u8]) -> Vorbis fails { Error } {
+    let b = head_of(ident, 1)?
+    let version = b.take(32)
+    let (channels, rate) = (b.take(8), b.take(32).to_u32())
+    b.at += 96
+    let (small, large) = (1u64 << b.take(4), 1u64 << b.take(4))
+    if !b.flag() || b.over || version != 0 || small < 64 || large > 8192 || small > large || rate == 0 { fail bad(SPOILT) }
+    if channels < 1 || channels > 2 { fail bad("OGG: $channels channels, only mono and stereo are read") }
+    let v = Vorbis {
+        channels, rate, sizes: [small, large], books: Vec.new<Book>(), floors: Vec.new<Floor>(), residues: Vec.new<Residue>(), maps: Vec.new<Mapping>(), modes: Vec.new<(bool, u64)>(),
+        turns: [Cosines.new(small / 2), Cosines.new(large / 2)], tail: Vec.filled<Vec<f64>>(channels, Vec.filled<f64>(large / 2, 0.0)), before: 0,
+    }
+    let s = head_of(setup, 5)?
+    let count = s.take(8) + 1
+    for _ in 0..count { v.books.push(book_of(mut s)?) }
+    let times = s.take(6) + 1
+    for _ in 0..times { if s.take(16) != 0 { fail bad(SPOILT) } }
+    count = s.take(6) + 1
+    for _ in 0..count { v.floors.push(floor_of(mut s, v.books.len())?) }
+    count = s.take(6) + 1
+    for _ in 0..count { v.residues.push(residue_of(mut s, v.books)?) }
+    count = s.take(6) + 1
+    for _ in 0..count { v.maps.push(mapping_of(mut s, v)?) }
+    count = s.take(6) + 1
+    for _ in 0..count {
+        let long = s.flag()
+        if s.take(32) != 0 { fail bad(SPOILT) }
+        let map = s.take(8)
+        if map >= v.maps.len() { fail bad(SPOILT) }
+        v.modes.push((long, map))
+    }
+    if !s.flag() || s.over { fail bad(SPOILT) }
+    v
+}
+
+priv fn floor_of(mut s: Low, books: u64) -> Floor fails { Error } {
+    let kind = s.take(16)
+    if kind == 0 { fail bad("OGG: this file has the floor of the first Vorbis files, which is not read") }
+    if kind != 1 { fail bad(SPOILT) }
+    let f = Floor { parts: Vec.new<u8>(), classes: Vec.new<FloorClass>(), step: 1, bits: 0, xs: Vec.new<u64>(), order: Vec.new<u64>() }
+    let count = s.take(5)
+    let most: u64 = 0
+    for _ in 0..count { let c = s.take(4); f.parts.push(c.to_u8()); most = std.num.max(most, c + 1) }
+    for _ in 0..most {
+        let c = FloorClass { dims: s.take(3) + 1, bits: s.take(2), master: 0, books: Vec.new<i32>() }
+        if c.bits > 0 { c.master = s.take(8); if c.master >= books { fail bad(SPOILT) } }
+        for _ in 0..(1u64 << c.bits) { let k = s.take(8).to_i32() - 1; if k >= books.to_i32() { fail bad(SPOILT) }; c.books.push(k) }
+        f.classes.push(c)
+    }
+    f.step = s.take(2) + 1
+    f.bits = s.take(4)
+    f.xs.push(0)
+    f.xs.push(1u64 << f.bits)
+    for i in 0u64..f.parts.len() { for _ in 0..f.classes[f.parts[i].to_u64()].dims { f.xs.push(s.take(f.bits)) } }
+    if s.over || f.xs.len() > 65 { fail bad(SPOILT) }
+    for i in 0u64..f.xs.len() { f.order.push(i) }
+    for i in 1u64..f.order.len() { let j = i; while j > 0 && f.xs[f.order[j]] < f.xs[f.order[j - 1]] { f.order.swap(j, j - 1); j -= 1 } }
+    for i in 1u64..f.order.len() { if f.xs[f.order[i]] == f.xs[f.order[i - 1]] { fail bad(SPOILT) } }
+    f
+}
+
+priv fn residue_of(mut s: Low, books: Vec<Book>) -> Residue fails { Error } {
+    let kind = s.take(16)
+    let r = Residue { kind, from: s.take(24), to: s.take(24), size: s.take(24) + 1, sorts: s.take(6) + 1, book: s.take(8), stages: Vec.new<[i32; 8]>() }
+    if s.over || kind > 2 || r.to < r.from || r.book >= books.len() || books[r.book].dims == 0 { fail bad(SPOILT) }
+    let marks = Vec.new<u64>()
+    for _ in 0..r.sorts { let low = s.take(3); let high = if s.flag() { s.take(5) } else { 0 }; marks.push(high * 8 + low) }
+    for m in marks {
+        let all: [i32; 8] = [-1; 8]
+        for i in 0u64..8 {
+            if (m >> i) & 1 == 0 { continue }
+            let k = s.take(8)
+            if k >= books.len() || !books[k].valued || r.size % books[k].dims != 0 { fail bad(SPOILT) }
+            all[i] = k.to_i32()
+        }
+        r.stages.push(all)
+    }
+    if s.over { fail bad(SPOILT) }
+    r
+}
+
+priv fn mapping_of(mut s: Low, v: Vorbis) -> Mapping fails { Error } {
+    if s.take(16) != 0 { fail bad(SPOILT) }
+    let m = Mapping { pairs: Vec.new<(u64, u64)>(), mux: Vec.filled<u64>(v.channels, 0), subs: Vec.new<(u64, u64)>() }
+    let subs = if s.flag() { s.take(4) + 1 } else { 1 }
+    if s.flag() {
+        let n = s.take(8) + 1
+        let bits = width_of(v.channels - 1)
+        for _ in 0..n {
+            let (a, b) = (s.take(bits), s.take(bits))
+            if a == b || a >= v.channels || b >= v.channels { fail bad(SPOILT) }
+            m.pairs.push((a, b))
+        }
+    }
+    if s.take(2) != 0 { fail bad(SPOILT) }
+    if subs > 1 { for c in 0..v.channels { m.mux[c] = s.take(4); if m.mux[c] >= subs { fail bad(SPOILT) } } }
+    for _ in 0..subs {
+        s.at += 8
+        let (f, r) = (s.take(8), s.take(8))
+        if f >= v.floors.len() || r >= v.residues.len() { fail bad(SPOILT) }
+        m.subs.push((f, r))
+    }
+    m
+}
+
+/// The strength of a mark of the floor, from 0 to 255: 140 dB in steps that are all alike.
+pub fn floor_strength(mark: u64) -> f64 { 1.0649863e-07 * std.f64.pow(1.0649863, mark.to_f64()) }
+
+// Where the line from one mark to another is at `x`.
+priv fn on_line(x0: u64, x1: u64, y0: i64, y1: i64, x: u64) -> i64 {
+    let (dy, wide) = (y1 - y0, (x1 - x0).to_i64())
+    let off = dy.abs() * (x - x0).to_i64() / wide
+    if dy < 0 { y0 - off } else { y0 + off }
+}
+
+/// The marks at every place of a floor from the differences written in the file,
+/// and which ones are bends. The writer uses it too, so both see the same curve.
+pub fn floor_marks(xs: [u64], ys: [u64], top: i64) -> (Vec<i64>, Vec<bool>) {
+    let (out, bends) = (Vec.filled<i64>(xs.len(), 0), Vec.filled<bool>(xs.len(), false))
+    for i in 0u64..2 { out[i] = ys[i].to_i64(); bends[i] = true }
+    for i in 2u64..xs.len() {
+        let (a, b) = beside_of(xs, i)
+        let guess = on_line(xs[a], xs[b], out[a], out[b], xs[i])
+        let (high, low) = (top - guess, guess)
+        let room = std.num.min(high, low) * 2
+        let v = ys[i].to_i64()
+        if v == 0 { out[i] = guess; continue }
+        bends[a] = true; bends[b] = true; bends[i] = true
+        out[i] = if v >= room { if high > low { v } else { top - 1 - v } } else if v % 2 == 1 { guess - (v + 1) / 2 } else { guess + v / 2 }
+    }
+    (out, bends)
+}
+
+/// Among the places before `i`, the closest on each side.
+pub fn beside_of(xs: [u64], i: u64) -> (u64, u64) {
+    let (a, b): (u64, u64) = (0, 1)
+    for j in 0..i {
+        if xs[j] < xs[i] && xs[j] > xs[a] { a = j }
+        if xs[j] > xs[i] && xs[j] < xs[b] { b = j }
+    }
+    (a, b)
+}
+
+/// Draws the floor between its bends, on `n` lines.
+pub fn floor_curve(xs: [u64], order: [u64], marks: [i64], bends: [bool], step: u64, strengths: [f64], mut out: [f64]) {
+    let n = out.len()
+    let (x0, y0): (u64, i64) = (0, marks[0] * step.to_i64())
+    for i in 1u64..order.len() {
+        let j = order[i]
+        if !bends[j] { continue }
+        let (x1, y1) = (xs[j], marks[j] * step.to_i64())
+        let wide = (x1 - x0).to_i64()
+        let whole = (y1 - y0) / wide
+        let (rest, sign): (i64, i64) = ((y1 - y0).abs() - whole.abs() * wide, if y1 < y0 { -1 } else { 1 })
+        let (y, late): (i64, i64) = (y0, 0)
+        for x in x0..std.num.min(x1, n) {
+            out[x] = strengths[std.num.clamp(y, 0, 255).to_u64()]
+            late += rest
+            y += whole
+            if late >= wide { late -= wide; y += sign }
+        }
+        x0 = x1; y0 = y1
+    }
+    for x in x0..n { out[x] = strengths[std.num.clamp(y0, 0, 255).to_u64()] }
+}
+
+priv const TOPS: [u64; 4] = [256, 128, 86, 64]
+
+// The curve of one channel. False when the channel is silent in this block.
+priv fn Vorbis.floor(v: Vorbis, which: u64, mut b: Low, strengths: [f64], mut out: [f64]) -> bool {
+    let f = v.floors.get_view(which)
+    let .Some(f) = f else { return false }
+    if !b.flag() { return false }
+    let top = TOPS[f.step - 1]
+    let bits = width_of(top - 1)
+    let ys: Vec<u64> = [b.take(bits), b.take(bits)]
+    for p in f.parts {
+        let c = p.to_u64()
+        let bits = f.classes[c].bits
+        let choice = if bits > 0 { v.books[f.classes[c].master].read(mut b) } else { 0 }
+        for _ in 0..f.classes[c].dims {
+            let k = f.classes[c].books[choice & ((1u64 << bits) - 1)]
+            choice = choice >> bits
+            ys.push(if k >= 0 { v.books[k.to_u64()].read(mut b) } else { 0 })
+        }
+    }
+    if b.over { return false }
+    let (marks, bends) = floor_marks(f.xs, ys, top.to_i64())
+    floor_curve(f.xs, f.order, marks, bends, f.step, strengths, mut out)
+    true
+}
+
+// Adds to the channels what the residue `which` holds for them.
+priv fn Vorbis.residue(v: Vorbis, which: u64, mut b: Low, n: u64, who: Vec<u64>, heard: Vec<bool>, mut all: Vec<Vec<f64>>) {
+    let .Some(r) = v.residues.get_view(which) else { return }
+    let any = false
+    for h in heard { any = any || h }
+    if !any { return }
+    // In the kind 2 the channels are one, each value in turn.
+    let joined = r.kind == 2
+    let lanes: u64 = if joined { 1 } else { who.len() }
+    let long = if joined { n * who.len() } else { n }
+    let (from, to) = (std.num.min(r.from, long), std.num.min(r.to, long))
+    let parts = (to - from) / r.size
+    let wide = v.books[r.book].dims
+    let sorts = Vec.filled<u8>(lanes * (parts + wide), 0)
+    for stage in 0u64..8 {
+        let p: u64 = 0
+        while p < parts {
+            if stage == 0 {
+                for c in 0..lanes {
+                    if !joined && !heard[c] { continue }
+                    let e = v.books[r.book].read(mut b)
+                    if b.over { return }
+                    for i in 0..wide { sorts[c * (parts + wide) + p + wide - 1 - i] = (e % r.sorts).to_u8(); e = e / r.sorts }
+                }
+            }
+            for i in 0..std.num.min(wide, parts - p) {
+                for c in 0..lanes {
+                    if !joined && !heard[c] { continue }
+                    let k = r.stages[sorts[c * (parts + wide) + p + i].to_u64()][stage]
+                    if k < 0 { continue }
+                    let at = from + (p + i) * r.size
+                    if !v.books[k.to_u64()].add(mut b, r.kind, r.size, who, c, at, mut all) { return }
+                }
+            }
+            p += wide
+        }
+    }
+}
+
+// The values of one part. False when the packet is over.
+priv fn Book.add(k: Book, mut b: Low, kind: u64, size: u64, who: [u64], c: u64, at: u64, mut all: Vec<Vec<f64>>) -> bool {
+    let times = size / k.dims
+    for t in 0..times {
+        let e = k.read(mut b) * k.dims
+        if b.over { return false }
+        for i in 0..k.dims {
+            let x = k.values[e + i].to_f64()
+            if kind == 0 { all[who[c]][at + t + i * times] += x }
+            else if kind == 1 { all[who[c]][at + t * k.dims + i] += x }
+            else { let place = at + t * k.dims + i; all[who[place % who.len()]][place / who.len()] += x }
+        }
+    }
+    true
+}
+
+/// How much a block counts at `i` instants of a rise of `n`.
+pub fn rise(i: u64, n: u64) -> f64 {
+    let s = std.f64.sin(std.f64.PI * 0.5 * (i.to_f64() + 0.5) / n.to_f64())
+    std.f64.sin(std.f64.PI * 0.5 * s * s)
+}
+
+// One packet of sound. Its instants go to `out`, left and right in turn.
+priv fn Vorbis.block(mut v: Vorbis, data: [u8], strengths: [f64], rises: [Vec<f64>; 2], mut out: Vec<f32>) -> bool {
+    let b = Low.new(data)
+    if data.is_empty() || b.flag() { return false }
+    let mode = b.take(width_of(v.modes.len() - 1))
+    if b.over || mode >= v.modes.len() { return false }
+    let (long, map) = v.modes[mode]
+    let size = v.sizes[if long { 1 } else { 0 }]
+    let (was, will) = if long { (b.flag(), b.flag()) } else { (false, false) }
+    let n = size / 2
+    let spectra = Vec.filled<Vec<f64>>(v.channels, Vec.filled<f64>(n, 0.0))
+    let curves = Vec.filled<Vec<f64>>(v.channels, Vec.filled<f64>(n, 0.0))
+    let .Some(m) = v.maps.get_cloned(map) else { return false }
+    let heard = Vec.new<bool>()
+    for c in 0..v.channels { heard.push(v.floor(m.subs[m.mux[c]].0, mut b, strengths, mut curves[c])) }
+    let sent = heard.clone()
+    for (a, k) in m.pairs { if heard[a] || heard[k] { sent[a] = true; sent[k] = true } }
+    for s in 0u64..m.subs.len() {
+        let (who, those) = (Vec.new<u64>(), Vec.new<bool>())
+        for c in 0..v.channels { if m.mux[c] == s { who.push(c); those.push(sent[c]) } }
+        if !who.is_empty() { v.residue(m.subs[s].1, mut b, n, who, those, mut spectra) }
+    }
+    for i in 0u64..m.pairs.len() {
+        let (a, k) = m.pairs[m.pairs.len() - 1 - i]
+        for x in 0..n {
+            let (big, gap) = (spectra[a][x], spectra[k][x])
+            if big > 0.0 { if gap > 0.0 { spectra[k][x] = big - gap } else { spectra[k][x] = big; spectra[a][x] = big + gap } }
+            else if gap > 0.0 { spectra[k][x] = big + gap } else { spectra[k][x] = big; spectra[a][x] = big - gap }
+        }
+    }
+    // What this block shares with the one before, then with the one after.
+    let small = v.sizes[0] / 2
+    let (left, right) = (if long && was { n } else { small }, if long && will { n } else { small })
+    let whole = Vec.filled<f64>(size, 0.0)
+    let gives = if v.before > 0 { (v.before + n) / 2 } else { 0 }
+    let base = out.len()
+    for _ in 0..gives * 2 { out.push(0.0) }
+    for c in 0..v.channels {
+        for x in 0..n { spectra[c][x] = if heard[c] { spectra[c][x] * curves[c][x] } else { 0.0 } }
+        v.turns[if long { 1 } else { 0 }].back(spectra[c], mut whole)
+        let (r1, r2) = (if left == small { 0u64 } else { 1 }, if right == small { 0u64 } else { 1 })
+        // The middles of both blocks are the ends of what is now known.
+        for i in 0..gives {
+            // From the block before, its second half from the middle.
+            let old = if i < v.before { v.tail[c][i] } else { 0.0 }
+            // Place of this instant in the new block.
+            let place = i.to_i64() + (n / 2).to_i64() - (v.before / 2).to_i64()
+            let fresh = if place < 0 { 0.0f64 } else {
+                let p = place.to_u64()
+                let start = n / 2 - left / 2
+                whole[p] * (if p < start { 0.0 } else if p < start + left { rises[r1][p - start] } else { 1.0 })
+            }
+            let s = (old + fresh).to_f32()
+            out[base + i * 2 + c] = s
+            if v.channels == 1 { out[base + i * 2 + 1] = s }
+        }
+        let start = n / 2 - right / 2
+        for i in 0..n { v.tail[c][i] = whole[n + i] * (if i < start { 1.0 } else if i < start + right { rises[r2][right - 1 - (i - start)] } else { 0.0 }) }
+    }
+    v.before = n
+    true
+}
+
+/// A whole Ogg Vorbis file, as sound.
+pub fn decode_ogg(d: [u8]) -> audio.Buffer fails { Error } {
+    let all = packets(d)?
+    if !all.is_empty() && all[0].data.len() >= 8 && std.bytes.cmp(all[0].data.view_of()[0..8], "OpusHead") is .Equal { fail bad("OGG: this is Opus, only Vorbis is read") }
+    if all.len() < 4 { fail bad("OGG: the file holds no sound") }
+    let v = Vorbis.open(all[0].data, all[2].data)?
+    let strengths = Vec.new<f64>()
+    for i in 0u64..256 { strengths.push(floor_strength(i)) }
+    let rises: [Vec<f64>; 2] = [Vec.new<f64>(), Vec.new<f64>()]
+    for k in 0u64..2 { for i in 0..v.sizes[k] / 2 { rises[k].push(rise(i, v.sizes[k] / 2)) } }
+    let out = Vec.new<f32>()
+    let placed = false
+    let (skip, until): (u64, u64) = (0, 0)
+    for i in 3u64..all.len() {
+        v.block(all[i].data, strengths, rises, mut out)
+        let have = out.len() / 2
+        if have > FRAMES_MOST { fail bad("OGG: the sound is too long") }
+        if all[i].at < 0 { continue }
+        let at = all[i].at.to_u64()
+        // The first page may begin before the sound, the last one goes on after it.
+        if !placed { placed = true; if have > at && !all[i].last { skip = have - at } }
+        if all[i].last { until = std.num.min(at + skip, have) }
+    }
+    if until <= skip { fail bad("OGG: the file holds no sound") }
+    audio.Buffer { sample_rate: v.rate, samples: out.view_of()[skip * 2..until * 2].to_vec() }
+}

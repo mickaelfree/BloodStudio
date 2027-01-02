@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! `--count`: the numbers are those of the program, always the same, and
+//! counting changes nothing to what the program says.
+namespace vm
+
+priv fn counted(program: str) -> Outcome needs { Libm, std.sys.Clock } { execute_with(std.bytes.of_str(program), WHOLE, false, true) }
+
+priv fn rows_of(program: str) -> Count needs { Libm, std.sys.Clock } fails { Unread } { read_count(counted(program).counts)? }
+
+/// The row of a function, or an empty one.
+priv fn row(c: Count, name: str) -> Row {
+    for r in c.rows { if r.kind != "script" && r.name == name { return r.clone() } }
+    row_of("", "", "", 0, no_cost())
+}
+
+priv fn game_row(c: Count) -> Row { c.rows[0].clone() }
+
+test "a function counts what it runs, and what it calls apart" {
+    provide { std.sys.Host, Libm } {
+        // leaf: the addition and the return. top: three times a load of leaf, of
+        // its argument, the call; then the return.
+        let c = rows_of("local function leaf(x) return x + 1 end\nlocal function top(x)\n\tleaf(x)\n\tleaf(x)\n\tleaf(x)\nend\ntop(1)\ntop(2)\n")?
+        let leaf = row(c, "leaf")
+        let top = row(c, "top")
+        assert leaf.calls == 6 && leaf.own == 12 && leaf.game == 0
+        assert top.calls == 2 && top.own == 20 && top.game == 12
+        assert leaf.line == 1 && top.line == 2
+    }
+}
+
+test "a function that calls itself is not counted twice" {
+    provide { std.sys.Host, Libm } {
+        let c = rows_of("local function down(n) if n > 0 then return down(n - 1) end return 0 end\ndown(50)\n")?
+        let r = row(c, "down")
+        assert r.calls == 51 && r.game == 0
+        assert row(c, "(script)").game == r.own
+    }
+}
+
+test "errors, coroutines and callbacks of the library end their calls" {
+    provide { std.sys.Host, Libm } {
+        let c = rows_of("local function bad() error('x') end\nlocal function try() pcall(bad) end\nlocal function less(a, b) return a < b end\nlocal function work() for i = 1, 10 do coroutine.yield(i) end end\nlocal go = coroutine.wrap(work)\nfor i = 1, 5 do try() go() end\nlocal t = { 3, 1, 2 }\ntable.sort(t, less)\n")?
+        let less = row(c, "less")
+        assert row(c, "bad").calls == 5 && row(c, "try").game == row(c, "bad").own
+        assert row(c, "work").calls == 1 && less.calls >= 2
+        // Each instruction belongs to one function.
+        let sum: u64 = 0
+        for r in c.rows { if r.kind == "fonction" { sum += r.own } }
+        assert sum == game_row(c).own
+    }
+}
+
+test "names say where a function is" {
+    provide { std.sys.Host, Libm } {
+        let c = rows_of("local M = {}\nfunction M.run(list) for _, f in list do f() end end\nlocal function outer() local function inner() end inner() inner() end\nouter()\nM.run({ function() end })\nM.run({ function() end })\nlocal x = { go = function() end }\nx.go()\n")?
+        assert row(c, "M.run").calls == 2 && row(c, "outer > inner").calls == 2 && row(c, "go").calls == 1
+        assert row(c, "(sans nom)").line == 5 && row(c, "(sans nom) #2").line == 6
+    }
+}
+
+priv fn played_game(server: str) -> str {
+    let program = sim.program([], [sim.Script { name: "Main", path: "scripts/Main.server.luau", luau: server.clone() }], [], "")
+    sim.finish(program, "", [], 4.0)
+}
+
+priv fn existing_game(server: str) -> str {
+    let items: Vec<sim.Item> = [
+        sim.Item { id: 0, parent: -1, class_name: "ServerScriptService", name: "ServerScriptService", source: "", props: [] },
+        sim.Item { id: 1, parent: 0, class_name: "Script", name: "Main", source: server.clone(), props: [] },
+    ]
+    sim.finish(sim.existing(items), "", [], 4.0)
+}
+
+priv const LOOP: str = "local function burn()\n\tlocal x = 0\n\tfor i = 1, 160000 do x += i end\n\treturn x\nend\nwhile true do\n\tburn()\n\ttask.wait(0.5)\nend\n"
+
+test "a script that burns each image is seen, in both simulators" {
+    provide { std.sys.Host, Libm } {
+        for program in [played_game(LOOP), existing_game(LOOP)] {
+            let plain = execute(std.bytes.of_str(program), WHOLE, false)
+            let once = counted(program)
+            assert plain.code == 0 && plain.log == once.log && plain.updates == once.updates && plain.counts.is_empty()
+            assert once.counts == counted(program).counts
+            let c = read_count(once.counts)?
+            let burn = row(c, "burn")
+            assert c.images > 100 && burn.calls >= 8 && burn.line == 1 && burn.hot == 3
+            assert burn.worst >= 320000 && burn.worst < 320010 && burn.middle == burn.worst
+            assert row(c, "(script)").game == burn.own
+            assert told_count(c, 5).contains("TROP LOURD") && told_count(c, 5).contains("Main:1 burn")
+        }
+    }
+}
+
+// An image that only a function connected to Heartbeat asks for is an image too: nothing
+// else moves the clock there.
+test "what runs only on Heartbeat is counted image by image" {
+    provide { std.sys.Host, Libm } {
+        let c = read_count(counted(existing_game("local function beat()\n\tlocal x = 0\n\tfor i = 1, 1000 do x += i end\nend\ngame:GetService(\"RunService\").Heartbeat:Connect(beat)\n")).counts)?
+        let beat = row(c, "beat")
+        // Sixty calls in a second, thirty images: two in each.
+        assert beat.calls > 200 && beat.images > 100 && beat.middle > 4000 && beat.middle < 4100 && beat.worst < 6200
+    }
+}
+
+test "two versions: the biggest rise first, then what went down" {
+    provide { std.sys.Host, Libm } {
+        let old = rows_of("local function a() for i = 1, 10 do end end\nlocal function b() for i = 1, 500 do end end\nlocal function same() end\na() b() same()\n")?
+        let new = rows_of("local function same() end\nlocal function b() for i = 1, 20 do end end\nlocal function a() for i = 1, 90 do end end\nlocal function c() for i = 1, 30 do end end\na() b() c() same()\n")?
+        let lines = compared_counts(old, new, 9).lines()
+        assert lines[1].starts_with("+80  Main a :") && lines[2].contains("Main c, nouvelle")
+        assert lines[lines.len() - 1].starts_with("-480  Main b :")
+        for l in lines { assert !l.contains("Main same") }
+        assert compared_counts(old, old, 9).contains("Aucune fonction n'a changé.")
+    }
+}
+
+test "a count is read again as it was written, and nothing else is" {
+    provide { std.sys.Host, Libm } {
+        let words = counted(LOOP.replace("while true do", "for i = 1, 3 do").replace("task.wait(0.5)", "")).counts
+        assert count_text(read_count(words)?) == words
+        let refused = try { let _ = read_count(words.replace("count\t1", "count\t0"))?; false } catch { Unread { .. } => true }
+        assert refused
+    }
+}
+
+// More of them: blood test vm -k counting --release --engine native --seeds 0:400
+test "counting changes no answer of random programs" (seed: u64) {
+    provide { std.sys.Host, Libm } {
+        for i in 1..4u64 {
+            let program = sample(seed * 5 + i)
+            let short_ = Limits { seconds: 3, ..WHOLE }
+            let plain = execute(std.bytes.of_str(program), short_, false)
+            if plain.code == 124 { continue }
+            let once = execute_with(std.bytes.of_str(program), Limits { seconds: 30, ..WHOLE }, false, true)
+            assert plain.code == once.code && plain.log == once.log && plain.updates == once.updates
+        }
+    }
+}

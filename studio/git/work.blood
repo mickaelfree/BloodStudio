@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The files of the player: looking at them, and putting a version in their place.
+namespace git
+
+/// What is at a path of the work folder, seen as a version would keep it.
+/// `plain` is the number of its very bytes, before any change of line ends.
+priv enum Seen { None, Folder, Other, Leaf { leaf: Leaf, stamp: Stamp, plain: Id, body: Vec<u8> } }
+
+/// What is at `path`, from the top. Behind a link there is nothing, as for Git.
+priv fn see(r: Repo, mut eyes: Eyes, path: str, before: Option<Leaf>) -> Seen needs { std.sys.Fs } fails { Stop } {
+    if !real_parents(r, path)? { return .None }
+    see_at(r, mut eyes, "${r.top}/$path", path, before)?
+}
+
+/// Whether every folder above `path` is missing or a true folder.
+priv fn real_parents(r: Repo, path: str) -> bool needs { std.sys.Fs } fails { Stop } {
+    let dir = r.top.clone()
+    let parts = path.split("/")
+    for i in 0..parts.len() - 1 {
+        dir = "$dir/${parts[i]}"
+        match look(dir)? { .Some(s) => if !(s.kind is .Dir) { return false }, .None => return true }
+    }
+    true
+}
+
+/// The file at `real`, with the rules of `path`.
+priv fn see_at(r: Repo, mut eyes: Eyes, real: str, path: str, before: Option<Leaf>) -> Seen needs { std.sys.Fs } fails { Stop } {
+    let s = look(real)? ?? return .None
+    if s.kind is .Dir { return .Folder }
+    if s.kind is .Other { return .Other }
+    if s.kind is .Symlink {
+        let to = std.bytes.of_str(std.sys.Fs.read_link(real) catch { e => fail disk(e) })
+        let id = id_of_thing(.Blob, to)
+        return .Leaf { leaf: Leaf { mode: LINK, id }, stamp: stamp_of(r, s), plain: id, body: to }
+    }
+    eyes.learn(r, path)?
+    let way = way_of(eyes.ways, r.config, path)?
+    // Read until it holds still: a file that changes under us is never half kept.
+    for _ in 0..5 {
+        let raw = bytes_of(real)?
+        let after = look(real)? ?? return .None
+        if after != s { s = after; continue }
+        let plain = id_of_thing(.Blob, raw)
+        let mode = if s.mode & 0o100 != 0 { PROGRAM } else { FILE }
+        if !r.config.on("core.filemode", true) { mode = if before is .Some(b) && b.mode != LINK { b.mode } else { FILE } }
+        let kept = way.ends == Ends.Auto && has_crlf(raw) && before is .Some(b) && b.mode != LINK && { let old = r.store.get(b.id)?.body; has_crlf(old) && !binary(old) }
+        let body = inward(way, raw, kept)
+        return .Leaf { leaf: Leaf { mode, id: id_of_thing(.Blob, body) }, stamp: stamp_of(r, s), plain, body }
+    }
+    fail stop("busy", "$path change sans arrêt. Recommencez.")
+}
+
+/// Whether the index already knows this file, without reading it.
+priv fn still(r: Repo, x: Index, row: Row) -> bool needs { std.sys.Fs } fails { Stop } {
+    if row.trusted { return true }
+    // A stamp of the second of the index, or younger, proves nothing.
+    if row.stamp == NO_STAMP || row.stamp.mtime >> 32 >= x.at || !real_parents(r, row.path)? { return false }
+    let real = "${r.top}/${row.path}"
+    look(real)? is .Some(s) && !(s.kind is .Dir) && (s.kind is .Symlink) == (row.leaf.mode == LINK)
+        && (row.leaf.mode == LINK || (s.mode & 0o100 != 0) == (row.leaf.mode == PROGRAM)) && same_file(stamp_of(r, s), row.stamp)
+}
+
+priv fn inside(path: str, folder: str) -> bool { folder.is_empty() || path == folder || path.starts_with("$folder/") }
+
+/// The files under `path` that the index does not know and that no rule hides.
+priv fn strangers(r: Repo, mut eyes: Eyes, x: Index, path: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+    if !path.is_empty() {
+        if !real_parents(r, path)? { return }
+        let s = look("${r.top}/$path")? ?? return
+        let parts = path.split("/")
+        let above = ""
+        for p in parts {
+            above = if above.is_empty() { p.clone() } else { "$above/$p" }
+            eyes.learn(r, above)?
+            if eyes.ignore.ignores(above, above != path || s.kind is .Dir) { return }
+            if above != path && there("${r.top}/$above/.git")? { eyes.others.push(above.clone()); return }
+        }
+        if !(s.kind is .Dir) {
+            if (s.kind is .File | .Symlink) && x.find(path) is .None { out.push(path.clone()) }
+            return
+        }
+    }
+    walk(r, mut eyes, x, path, mut out)?
+}
+
+priv fn walk(r: Repo, mut eyes: Eyes, x: Index, dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+    let all = entries(if dir.is_empty() { r.top.clone() } else { "${r.top}/$dir" })?
+    if !dir.is_empty() { for e in all { if e.name == ".git" { eyes.others.push(dir.clone()); return } } }
+    for e in all {
+        if e.name == ".git" { continue }
+        let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+        eyes.learn(r, path)?
+        if eyes.ignore.ignores(path, e.kind is .Dir) { continue }
+        if e.kind is .Dir { walk(r, mut eyes, x, path, mut out)?; continue }
+        if (e.kind is .File | .Symlink) && x.find(path) is .None { out.push(path) }
+    }
+}
+
+/// One line of `git status`: what the next version changes, and what the disk changes. A point is nothing.
+pub struct News { path: str, staged: str, work: str }
+
+priv fn letter(old: Option<Leaf>, new: Option<Leaf>) -> str {
+    match (old, new) {
+        (.None, .None) => ".",
+        (.None, .Some(_)) => "A",
+        (.Some(_), .None) => "D",
+        (.Some(a), .Some(b)) => if a == b { "." } else if (a.mode == LINK) != (b.mode == LINK) { "T" } else { "M" },
+    }
+}
+
+/// The tree of HEAD, `.None` before the first version.
+priv fn head_tree(r: Repo) -> Option<Id> needs { std.sys.Fs } fails { Stop } {
+    if r.head()? is .Some(id) { .Some(r.commit(id)?.tree) } else { .None }
+}
+
+priv fn head_lines(r: Repo) -> Vec<Line> needs { std.sys.Fs } fails { Stop } { if head_tree(r)? is .Some(t) { lines_of(r.store, t)? } else { [] } }
+
+/// Everything that is not in HEAD, sorted by path.
+pub fn news(r: Repo, mut eyes: Eyes, x: Index) -> Vec<News> needs { std.sys.Fs } fails { Stop } {
+    let out = Vec.new<News>()
+    let was = Map.new<str, Leaf>()
+    for l in head_lines(r)? {
+        was.insert(l.path.clone(), l.leaf)
+        if x.find(l.path) is .None { out.push(News { path: l.path.clone(), staged: "D", work: "." }) }
+    }
+    for row in x.rows {
+        let staged = letter(was.lookup(row.path), .Some(row.leaf))
+        let work = if still(r, x, row)? { "." } else {
+            match see(r, mut eyes, row.path, .Some(row.leaf))? { .Leaf { leaf, .. } => letter(.Some(row.leaf), .Some(leaf)), _ => "D" }
+        }
+        if staged != "." || work != "." { out.push(News { path: row.path.clone(), staged, work }) }
+    }
+    let new = Vec.new<str>()
+    strangers(r, mut eyes, x, "", mut new)?
+    for path in new { out.push(News { path: path.clone(), staged: "?", work: "?" }) }
+    for dir in eyes.others { out.push(News { path: "$dir/", staged: "?", work: "?" }) }
+    out.sort_by { (a: News, b: News) -> std.Ordering => a.path.cmp(b.path) }
+    out
+}
+
+/// Put in the index what these paths hold now: changed, new and removed files.
+/// The index and the objects are still in memory.
+priv fn take(mut r: Repo, mut eyes: Eyes, mut x: Index, paths: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+    let changed = Map.new<str, Option<Row>>()
+    for path in paths {
+        for row in x.rows {
+            if !inside(row.path, path) || still(r, x, row)? { continue }
+            match see(r, mut eyes, row.path, .Some(row.leaf))? {
+                .Leaf { leaf, stamp, body, .. } => {
+                    let _ = r.store.add(.Blob, body)?
+                    changed.insert(row.path.clone(), .Some(Row { path: row.path.clone(), leaf, stamp, trusted: false }))
+                },
+                _ => changed.insert(row.path.clone(), .None),
+            }
+        }
+        let new = Vec.new<str>()
+        strangers(r, mut eyes, x, path, mut new)?
+        if !eyes.others.is_empty() { fail stop("not_covered", "${eyes.others[0]} est un autre dépôt Git : ce n’est pas couvert.") }
+        for one in new {
+            for part in one.split("/") { if !safe_part(part) { fail stop("refused", "Nom de fichier refusé : $one") } }
+            if see(r, mut eyes, one, .None)? is .Leaf { leaf, stamp, body, .. } {
+                let _ = r.store.add(.Blob, body.clone())?
+                changed.insert(one.clone(), .Some(Row { path: one.clone(), leaf, stamp, trusted: false }))
+            }
+        }
+    }
+    x.merge(changed)
+}
+
+// ---- putting a version in place
+
+priv fn dirty(path: str) -> Stop { stop("dirty", path) }
+
+/// What one path must go through. `stamp` is that of a file already in place.
+priv struct Move { path: str, old: Option<Leaf>, new: Option<Leaf>, done: bool, stamp: Stamp }
+
+/// Compare every path first: nothing is touched unless everything can be done.
+/// A path that already holds what it must hold is done: a killed program left it.
+priv fn plan_moves(r: Repo, mut eyes: Eyes, x: Index, all: Vec<Change>) -> Vec<Move> needs { std.sys.Fs } fails { Stop } {
+    let out = Vec.new<Move>()
+    let gone = Set.new<str>()
+    for c in all { if c.new is .None { let _ = gone.insert(c.path.clone()) } }
+    let home = (look(r.common)? ?? fail broken("le dépôt manque")).dev
+    for c in all {
+        let listed = x.leaf(c.path)
+        if listed != c.old && listed != c.new { fail dirty(c.path) }
+        let dir = r.top.clone()
+        let parts = c.path.split("/")
+        let above = ""
+        for i in 0..parts.len() - 1 {
+            dir = "$dir/${parts[i]}"
+            above = if above.is_empty() { parts[i].clone() } else { "$above/${parts[i]}" }
+            match look(dir)? {
+                .Some(s) if s.kind is .Dir => if s.dev != home { fail stop("not_covered", "$above est sur un autre disque que le dépôt.") },
+                // A file that leaves makes room for a folder. One that is already
+                // there holds no file to remove: it answers for itself.
+                .Some(_) => { if c.new is .Some(_) && !gone.contains(above) { fail dirty(c.path) }; break },
+                .None => break,
+            }
+        }
+        let found = NO_STAMP
+        let done = match see(r, mut eyes, c.path, c.old)? {
+            // The player removed it, and the other side changed it.
+            .None => if c.old is .Some(_) && c.new is .Some(_) { fail dirty(c.path) } else { c.new is .None },
+            .Other => fail dirty(c.path),
+            .Folder => {
+                if c.new is .Some(_) && (c.old is .Some(_) || !leaves(r, c.path, gone)?) { fail dirty(c.path) }
+                c.new is .None
+            },
+            .Leaf { leaf, plain, stamp, .. } => {
+                found = stamp
+                let (ours, next) = (is_leaf(c.old, leaf, plain), is_leaf(c.new, leaf, plain))
+                if !ours && !next { fail dirty(c.path) }
+                next
+            },
+        }
+        out.push(Move { path: c.path.clone(), old: c.old, new: c.new, done, stamp: found })
+    }
+    out
+}
+
+priv fn is_leaf(want: Option<Leaf>, leaf: Leaf, plain: Id) -> bool { want is .Some(w) && w.mode == leaf.mode && (w.id == leaf.id || w.id == plain) }
+
+/// Whether a folder holds only files that leave.
+priv fn leaves(r: Repo, dir: str, gone: Set<str>) -> bool needs { std.sys.Fs } fails { Stop } {
+    for e in entries("${r.top}/$dir")? {
+        let path = "$dir/${e.name}"
+        if !(if e.kind is .Dir { leaves(r, path, gone)? } else { gone.contains(path) }) { return false }
+    }
+    true
+}
+
+/// The files of a version take the place of those of another. What is replaced
+/// was compared just before, and is compared again once it is out of the way:
+/// a file saved in between goes back where it was.
+priv fn put_in_place(r: Repo, mut eyes: Eyes, mut x: Index, all: Vec<Change>) needs { std.sys.Fs, std.sys.Env, Step } fails { Stop } {
+    let moves = plan_moves(r, mut eyes, x, all)?
+    let after = ways_after(r, all)?
+    let room = "${r.common}/bloodstudio-room"
+    make_dirs(room)?
+    sweep_room(r, room)?
+    let left: u64 = 0
+    for m in moves { if !m.done { left += 1 } }
+    if left > 0 { try_room(room)? }
+    // Everything is on the disk, beside the files, before one of them moves.
+    for i in 0..moves.len() {
+        let m = moves[i]
+        if m.done { continue }
+        let .Some(new) = m.new else { continue }
+        let t = r.store.get(new.id)?
+        if t.kind != Kind.Blob { fail broken("${new.id.hex()} n’est pas un fichier") }
+        let own = "$room/new-$i"
+        if new.mode == LINK {
+            if !r.config.on("core.symlinks", true) { fail uncovered("a des liens, et ce disque n’en a pas") }
+            let to = std.text.from_utf8_slice(t.body) catch { std.Malformed { .. } => fail uncovered("a un lien qui n’est pas en UTF-8") }
+            Step.go("symlink $own")?
+            std.sys.Fs.symlink(to, own) catch { e => fail disk(e) }
+        } else {
+            if !same_outward(way_of(after, r.config, m.path)?, t.body) { fail stop("not_covered", "${m.path} doit recevoir des fins de ligne Windows : ce n’est pas couvert.") }
+            write_own("$room/making", t.body, if new.mode == PROGRAM { 0o777 } else { 0 })?
+            rename("$room/making", own)?
+        }
+    }
+    let changed = Map.new<str, Option<Row>>()
+    // Files that leave first: they make room for folders, and folders for files.
+    for i in 0..moves.len() { if !moves[i].done && moves[i].new is .None { step_aside(r, mut eyes, moves[i], "$room/old-$i")? } }
+    for m in moves { if m.new is .None { changed.insert(m.path.clone(), .None); drop_empty(r, m.path)? } }
+    for i in 0..moves.len() {
+        let m = moves[i]
+        let .Some(new) = m.new else { continue }
+        let real = "${r.top}/${m.path}"
+        let stamp = m.stamp
+        if !m.done {
+            let made = look("$room/new-$i")? ?? fail broken("$room a été vidé")
+            make_dirs(std.path.parent(real) ?? r.top)?
+            if !real_parents(r, m.path)? { fail dirty(m.path) }
+            if is_dir(real)? { drop_dirs(real)? }
+            if m.old is .None {
+                if !link("$room/new-$i", real)? { fail dirty(m.path) }
+            } else {
+                swap("$room/new-$i", real)?
+                if !judged(r, mut eyes, m, "$room/new-$i")? {
+                    // The player saved this file a moment ago: give it back.
+                    swap("$room/new-$i", real)?
+                    fail dirty(m.path)
+                }
+            }
+            // If the player has already saved over it, the index must not call it known.
+            stamp = if look(real)? is .Some(s) && s.inode == made.inode && s.modified == made.modified && s.len == made.len { stamp_of(r, s) } else { NO_STAMP }
+        }
+        changed.insert(m.path.clone(), .Some(Row { path: m.path.clone(), leaf: new, stamp, trusted: false }))
+    }
+    // The files are on the disk before the index and the branch say so: if the
+    // power goes off, an old file must not look like a change of the player.
+    let dirs = Set.new<str>()
+    for m in moves {
+        let _ = dirs.insert(r.top.clone())
+        let dir = r.top.clone()
+        for part in (std.path.parent(m.path) ?? "").split("/") { if !part.is_empty() { dir = "$dir/$part"; let _ = dirs.insert(dir.clone()) } }
+    }
+    for dir in dirs.items_view() { if is_dir(dir)? { sync_dir(dir)? } }
+    x.merge(changed)
+    write_index(r, mut eyes, mut x)?
+    sweep_room(r, room)?
+}
+
+/// Whether the file at `real` is still the one the plan allowed to replace.
+priv fn judged(r: Repo, mut eyes: Eyes, m: Move, real: str) -> bool needs { std.sys.Fs } fails { Stop } {
+    see_at(r, mut eyes, real, m.path, m.old)? is .Leaf { leaf, plain, .. } && is_leaf(m.old, leaf, plain)
+}
+
+priv fn step_aside(r: Repo, mut eyes: Eyes, m: Move, own: str) needs { std.sys.Fs, Step } fails { Stop } {
+    let real = "${r.top}/${m.path}"
+    if !real_parents(r, m.path)? { fail dirty(m.path) }
+    rename(real, own)?
+    if judged(r, mut eyes, m, own)? { return }
+    let back = link(own, real)?
+    fail if back { dirty(m.path) } else { stop("busy", "${m.path} change sans arrêt. Votre fichier est gardé dans $own.") }
+}
+
+/// Remove the folders that a file left empty, never the top.
+priv fn drop_empty(r: Repo, path: str) needs { std.sys.Fs, Step } fails { Stop } {
+    let dir = std.path.parent(path) ?? ""
+    while !dir.is_empty() && dir != "." {
+        let real = "${r.top}/$dir"
+        if !is_dir(real)? { return }
+        let held = std.sys.Fs.list_lossless(real) catch { e => fail disk(e) }
+        if !held.entries.is_empty() || !held.invalid.is_empty() { return }
+        drop_path(real)?
+        dir = std.path.parent(dir) ?? ""
+    }
+}
+
+/// Remove folders that hold no file.
+priv fn drop_dirs(real: str) needs { std.sys.Fs, Step } fails { Stop } {
+    for e in entries(real)? { if !(e.kind is .Dir) { fail dirty("$real/${e.name}") }; drop_dirs("$real/${e.name}")? }
+    drop_path(real)?
+}
+
+/// Empty the room of what a finished or killed program left there. What no
+/// version holds is a file the player saved at the wrong moment: it stays, as `garde-`.
+priv fn sweep_room(r: Repo, room: str) needs { std.sys.Fs, Step } fails { Stop } {
+    for e in entries(room)? {
+        let own = "$room/${e.name}"
+        if e.name.starts_with("garde-") { continue }
+        if e.name.starts_with("making") { drop_path(own)?; continue }
+        let raw = if e.kind is .Symlink { std.bytes.of_str(std.sys.Fs.read_link(own) catch { e => fail disk(e) }) } else { bytes_of(own)? }
+        let id = id_of_thing(.Blob, raw)
+        if r.store.has(id)? { drop_path(own)? } else { rename(own, "$room/garde-${id.hex()}")? }
+    }
+}
+
+/// Some disks cannot swap two files in one go: better to know before.
+priv fn try_room(room: str) needs { std.sys.Fs, Step } fails { Stop } {
+    let (a, b, c) = ("$room/making-a", "$room/making-b", "$room/making-c")
+    write_own(a, [], 0)?
+    write_own(b, [], 0)?
+    try { swap(a, b)?; let _ = link(a, c)? } catch {
+        Stop { code, why } => fail if code == "disk" { stop("not_covered", "Ce disque ne sait pas échanger deux fichiers : $why") } else { stop(code, why) },
+    }
+    for one in [a, b, c] { drop_path(one)? }
+}

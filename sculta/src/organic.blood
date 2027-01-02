@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Soft shapes: surfaces made smoother, cuts that melt into each other, and a
+// clean skin from a distance field. After Sculta 0.6.0 (MIT, wrong-nebula and
+// its contributors); the skin is a dual surface with one point for each sheet.
+namespace scultab
+
+/// Catmull-Clark. A side that turns by more than `crease` degrees stays sharp;
+/// 0: all of them melt.
+pub fn soften(m: Mesh, levels: u64, crease: f64, seams: bool) -> Mesh fails { Wrong } {
+    let out = Mesh { ..m.clone() }
+    out.uvs.clear()
+    out.normals.clear()
+    out.loose = true
+    for _ in 0u64..levels {
+        let corners = 0u64
+        for f in out.faces { corners += f.len() }
+        if corners > 200000 { fail no("subsurf would make $corners faces: use less levels or a simpler shape") }
+        out = soften_once(out, crease, seams)
+    }
+    out
+}
+
+priv fn soften_once(m: Mesh, crease: f64, seams: bool) -> Mesh {
+    let n = m.points.len()
+    let out = Mesh { ..m.clone() }
+    out.faces.clear()
+    out.look_of.clear()
+    let looked = m.look_of.len() == m.faces.len()
+    let mids = Vec.with_capacity<V>(m.faces.len())
+    let normals = Vec.with_capacity<V>(m.faces.len())
+    let (face_sum, side_sum, edge_sum) = (Vec.filled<V>(n, V {}), Vec.filled<V>(n, V {}), Vec.filled<V>(n, V {}))
+    let (face_n, side_n, edge_n) = (Vec.filled<u64>(n, 0), Vec.filled<u64>(n, 0), Vec.filled<u64>(n, 0))
+    let number = Map.new<u64,u64>()
+    // The two ends, the faces, and how many of them.
+    let sides = Vec.new<(u64,u64,u64,u64,u64)>()
+    for i in 0u64..m.faces.len() {
+        let f = m.faces[i]
+        let c = V {}
+        for id in f { c = c.add(m.points[id]) }
+        c = c.mul(1.0 / f.len().to_f64())
+        mids.push(c)
+        normals.push(newell(m.points, f).unit())
+        for j in 0u64..f.len() {
+            face_sum[f[j]] = face_sum[f[j]].add(c)
+            face_n[f[j]] += 1
+            let (a, b) = (f[j], f[(j + 1) % f.len()])
+            let key = pair_key(a, b)
+            if number.lookup(key) is .Some(k) { sides[k].3 = i; sides[k].4 += 1 } else { number.insert(key, sides.len()); sides.push((a, b, i, i, 1)) }
+        }
+    }
+    let limit = if crease > 0.0 { (crease * std.f64.PI / 180.0).cos() } else { -2.0 }
+    let soft = (20.0 * std.f64.PI / 180.0).cos()
+    let middle = Vec.with_capacity<V>(sides.len())
+    for (a, b, f, g, count) in sides {
+        let mid = m.points[a].add(m.points[b]).mul(0.5)
+        let hard = count != 2
+        if !hard && crease > 0.0 {
+            let d = normals[f].dot(normals[g])
+            hard = d < limit
+            if !hard && seams && d < soft {
+                hard = true
+            }
+        }
+        middle.push(if hard { mid } else { mid.mul(0.5).add(mids[f].add(mids[g]).mul(0.25)) })
+        for id in [a, b] {
+            side_sum[id] = side_sum[id].add(mid)
+            side_n[id] += 1
+            if hard { edge_sum[id] = edge_sum[id].add(mid); edge_n[id] += 1 }
+        }
+    }
+    for i in 0u64..n {
+        let p = m.points[i]
+        out.points[i] = if edge_n[i] > 2 || face_n[i] == 0 { p }
+            else if edge_n[i] == 2 { edge_sum[i].mul(0.25).add(p.mul(0.5)) }
+            else if edge_n[i] == 1 { edge_sum[i].add(p).mul(0.5) }
+            else if side_n[i] == face_n[i] { let k = face_n[i].to_f64(); face_sum[i].add(side_sum[i].mul(2.0)).mul(1.0 / (k * k)).add(p.mul((k - 3.0) / k)) }
+            else { p }
+    }
+    let heart_at = out.points.len()
+    for c in mids { out.points.push(c) }
+    let side_at = out.points.len()
+    for c in middle { out.points.push(c) }
+    for i in 0u64..m.faces.len() {
+        let f = m.faces[i]
+        for j in 0u64..f.len() {
+            let after = number.lookup(pair_key(f[j], f[(j + 1) % f.len()])) ?? 0
+            let before = number.lookup(pair_key(f[(j + f.len() - 1) % f.len()], f[j])) ?? 0
+            out.faces.push([f[j], side_at + after, heart_at + i, side_at + before])
+            if looked { out.look_of.push(m.look_of[i]) }
+        }
+    }
+    out
+}
+
+// --- Distance fields -----------------------------------------------------
+
+priv struct Field { nx: u64, ny: u64, nz: u64, o: V, h: f64, d: Vec<f64>, who: Vec<u64> }
+
+// Each place asks those before it, in the eight ways through the grid, if their
+// triangle is nearer than its own (after Bridson, Fluid Simulation for Computer
+// Graphics). `d` holds squares here. Out of the box `lo` `hi`, where nothing
+// melts, only the cells around the surface are worked out.
+priv fn Field.carry(mut f: Field, m: Mesh, lo: V, hi: V) {
+    let (nx, ny, nz) = (f.nx, f.ny, f.nz)
+    let most = f.d[0]
+    for d in f.d { most = most.max(d) }
+    let few = (f.h * f.h * 4.0).min(most)
+    for way in 0u64..8 {
+        let (bx, by, bz) = (way & 1 == 1, way & 2 == 2, way & 4 == 4)
+        let (sx, sy, sz) = (if bx { 1i64 } else { -1 }, if by { nx.to_i64() } else { -nx.to_i64() }, if bz { (nx * ny).to_i64() } else { -(nx * ny).to_i64() })
+        let asked = [(sx, f.h), (sy, f.h), (sz, f.h), (sx + sy, f.h * 1.4142135623730951), (sx + sz, f.h * 1.4142135623730951), (sy + sz, f.h * 1.4142135623730951), (sx + sy + sz, f.h * 1.7320508075688772)]
+        for kz in 1u64..nz { for ky in 1u64..ny { for kx in 1u64..nx {
+            let (x, y, z) = (if bx { nx - 1 - kx } else { kx }, if by { ny - 1 - ky } else { ky }, if bz { nz - 1 - kz } else { kz })
+            let i = (z * ny + y) * nx + x
+            let (fx, fy, fz) = (x.to_f64(), y.to_f64(), z.to_f64())
+            let end = if fx < lo.x || fy < lo.y || fz < lo.z || fx > hi.x || fy > hi.y || fz > hi.z { few } else { most }
+            for (step, far) in asked {
+                let j = (i.to_i64() + step).to_u64()
+                if f.d[j] >= end || f.who[j] == f.who[i] && f.d[i] < most { continue }
+                // Its triangle is at least this far from here.
+                let low = f.d[j].sqrt() - far
+                if low > 0.0 && low * low >= f.d[i] { continue }
+                let p = f.o.add(v(x.to_f64(), y.to_f64(), z.to_f64()).mul(f.h))
+                let t = m.faces[f.who[j]]
+                let g = p.sub(nearest_on(p, m.points[t[0]], m.points[t[1]], m.points[t[2]]))
+                let d = g.dot(g)
+                if d < f.d[i] { f.d[i] = d; f.who[i] = f.who[j] }
+            }
+        } } }
+    }
+}
+
+// Distances up to `band` around a closed shape, below 0 inside.
+priv fn field_of(m: Mesh, o: V, h: f64, nx: u64, ny: u64, nz: u64, band: f64, near: (V, V)) -> Field {
+    let f = Field { nx, ny, nz, o, h, d: Vec.filled<f64>(nx * ny * nz, band * band), who: Vec.filled<u64>(nx * ny * nz, 0) }
+    let hits = Vec.new<Vec<f64>>()
+    for _ in 0u64..ny * nz { hits.push([]) }
+    for t in 0u64..m.faces.len() {
+        let (a, b, c) = (m.points[m.faces[t][0]], m.points[m.faces[t][1]], m.points[m.faces[t][2]])
+        let lo = glb_min(a, glb_min(b, c)).sub(o).mul(1.0 / h)
+        let hi = glb_max(a, glb_max(b, c)).sub(o).mul(1.0 / h)
+        // Exact close to the triangle; the sweeps below carry it farther.
+        let r = (band / h).min(1.0)
+        let (x0, x1) = ((lo.x - r).ceil().max(0.0).to_u64(), (hi.x + r).floor().clamp(0.0, (nx - 1).to_f64()).to_u64())
+        let (y0, y1) = ((lo.y - r).ceil().max(0.0).to_u64(), (hi.y + r).floor().clamp(0.0, (ny - 1).to_f64()).to_u64())
+        let (z0, z1) = ((lo.z - r).ceil().max(0.0).to_u64(), (hi.z + r).floor().clamp(0.0, (nz - 1).to_f64()).to_u64())
+        let n = b.sub(a).cross(c.sub(a)).unit()
+        for z in z0..=z1 { for y in y0..=y1 {
+            let row = (z * ny + y) * nx
+            for x in x0..=x1 {
+                let p = o.add(v(x.to_f64(), y.to_f64(), z.to_f64()).mul(h))
+                let off = p.sub(a).dot(n)
+                if off * off >= f.d[row + x] { continue }
+                let g = p.sub(nearest_on(p, a, b, c))
+                let d = g.dot(g)
+                if d < f.d[row + x] { f.d[row + x] = d; f.who[row + x] = t }
+            }
+        } }
+        // Where the lines along x go through this triangle. They are moved a
+        // little so that none meets a side.
+        let (ey, ez) = (1.137e-6f64, 2.713e-6f64)
+        for z in lo.z.ceil().max(0.0).to_u64()..=hi.z.ceil().clamp(0.0, (nz - 1).to_f64()).to_u64() { for y in lo.y.ceil().max(0.0).to_u64()..=hi.y.ceil().clamp(0.0, (ny - 1).to_f64()).to_u64() {
+            let q = v(o.y + (y.to_f64() - ey) * h, o.z + (z.to_f64() - ez) * h, 0.0)
+            let (p0, p1, p2) = (v(a.y, a.z, 0.0), v(b.y, b.z, 0.0), v(c.y, c.z, 0.0))
+            let (u, w, s) = (orient2(p1, p2, q), orient2(p2, p0, q), orient2(p0, p1, q))
+            if !((u > 0.0) == (w > 0.0) && (w > 0.0) == (s > 0.0)) || u + w + s == 0.0 { continue }
+            hits[z * ny + y].push((a.x * u + b.x * w + c.x * s) / (u + w + s))
+        } }
+    }
+    if band > h { f.carry(m, near.0.sub(o).mul(1.0 / h), near.1.sub(o).mul(1.0 / h)) }
+    for z in 0u64..nz { for y in 0u64..ny {
+        let line = hits[z * ny + y].clone()
+        line.sort()
+        let (k, inside) = (0u64, false)
+        for x in 0u64..nx {
+            let at = o.x + x.to_f64() * h
+            while k < line.len() && line[k] < at { k += 1; inside = !inside }
+            let i = (z * ny + y) * nx + x
+            f.d[i] = f.d[i].sqrt() * (if inside { -1.0 } else { 1.0 })
+        }
+    } }
+    f
+}
+
+// The two ends of the 12 sides of a cell; corner = x + 2 y + 4 z.
+priv const SIDES: [(u64, u64); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+// Corners of the 6 faces in order, and the side after each of them.
+priv const WALLS: [([u64; 4], [u64; 4]); 6] = [([0, 1, 3, 2], [0, 5, 1, 4]), ([4, 5, 7, 6], [2, 7, 3, 6]), ([0, 1, 5, 4], [0, 9, 2, 8]), ([2, 3, 7, 6], [1, 11, 3, 10]), ([0, 2, 6, 4], [4, 10, 6, 8]), ([1, 3, 7, 5], [5, 11, 7, 9])]
+
+// The surface where the field is 0. `looks`: what each place is made of.
+priv fn skin_of(f: Field, looks: Vec<u64>, normals: [V]) -> Mesh {
+    let (nx, ny) = (f.nx, f.ny)
+    let m = Mesh { loose: true }
+    // Point of each side of each cell that has some.
+    let cells = Map.new<u64,[u64; 12]>()
+    for z in 0u64..f.nz - 1 { for y in 0u64..ny - 1 { for x in 0u64..nx - 1 {
+        let base = (z * ny + y) * nx + x
+        let first = f.d[base] < 0.0
+        if (f.d[base + 1] < 0.0) == first && (f.d[base + nx] < 0.0) == first && (f.d[base + nx + 1] < 0.0) == first {
+            let up = base + nx * ny
+            if (f.d[up] < 0.0) == first && (f.d[up + 1] < 0.0) == first && (f.d[up + nx] < 0.0) == first && (f.d[up + nx + 1] < 0.0) == first { continue }
+        }
+        let d = [0.0f64; 8]
+        for c in 0u64..8 { d[c] = f.d[base + (c & 1) + ((c >> 1) & 1) * nx + ((c >> 2) & 1) * nx * ny] }
+        // Sides that belong to the same sheet.
+        let root = [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        for (c, s) in WALLS {
+            let on = Vec.new<u64>()
+            for j in 0u64..4 { if (d[c[j]] < 0.0) != (d[c[(j + 1) % 4]] < 0.0) { on.push(j) } }
+            if on.len() == 2 { join(mut root, s[on[0]], s[on[1]]) }
+            if on.len() == 4 { for j in 0u64..4 { if d[c[j]] < 0.0 { join(mut root, s[(j + 3) % 4], s[j]) } } }
+        }
+        let here = [std.u64.MAX; 12]
+        let (sum, count, id) = ([V {}; 12], [0u64; 12], [std.u64.MAX; 12])
+        let (met, looks_at) = ([V {}; 12], [V {}; 12])
+        for s in 0u64..12 {
+            let (a, b) = SIDES[s]
+            if (d[a] < 0.0) == (d[b] < 0.0) { continue }
+            let t = d[a] / (d[a] - d[b])
+            let (p, q) = (v((a & 1).to_f64(), ((a >> 1) & 1).to_f64(), ((a >> 2) & 1).to_f64()), v((b & 1).to_f64(), ((b >> 1) & 1).to_f64(), ((b >> 2) & 1).to_f64()))
+            let r = top_of(root, s)
+            met[s] = p.add(q.sub(p).mul(t))
+            let (i, j) = (base + (a & 1) + ((a >> 1) & 1) * nx + ((a >> 2) & 1) * nx * ny, base + (b & 1) + ((b >> 1) & 1) * nx + ((b >> 2) & 1) * nx * ny)
+            looks_at[s] = if normals.len() > 0 { normals[f.who[if d[a].abs() < d[b].abs() { i } else { j }]] } else { f.slope(i).mul(1.0 - t).add(f.slope(j).mul(t)).unit() }
+            sum[r] = sum[r].add(met[s])
+            count[r] += 1
+        }
+        for s in 0u64..12 { if count[s] > 0 {
+            id[s] = m.points.len()
+            let mid = sum[s].mul(1.0 / count[s].to_f64())
+            m.points.push(f.o.add(v(x.to_f64(), y.to_f64(), z.to_f64()).add(sharp_at(mid, met, looks_at, root, s)).mul(f.h)))
+        } }
+        for s in 0u64..12 { let (a, b) = SIDES[s]; if (d[a] < 0.0) != (d[b] < 0.0) { here[s] = id[top_of(root, s)] } }
+        cells.insert(base, here)
+    } } }
+    // Each side of the grid that changes of side has four cells around it.
+    for z in 1u64..f.nz - 1 { for y in 1u64..ny - 1 { for x in 1u64..nx - 1 {
+        let i = (z * ny + y) * nx + x
+        let inside = f.d[i] < 0.0
+        for (step, sides) in [
+            (1u64, [(i - nx - nx * ny, 3u64), (i - nx * ny, 2u64), (i, 0u64), (i - nx, 1u64)]),
+            (nx, [(i - 1 - nx * ny, 7u64), (i - 1, 5u64), (i, 4u64), (i - nx * ny, 6u64)]),
+            (nx * ny, [(i - 1 - nx, 11u64), (i - nx, 10u64), (i, 8u64), (i - 1, 9u64)])] {
+            if (f.d[i + step] < 0.0) == inside { continue }
+            let ring = Vec.new<u64>()
+            for (cell, s) in sides { let at = cells.lookup(cell) ?? continue; if at[s] != std.u64.MAX && !ring.contains(at[s]) { ring.push(at[s]) } }
+            if ring.len() < 3 { continue }
+            if !inside { ring.reverse() }
+            m.face(move ring, "skin")
+            if !looks.is_empty() { m.look_of.push(looks[if inside { i } else { i + step }]) }
+        }
+    } } }
+    m
+}
+// The way the field grows.
+priv fn Field.slope(f: Field, i: u64) -> V {
+    let (a, b) = (f.nx, f.nx * f.ny)
+    v(f.d[i + 1] - f.d[i - 1], f.d[i + a] - f.d[i - a], f.d[i + b] - f.d[i - b])
+}
+// The place of a cell that lies on all its planes: sides and corners stay
+// sharp. Where nothing decides, the middle of the crossings.
+priv fn sharp_at(mid: V, met: [V; 12], n: [V; 12], root: [u64; 12], sheet: u64) -> V {
+    let (a, b, c, d, e, f) = (0.02f64, 0.0f64, 0.0f64, 0.02f64, 0.0f64, 0.02f64)
+    let r = V {}
+    for s in 0u64..12 {
+        let k = n[s]
+        if k.norm() < 0.5 || top_of(root, s) != sheet { continue }
+        a += k.x * k.x; b += k.x * k.y; c += k.x * k.z; d += k.y * k.y; e += k.y * k.z; f += k.z * k.z
+        r = r.add(k.mul(k.dot(met[s].sub(mid))))
+    }
+    let (p, q, s) = (v(a, b, c), v(b, d, e), v(c, e, f))
+    let out = mid.add(q.cross(s).mul(r.x).add(s.cross(p).mul(r.y)).add(p.cross(q).mul(r.z)).mul(1.0 / p.dot(q.cross(s))))
+    v(out.x.clamp(0.0, 1.0), out.y.clamp(0.0, 1.0), out.z.clamp(0.0, 1.0))
+}
+priv fn top_of(root: [u64; 12], move i: u64) -> u64 { while root[i] != i { i = root[i] }; i }
+priv fn join(mut root: [u64; 12], a: u64, b: u64) { let (x, y) = (top_of(root, a), top_of(root, b)); if x < y { root[y] = x } else { root[x] = y } }
+
+// The middle of a polynomial blend: as a minimum far from the seam.
+priv fn melt(a: f64, b: f64, k: f64) -> f64 {
+    if k <= 1.0e-12 { return a.min(b) }
+    let h = (k - (a - b).abs()).max(0.0) / k
+    a.min(b) - h * h * k * 0.25
+}
+
+/// Two shapes that melt into each other over a radius `r`.
+pub fn melted(a: Mesh, b: Mesh, op: str, r: f64, cell: f64) -> Mesh fails { Wrong } {
+    if r < 0.0 || cell < 0.0 { fail no("the radius and the size of the cells must not be below 0") }
+    let (ta, tb) = (flat_of(a)?, flat_of(b)?)
+    let (alo, ahi) = box_of(a.points)
+    let (blo, bhi) = box_of(b.points)
+    let (lo, hi) = match op {
+        "union" => (glb_min(alo, blo), glb_max(ahi, bhi)), "difference" => (alo, ahi), _ => (glb_max(alo, blo), glb_min(ahi, bhi)),
+    }
+    let pad = r * (if op == "difference" { 0.625 } else { 1.25 })
+    lo = lo.sub(v(pad, pad, pad))
+    hi = hi.add(v(pad, pad, pad))
+    let d = hi.sub(lo)
+    let long = d.x.max(d.y).max(d.z)
+    if d.x <= 0.0 || d.y <= 0.0 || d.z <= 0.0 { fail no("the shapes do not overlap") }
+    let h = if cell > 1.0e-6 { cell } else if r > 1.0e-6 { (r / 2.5).max(long / 72.0).min(d.norm() / 28.0) } else { d.norm() / 32.0 }
+    for share in [1.0f64, 0.87, 1.13] {
+        let g = (h * share).max(long / 96.0)
+        let (o, nx, ny, nz) = grid_for(lo, hi, g)
+        let k = r * 2.0
+        let band = k + 2.5 * g
+        let wide = v(band, band, band)
+        let (fa, fb) = (field_of(ta, o, g, nx, ny, nz, band, (blo.sub(wide), bhi.add(wide))), field_of(tb, o, g, nx, ny, nz, band, (alo.sub(wide), ahi.add(wide))))
+        let looks = Vec.with_capacity<u64>(fa.d.len())
+        let many = ta.own_looks().len()
+        for i in 0u64..fa.d.len() {
+            looks.push(if fa.d[i].abs() <= fb.d[i].abs() { ta.look_of[fa.who[i]] } else { many + tb.look_of[fb.who[i]] })
+            fa.d[i] = match op { "union" => melt(fa.d[i], fb.d[i], k), "difference" => -melt(-fa.d[i], fb.d[i], k), _ => -melt(-fa.d[i], -fb.d[i], k) }
+        }
+        rimmed(mut fa)
+        let m = skin_of(fa, looks, [])
+        m.looks = ta.own_looks()
+        for l in tb.own_looks() { m.looks.push(l.clone()) }
+        if m.faces.is_empty() { fail no("nothing is left") }
+        if sealed(m) { return like(m, a) }
+    }
+    fail no("these shapes could not be melted into one clean surface: try another cell size")
+}
+
+priv fn grid_for(lo: V, hi: V, h: f64) -> (V, u64, u64, u64) {
+    let d = hi.sub(lo)
+    let (nx, ny, nz) = ((d.x / h).ceil().to_u64() + 5, (d.y / h).ceil().to_u64() + 5, (d.z / h).ceil().to_u64() + 5)
+    (lo.add(hi).mul(0.5).sub(v((nx - 1).to_f64(), (ny - 1).to_f64(), (nz - 1).to_f64()).mul(0.5 * h)), nx, ny, nz)
+}
+// Nothing touches the border of the grid.
+priv fn rimmed(mut f: Field) {
+    for z in 0u64..f.nz { for y in 0u64..f.ny { for x in 0u64..f.nx {
+        if x == 0 || y == 0 || z == 0 || x + 1 == f.nx || y + 1 == f.ny || z + 1 == f.nz { let i = (z * f.ny + y) * f.nx + x; f.d[i] = f.d[i].abs().max(f.h * 0.5) }
+    } } }
+}
+pub fn flat_of(m: Mesh) -> Mesh fails { Wrong } { triangulate_mesh(m) catch { Unsupported {} => fail no("this shape has a broken face") } }
+priv fn sealed(m: Mesh) -> bool { let r = inspect_mesh(m) catch { Unsupported {} => return false }; r.watertight }
+// The name, pivot and group of the shape it came from.
+pub fn like(m: Mesh, a: Mesh) -> Mesh {
+    let out = Mesh { ..m.clone() }
+    out.name = a.name.clone()
+    out.smooth = a.smooth
+    out.group = a.group.clone()
+    out.path = a.path.clone()
+    out.pivot = a.pivot
+    out.color = a.color
+    out.alpha = a.alpha
+    out.material = a.material.clone()
+    out
+}
+
+/// A clean closed skin over anything; 0: a cell of 1/28 of its diagonal.
+pub fn remeshed(a: Mesh, cell: f64) -> Mesh fails { Wrong } {
+    if cell < 0.0 { fail no("remesh: the cells must be above 0") }
+    let t = flat_of(a)?
+    let (lo, hi) = box_of(a.points)
+    let d = hi.sub(lo)
+    let h = if cell > 1.0e-5 { cell } else { d.norm() / 28.0 }
+    for share in [1.0f64, 0.87, 1.13, 0.77] {
+        let g = (h * share).max(d.x.max(d.y).max(d.z) / 128.0).min(d.norm() * 2.0)
+        let (o, nx, ny, nz) = grid_for(lo, hi, g)
+        let f = field_of(t, o, g, nx, ny, nz, g * 2.0, (lo, hi))
+        rimmed(mut f)
+        let m = skin_of(f, [t.look_of[w] for w in f.who], [newell(t.points, c).unit() for c in t.faces])
+        m.looks = t.own_looks()
+        if !m.faces.is_empty() && sealed(m) { return like(m, a) }
+    }
+    fail no("remesh: no clean surface with cells of ${short(h)}, try smaller ones")
+}
+
+// --- Mending -------------------------------------------------------------
+
+/// Points joined, double and empty faces taken away, sides turned the same
+/// way, holes closed. Says what it did.
+pub fn mended(raw: Mesh, near: f64, holes: bool, turn: bool) -> (Mesh, str) fails { Wrong } {
+    let (lo, hi) = box_of(raw.points)
+    let m = weld_mesh(raw, if near > 0.0 { near } else { (hi.sub(lo).norm() * 1.0e-7).max(1.0e-9) }) catch { Unsupported {} => fail no("repair: nothing is left") }
+    let gone = raw.points.len() - m.points.len()
+    let seen = Set.new<str>()
+    let keep = Vec.new<u64>()
+    for i in 0u64..m.faces.len() {
+        let ids = m.faces[i].clone()
+        ids.sort()
+        if newell(m.points, m.faces[i]).norm() > 1.0e-18 && seen.insert(std.text.join(["$k" for k in ids], " ")) { keep.push(i) }
+    }
+    let dropped = m.faces.len() - keep.len()
+    let looked = m.look_of.len() == m.faces.len()
+    m.look_of = if looked { [m.look_of[i] for i in keep] } else { [] }
+    m.faces = [m.faces[i].clone() for i in keep]
+    m.uvs.clear()
+    let turned = 0u64
+    if turn {
+        let who = Map.new<u64,Vec<u64>>()
+        for i in 0u64..m.faces.len() { let f = m.faces[i]; for j in 0u64..f.len() {
+            let key = pair_key(f[j], f[(j + 1) % f.len()])
+            let list = who.remove(key) ?? Vec.new<u64>()
+            list.push(i)
+            who.insert(key, move list)
+        } }
+        let done = Vec.filled<bool>(m.faces.len(), false)
+        for seed in 0u64..m.faces.len() {
+            if done[seed] { continue }
+            done[seed] = true
+            let island: Vec<u64> = [seed]
+            let at = 0u64
+            while at < island.len() {
+                let f = m.faces[island[at]].clone()
+                at += 1
+                for j in 0u64..f.len() {
+                    let (a, b) = (f[j], f[(j + 1) % f.len()])
+                    let Some(list) = who.get_cloned(pair_key(a, b)) else { continue }
+                    if list.len() != 2 { continue }
+                    for k in list { if !done[k] {
+                        done[k] = true
+                        island.push(k)
+                        let g = m.faces[k].clone()
+                        for i in 0u64..g.len() { if g[i] == a && g[(i + 1) % g.len()] == b { m.faces[k].reverse(); turned += 1; break } }
+                    } }
+                }
+            }
+            let six = 0.0
+            for i in island { let f = m.faces[i]; for j in 2u64..f.len() { six += m.points[f[0]].sub(lo).dot(m.points[f[j - 1]].sub(lo).cross(m.points[f[j]].sub(lo))) } }
+            if six < 0.0 { for i in island { m.faces[i].reverse() }; turned += island.len() }
+        }
+    }
+    let closed = 0u64
+    if holes {
+        let who = Set.new<u64>()
+        for f in m.faces { for j in 0u64..f.len() { let _ = who.insert(side_key(f[j], f[(j + 1) % f.len()])) } }
+        let next = Map.new<u64,u64>()
+        for f in m.faces { for j in 0u64..f.len() { let (a, b) = (f[j], f[(j + 1) % f.len()]); if !who.contains(side_key(b, a)) { next.insert(b, a) } } }
+        let used = Set.new<u64>()
+        for start in next.keys_view() {
+            if used.contains(start) { continue }
+            let ring = Vec.new<u64>()
+            let at = start
+            while !used.contains(at) { let _ = used.insert(at); ring.push(at); at = next.lookup(at) ?? break }
+            if at != start || ring.len() < 3 { continue }
+            closed += 1
+            let n = newell(m.points, ring).unit()
+            let tris = triangles_of(m.points, [ring.clone()], n)
+            let look = if looked { m.look_of[0] } else { 0 }
+            if tris.len() != (ring.len() - 2) * 3 { for j in 1u64..ring.len() - 1 { m.faces.push([ring[0], ring[j], ring[j + 1]]); if looked { m.look_of.push(look) } } }
+            else { for t in 0u64..tris.len() / 3 { m.faces.push([tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]]); if looked { m.look_of.push(look) } } }
+        }
+    }
+    m.loose = true
+    (move m, "$gone points joined, $dropped faces taken away, $turned turned, $closed holes closed")
+}

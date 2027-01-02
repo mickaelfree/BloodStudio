@@ -1,0 +1,998 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The loop that runs the instructions. What is common and short is done here;
+//! the rest leaves the loop, so that nothing holds the registers meanwhile.
+namespace vm
+
+/// A second of a limit, in instructions: the most that this machine runs in one second at
+/// rest. The same program stops at the same instruction on any computer, busy or not.
+priv const SECOND: i64 = 400000000
+
+/// How long a coroutine can run without giving the hand back: Roblox stops a script
+/// after the same ten seconds.
+priv const ALONE: i64 = 10
+
+/// How many instructions between two looks at what was used.
+priv const TURN: i64 = 1000000
+
+/// A call of the library can be long and count for little. Only then the clock stops the
+/// program, after so many times its limit: a computer that is only busy is far from it.
+priv const STUCK: i64 = 20
+
+/// Run until the frame `entry` ends, yields or fails.
+@overflow(wrap)
+priv fn run(mut vm: Vm, p: Prog, entry: u64) -> u8 needs { Libm, std.sys.Clock } {
+    let code: [Ins] = p.code
+    let ks: [V] = p.ks
+    let good = true
+    // A metamethod was just entered: nothing is collected before it starts.
+    let inside = false
+    loop {
+        if !good { if !rescue(mut vm, p, entry) { return FAILED }; if vm.frames.len() <= entry { return DONE }; good = true }
+        let depth = vm.frames.len() - 1
+        let base = vm.frames[depth].base.to_u64()
+        let pc = vm.frames[depth].pc.to_u64()
+        let fun = vm.frames[depth].cl.to_u64()
+        let w = vm.st.items.slice_mut(base, base + 264)
+        while true {
+            // Each instruction reads its own fields, and no more.
+            let now = pc
+            pc += 1
+            vm.fuel -= 1
+            match code[now].op {
+                .Nil => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); for r in a..b + 1 { w[r] = V.Nil } },
+                .Const => { let a = code[now].a.to_u64(); w[a] = ks[code[now].d.to_u64()] },
+                .Bool => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); let c = code[now].c.to_u64(); w[a] = V.Bool(b == 1); pc += c },
+                // Moves come in rows, before a call: the next ones are done at once.
+                .Move => {
+                    w[code[now].a.to_u64()] = w[code[now].b.to_u64()]
+                    while code[pc].op == .Move { w[code[pc].a.to_u64()] = w[code[pc].b.to_u64()]; pc += 1 }
+                },
+                .Up => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    w[a] = vm.funs[fun].ups[b]
+                    while code[pc].op == .Move { w[code[pc].a.to_u64()] = w[code[pc].b.to_u64()]; pc += 1 }
+                },
+                .UpCell => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); if vm.funs[fun].ups[b] is .Cell(id) { w[a] = vm.cells[id.to_u64()] } },
+                .SetUp => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); if vm.funs[fun].ups[b] is .Cell(id) { vm.cells[id.to_u64()] = w[a] } },
+                .GetCell => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); if w[b] is .Cell(id) { w[a] = vm.cells[id.to_u64()] } },
+                .SetCell => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); if w[a] is .Cell(id) { vm.cells[id.to_u64()] = w[b] } },
+                .NewCell => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); let v = w[b]; vm.frames[depth].pc = pc.to_u32(); let cell = new_cell(mut vm, v); vm.st[base + a] = cell; break },
+                .Global => {
+                    let a = code[now].a.to_u64()
+                    if ks[code[now].d.to_u64()] is .Str { id, h } {
+                        let g = vm.genv.to_u64()
+                        let at = here(vm.tabs[g], id, h)
+                        if at != NOWHERE { w[a] = vm.tabs[g].node[at].val; continue }
+                    }
+                    vm.frames[depth].pc = pc.to_u32()
+                    let g = V.Tab(vm.genv)
+                    good = try { inside = read_here(mut vm, p, g, ks[code[now].d.to_u64()])?; true } catch { Raised => false }
+                    if good && !inside { vm.st[base + a] = vm.ret }
+                    break
+                },
+                .SetGlobal => {
+                    let a = code[now].a.to_u64()
+                    vm.frames[depth].pc = pc.to_u32()
+                    let g = V.Tab(vm.genv)
+                    let v = w[a]
+                    good = try { inside = write_here(mut vm, p, g, ks[code[now].d.to_u64()], v)?; true } catch { Raised => false }
+                    break
+                },
+                .Field => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    if w[b] is .Tab(t) { if ks[code[now].d.to_u64()] is .Str { id, h } {
+                        let at = here(vm.tabs[t.to_u64()], id, h)
+                        if at != NOWHERE { w[a] = vm.tabs[t.to_u64()].node[at].val; continue }
+                        let v = far(mut vm.tabs, vm.names.index, t, id, h)
+                        if !(v is .Iter(_) | .Cell(_)) { w[a] = v; continue }
+                        if v is .Cell(f) {
+                            vm.frames[depth].pc = pc.to_u32()
+                            let proto = vm.funs[f.to_u64()].proto
+                            let at = base + p.protos[vm.funs[fun].proto.to_u64()].size.to_u64()
+                            // The short way in, as in `Call`: nothing to grow and nothing to refuse.
+                            if proto != NATIVE { let to = p.protos[proto.to_u64()]; if !to.vararg && depth + 1 < MAX_CALLS && at + 284 + to.size.to_u64() <= vm.st.len() && vm.calls + 1 < MAX_LIBRARY {
+                                vm.st[at] = V.Fun(f)
+                                vm.st[at + 1] = V.Tab(t)
+                                vm.st[at + 2] = V.Str { id, h }
+                                vm.st[at + 3] = V.Nil
+                                base = at + 1
+                                for r in 2..to.params.to_u64() { vm.st[base + r] = V.Nil }
+                                pc = to.start.to_u64()
+                                fun = f.to_u64()
+                                vm.calls += 1
+                                vm.frames.push(Frame { pc: to.start, base: base.to_u32(), func: at.to_u32(), cl: f, nvar: 0, nres: 1, kind: META, calls: 0 })
+                                depth += 1
+                                w = vm.st.items.slice_mut(base, base + 264)
+                                continue
+                            } }
+                            good = ask_index(mut vm, p, f, t, ks[code[now].d.to_u64()], base + a, mut inside)
+                            break
+                        }
+                    } }
+                    let o = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { inside = read_here(mut vm, p, o, ks[code[now].d.to_u64()])?; true } catch { Raised => false }
+                    if good && !inside { vm.st[base + a] = vm.ret }
+                    break
+                },
+                .SetField => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    if w[b] is .Tab(t) { if ks[code[now].d.to_u64()] is .Str { id, h } {
+                        let at = t.to_u64()
+                        let slot = here(vm.tabs[at], id, h)
+                        if slot != NOWHERE && !vm.tabs[at].ro { if w[a] is .Num(n) { vm.tabs[at].node[slot].val = V.Num(n) } else { vm.tabs[at].node[slot].val = w[a] }; continue }
+                    } }
+                    let v = w[a]
+                    let o = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { inside = write_here(mut vm, p, o, ks[code[now].d.to_u64()], v)?; true } catch { Raised => false }
+                    break
+                },
+                .Item => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    if w[b] is .Tab(t) {
+                        let arr = vm.tabs[t.to_u64()].arr
+                        if c < arr.len() && !(arr[c] is .Nil) { w[a] = arr[c]; continue }
+                    }
+                    let o = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { inside = read_here(mut vm, p, o, V.Num((c + 1).to_f64()))?; true } catch { Raised => false }
+                    if good && !inside { vm.st[base + a] = vm.ret }
+                    break
+                },
+                .SetItem => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    let v = w[a]
+                    let o = w[b]
+                    if o is .Tab(t) {
+                        let at = t.to_u64()
+                        if c < vm.tabs[at].arr.len() && !vm.tabs[at].ro && (vm.tabs[at].meta == NONE || !(vm.tabs[at].arr[c] is .Nil)) { vm.tabs[at].arr[c] = v; continue }
+                    }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { inside = write_here(mut vm, p, o, V.Num((c + 1).to_f64()), v)?; true } catch { Raised => false }
+                    break
+                },
+                .Index => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    if w[b] is .Tab(t) {
+                        if w[c] is .Num(n) {
+                            let k = n.to_i64()
+                            let arr = vm.tabs[t.to_u64()].arr
+                            let at = (k - 1).to_u64()
+                            if at < arr.len() && k.to_f64() == n && !(arr[at] is .Nil) { w[a] = arr[at]; continue }
+                            if vm.tabs[t.to_u64()].meta == NONE && vm.tabs[t.to_u64()].node.len() == 0 { w[a] = V.Nil; continue }
+                        } else if w[c] is .Str { id, h } {
+                            let at = here(vm.tabs[t.to_u64()], id, h)
+                            if at != NOWHERE { w[a] = vm.tabs[t.to_u64()].node[at].val; continue }
+                            let v = far(mut vm.tabs, vm.names.index, t, id, h)
+                            if !(v is .Iter(_) | .Cell(_)) { w[a] = v; continue }
+                            if v is .Cell(f) {
+                                vm.frames[depth].pc = pc.to_u32()
+                                good = ask_index(mut vm, p, f, t, V.Str { id, h }, base + a, mut inside)
+                                break
+                            }
+                        } else if w[c] is .Tab(k) {
+                            let v = at_slot(vm.tabs[t.to_u64()], find_object(vm.tabs[t.to_u64()], K_TAB, k))
+                            if !(v is .Nil) || vm.tabs[t.to_u64()].meta == NONE { w[a] = v; continue }
+                        }
+                    }
+                    let o = w[b]
+                    let key = w[c]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { inside = read_here(mut vm, p, o, key)?; true } catch { Raised => false }
+                    if good && !inside { vm.st[base + a] = vm.ret }
+                    break
+                },
+                .SetIndex => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    let v = w[a]
+                    let o = w[b]
+                    let key = w[c]
+                    if o is .Tab(t) {
+                        let at = t.to_u64()
+                        if key is .Num(n) {
+                            let k = n.to_i64()
+                            let j = (k - 1).to_u64()
+                            if j < vm.tabs[at].arr.len() && k.to_f64() == n && !vm.tabs[at].ro && (vm.tabs[at].meta == NONE || !(vm.tabs[at].arr[j] is .Nil)) { vm.tabs[at].arr[j] = v; continue }
+                        } else if key is .Str { id, h } {
+                            let slot = here(vm.tabs[at], id, h)
+                            if slot != NOWHERE && !vm.tabs[at].ro { vm.tabs[at].node[slot].val = v; continue }
+                        }
+                    }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { inside = write_here(mut vm, p, o, key, v)?; true } catch { Raised => false }
+                    break
+                },
+                .Method => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let o = w[b]
+                    w[a + 1] = o
+                    if ks[code[now].d.to_u64()] is .Str { id, h } {
+                        if w[a + 1] is .Tab(t) {
+                            let at = here(vm.tabs[t.to_u64()], id, h)
+                            if at != NOWHERE { w[a] = vm.tabs[t.to_u64()].node[at].val; continue }
+                            let v = far(mut vm.tabs, vm.names.index, t, id, h)
+                            if !(v is .Nil | .Iter(_) | .Cell(_)) { w[a] = v; continue }
+                        }
+                    }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { inside = read_method(mut vm, p, o, ks[code[now].d.to_u64()])?; true } catch { Raised => false }
+                    if good && !inside { vm.st[base + a] = vm.ret }
+                    break
+                },
+                .Call => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    vm.frames[depth].pc = pc.to_u32()
+                    let slot = base + a
+                    let n = if b == 0 { vm.top - slot - 1 } else { b - 1 }
+                    let id: u32 = if w[a] is .Fun(x) { x } else { NONE }
+                    if vm.fuel < 0 { if !tick(mut vm, p) { good = false; break } }
+                    if id != NONE {
+                        let proto = vm.funs[id.to_u64()].proto
+                        if proto != NATIVE {
+                            let to = p.protos[proto.to_u64()]
+                            // The common one: nothing to grow, nothing to collect, nothing to refuse.
+                            if !to.vararg && depth + 1 < MAX_CALLS && slot + 281 + n + to.size.to_u64() <= vm.st.len() && vm.bytes <= vm.gc_at {
+                                let params = to.params.to_u64()
+                                base = slot + 1
+                                for r in n..params { vm.st[base + r] = V.Nil }
+                                pc = to.start.to_u64()
+                                fun = id.to_u64()
+                                vm.frames.push(Frame { pc: to.start, base: base.to_u32(), func: slot.to_u32(), cl: id, nvar: 0, nres: c.to_i32() - 1, kind: PLAIN, calls: 0 })
+                                depth += 1
+                                w = vm.st.items.slice_mut(base, base + 264)
+                                continue
+                            }
+                            good = try { enter(mut vm, p, id, p.protos[proto.to_u64()], slot, n, c.to_i32() - 1, PLAIN)?; true } catch { Raised => false }
+                            break
+                        }
+                        // A library function kept in a variable, as in `Library`.
+                        if c < 3 && n > 0 && n < 3 && vm.bytes <= vm.gc_at { if short_call(mut vm, id, slot, n, c) { w = vm.st.items.slice_mut(base, base + 264); continue } }
+                    }
+                    let stop = false
+                    good = try { stop = start(mut vm, p, slot, n, c.to_i32() - 1, PLAIN)?; true } catch { Raised => false }
+                    if stop { return YIELDED }
+                    break
+                },
+                .Library => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    // The most common ones, without leaving the loop.
+                    if b == 2 && c == 2 {
+                        if w[a + 1] is .Num(n) {
+                            let r = quick(code[now].d, n)
+                            if r == r { w[a] = V.Num(r); continue }
+                        }
+                    }
+                    if b == 3 && c == 2 {
+                        if w[a + 1] is .Num(m) { if w[a + 2] is .Num(n) {
+                            let r = quick_two(code[now].d, m, n)
+                            if r == r { w[a] = V.Num(r); continue }
+                        } }
+                    }
+                    let slot = base + a
+                    let n = if b == 0 { vm.top - slot - 1 } else { b - 1 }
+                    if c < 3 && n > 0 && n < 3 && vm.bytes <= vm.gc_at && (code[now].d is 3 | 8 | 12 | 15 | 16 | 74 || code[now].d == 65 && c == 1) {
+                        let v = brief(mut vm.tabs, vm.names.metatable, vm.kinds, code[now].d, w[a + 1], w[a + 2], n)
+                        if !(v is .Iter(_)) { if c != 1 { w[a] = v }; if c == 0 { vm.top = slot + 1 }; continue }
+                    }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { let got = native(mut vm, p, code[now].d.to_u32(), slot, n)?; finish(mut vm, slot, got, c.to_i32() - 1); true } catch { Raised => false }
+                    break
+                },
+                .Return => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let f = vm.frames[depth]
+                    let to = f.func.to_u64()
+                    let n = if b == 0 { vm.top - base - a } else { b - 1 }
+                    vm.frames.truncate(depth)
+                    if f.nres == 0 { }
+                    else if n == 1 && f.nres == 1 { if vm.st[base + a] is .Num(x) { vm.st[to] = V.Num(x) } else { vm.st[to] = vm.st[base + a] } }
+                    else if n == 1 && f.nres < 0 { vm.st[to] = vm.st[base + a]; vm.top = to + 1 }
+                    else {
+                        let from = base + a
+                        for j in 0..n { vm.st[to + j] = vm.st[from + j] }
+                        finish(mut vm, to, n, f.nres)
+                    }
+                    if f.kind == PLAIN || f.kind == META {
+                        if f.kind == META { if !settle_meta(mut vm, p, to, f.calls) { good = false; break } }
+                        if vm.bytes > vm.gc_at { break }
+                        depth -= 1
+                        base = vm.frames[depth].base.to_u64()
+                        pc = vm.frames[depth].pc.to_u64()
+                        fun = vm.frames[depth].cl.to_u64()
+                        w = vm.st.items.slice_mut(base, base + 264)
+                        continue
+                    }
+                    if f.kind == ENTRY { if depth == entry { return DONE }; break }
+                    deliver(mut vm, to, n, f.nres)
+                    if vm.frames.len() <= entry { return DONE }
+                    break
+                },
+                .Jump => {
+                    if code[now].d < 0 { if vm.fuel < 0 { vm.frames[depth].pc = pc.to_u32(); if !tick(mut vm, p) { good = false; break }; vm.frames[depth].pc = jump(pc, code[now].d).to_u32(); break } }
+                    pc = jump(pc, code[now].d)
+                },
+                .If => { let a = code[now].a.to_u64(); if !is_false(w[a]) { pc = jump(pc, code[now].d) } },
+                .IfNot => { let a = code[now].a.to_u64(); if is_false(w[a]) { pc = jump(pc, code[now].d) } },
+                .IfEq | .IfNotEq => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[a]
+                    let y = w[b]
+                    let yes = same(x, y)
+                    // `__eq` is asked even when it is the same object.
+                    let ask = if x is .Tab(t) { y is .Tab(_) && vm.tabs[t.to_u64()].meta != NONE && vm.tabs[vm.tabs[t.to_u64()].meta.to_u64()].tm & M_EQ == 0 } else { x is .Proxy(_) }
+                    if ask {
+                        vm.frames[depth].pc = pc.to_u32()
+                        good = try { yes = equal(mut vm, p, x, y)?; true } catch { Raised => false }
+                        if good && yes == (code[now].op == .IfEq) { vm.frames[depth].pc = jump(pc, code[now].d).to_u32() }
+                        break
+                    }
+                    if yes == (code[now].op == .IfEq) { pc = jump(pc, code[now].d) }
+                },
+                .IfLt | .IfNotLt => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[a]
+                    let y = w[b]
+                    if x is .Num(m) { if y is .Num(n) { if (m < n) == (code[now].op == .IfLt) { pc = jump(pc, code[now].d) }; continue } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    let yes = false
+                    good = try { yes = in_order(mut vm, p, x, y, false)?; true } catch { Raised => false }
+                    if good && yes == (code[now].op == .IfLt) { vm.frames[depth].pc = jump(pc, code[now].d).to_u32() }
+                    break
+                },
+                .IfLe | .IfNotLe => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[a]
+                    let y = w[b]
+                    if x is .Num(m) { if y is .Num(n) { if (m <= n) == (code[now].op == .IfLe) { pc = jump(pc, code[now].d) }; continue } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    let yes = false
+                    good = try { yes = in_order(mut vm, p, x, y, true)?; true } catch { Raised => false }
+                    if good && yes == (code[now].op == .IfLe) { vm.frames[depth].pc = jump(pc, code[now].d).to_u32() }
+                    break
+                },
+                .IfEqK => { let a = code[now].a.to_u64(); if same(w[a], ks[code[now].d.to_u64()]) { pc = jump(pc + 1, code[pc].d) } else { pc += 1 } },
+                .IfNotEqK => { let a = code[now].a.to_u64(); if !same(w[a], ks[code[now].d.to_u64()]) { pc = jump(pc + 1, code[pc].d) } else { pc += 1 } },
+                // b: 0 <, 1 <=, 2 >, 3 >=. c: jump when it is true.
+                .IfOrderK => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    let x = w[a]
+                    let k = ks[code[now].d.to_u64()]
+                    if x is .Num(m) { if k is .Num(n) {
+                        let yes = if b == 0 { m < n } else if b == 1 { m <= n } else if b == 2 { n < m } else { n <= m }
+                        if yes == (c == 1) { pc = jump(pc + 1, code[pc].d) } else { pc += 1 }
+                        continue
+                    } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    let yes = false
+                    good = try { yes = if b < 2 { in_order(mut vm, p, x, k, b == 1)? } else { in_order(mut vm, p, k, x, b == 3)? }; true } catch { Raised => false }
+                    vm.frames[depth].pc = (if good && yes == (c == 1) { jump(pc + 1, code[pc].d) } else { pc + 1 }).to_u32()
+                    break
+                },
+                .Add => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    if w[b] is .Num(m) { if w[c] is .Num(n) { w[a] = V.Num(m + n); continue } }
+                    let x = w[b]
+                    let y = w[c]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, ADD, x, y, base + a, mut inside)
+                    break
+                },
+                .Sub => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    if w[b] is .Num(m) { if w[c] is .Num(n) { w[a] = V.Num(m - n); continue } }
+                    let x = w[b]
+                    let y = w[c]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, SUB, x, y, base + a, mut inside)
+                    break
+                },
+                .Mul => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    if w[b] is .Num(m) { if w[c] is .Num(n) { w[a] = V.Num(m * n); continue } }
+                    let x = w[b]
+                    let y = w[c]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, MUL, x, y, base + a, mut inside)
+                    break
+                },
+                .Div => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    if w[b] is .Num(m) { if w[c] is .Num(n) { w[a] = V.Num(m / n); continue } }
+                    let x = w[b]
+                    let y = w[c]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, DIV, x, y, base + a, mut inside)
+                    break
+                },
+                .Mod => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    if w[b] is .Num(m) { if w[c] is .Num(n) { w[a] = V.Num(m - std.f64.floor(m / n) * n); continue } }
+                    let x = w[b]
+                    let y = w[c]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, MOD, x, y, base + a, mut inside)
+                    break
+                },
+                .ModK => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    if w[b] is .Num(m) { if ks[code[now].d.to_u64()] is .Num(n) { w[a] = V.Num(m - std.f64.floor(m / n) * n); continue } }
+                    let x = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, MOD, x, ks[code[now].d.to_u64()], base + a, mut inside)
+                    break
+                },
+                // c: the operation.
+                .Arith => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[b]
+                    let y = w[code[now].d.to_u64() & 255]
+                    if x is .Num(m) { if y is .Num(n) { w[a] = V.Num(compute(code[now].c, m, n)); continue } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, code[now].c, x, y, base + a, mut inside)
+                    break
+                },
+                .AddK => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    if w[b] is .Num(m) { if ks[code[now].d.to_u64()] is .Num(n) { w[a] = V.Num(m + n); continue } }
+                    let x = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, ADD, x, ks[code[now].d.to_u64()], base + a, mut inside)
+                    break
+                },
+                .SubK => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    if w[b] is .Num(m) { if ks[code[now].d.to_u64()] is .Num(n) { w[a] = V.Num(m - n); continue } }
+                    let x = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, SUB, x, ks[code[now].d.to_u64()], base + a, mut inside)
+                    break
+                },
+                .MulK => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    if w[b] is .Num(m) { if ks[code[now].d.to_u64()] is .Num(n) { w[a] = V.Num(m * n); continue } }
+                    let x = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, MUL, x, ks[code[now].d.to_u64()], base + a, mut inside)
+                    break
+                },
+                .ArithK => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[b]
+                    let k = ks[code[now].d.to_u64()]
+                    if x is .Num(m) { if k is .Num(n) {
+                        // The official machine has its own way for these powers.
+                        let r = if code[now].c == MOD { modulo(m, n) } else if code[now].c != POW { compute(code[now].c, m, n) }
+                            else if n == 2.0 { m * m } else if n == 0.5 { m.sqrt() } else if n == 3.0 { m * m * m } else { Libm.pow(m, n) }
+                        w[a] = V.Num(r)
+                        continue
+                    } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, code[now].c, x, k, base + a, mut inside)
+                    break
+                },
+                // c: the operation, subtraction or division.
+                .FromK => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[b]
+                    let k = ks[code[now].d.to_u64()]
+                    if x is .Num(n) { if k is .Num(m) { w[a] = V.Num(if code[now].c == SUB { m - n } else { m / n }); continue } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, code[now].c, k, x, base + a, mut inside)
+                    break
+                },
+                .And => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); let c = code[now].c.to_u64(); w[a] = if is_false(w[b]) { w[b] } else { w[c] } },
+                .Or => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); let c = code[now].c.to_u64(); w[a] = if is_false(w[b]) { w[c] } else { w[b] } },
+                .AndK => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); w[a] = if is_false(w[b]) { w[b] } else { ks[code[now].d.to_u64()] } },
+                .OrK => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); w[a] = if is_false(w[b]) { ks[code[now].d.to_u64()] } else { w[b] } },
+                .Not => { let a = code[now].a.to_u64(); let b = code[now].b.to_u64(); w[a] = V.Bool(is_false(w[b])) },
+                .Minus => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[b]
+                    if x is .Num(n) { w[a] = V.Num(-n); continue }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = slow_arith(mut vm, p, UNM, x, x, base + a, mut inside)
+                    break
+                },
+                .Size => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let x = w[b]
+                    if x is .Tab(t) { if vm.tabs[t.to_u64()].meta == NONE { w[a] = V.Num(length(mut vm.tabs[t.to_u64()]).to_f64()); continue } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { size_of(mut vm, p, x)?; true } catch { Raised => false }
+                    if good { vm.st[base + a] = vm.ret }
+                    break
+                },
+                .Concat => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { concat(mut vm, p, base + b, c - b + 1)?; true } catch { Raised => false }
+                    if good { vm.st[base + a] = vm.ret }
+                    break
+                },
+                .Table => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    vm.frames[depth].pc = pc.to_u32()
+                    let t = new_table(mut vm, code[now].d.to_u64(), if b == 0 { 0 } else { 1u64 << (b - 1) })
+                    vm.st[base + a] = V.Tab(t)
+                    break
+                },
+                .Copy => {
+                    let a = code[now].a.to_u64()
+                    vm.frames[depth].pc = pc.to_u32()
+                    let from = vm.templates[code[now].d.to_u64()]
+                    let t = copy_table(mut vm, from)
+                    vm.st[base + a] = V.Tab(t)
+                    break
+                },
+                .List => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let c = code[now].c.to_u64()
+                    vm.frames[depth].pc = pc.to_u32()
+                    if w[a] is .Tab(t) { set_list(mut vm, t.to_u64(), base + b, if c == 0 { vm.top - base - b } else { c - 1 }, code[now].d.to_u64()) }
+                    break
+                },
+                .ForNum => {
+                    let a = code[now].a.to_u64()
+                    if !(w[a] is .Num(_)) || !(w[a + 1] is .Num(_)) || !(w[a + 2] is .Num(_)) {
+                        vm.frames[depth].pc = pc.to_u32()
+                        good = try { prepare_for(mut vm, p, base + a)?; true } catch { Raised => false }
+                        // Again, with numbers.
+                        if good { vm.frames[depth].pc = (pc - 1).to_u32() }
+                        break
+                    }
+                    if w[a] is .Num(limit) { if w[a + 1] is .Num(step) { if w[a + 2] is .Num(at) {
+                        if !(if step > 0.0 { at <= limit } else { limit <= at }) { pc = jump(pc, code[now].d) }
+                    } } }
+                },
+                .NextNum => {
+                    let a = code[now].a.to_u64()
+                    if vm.fuel < 0 { vm.frames[depth].pc = pc.to_u32(); if !tick(mut vm, p) { good = false; break }; vm.frames[depth].pc = (pc - 1).to_u32(); break }
+                    if w[a] is .Num(limit) { if w[a + 1] is .Num(step) { if w[a + 2] is .Num(at) {
+                        let next = at + step
+                        w[a + 2] = V.Num(next)
+                        if if step > 0.0 { next <= limit } else { limit <= next } { pc = jump(pc, code[now].d) }
+                    } } }
+                },
+                .ForIn => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let g = w[a]
+                    let s = w[a + 1]
+                    let x = w[a + 2]
+                    if b != 0 && s is .Tab(_) && (if b == 1 { x is .Nil } else if x is .Num(n) { n == 0.0 } else { false }) {
+                        w[a] = V.Nil
+                        w[a + 2] = V.Iter(0)
+                        pc = jump(pc, code[now].d)
+                        continue
+                    }
+                    if g is .Fun(_) { pc = jump(pc, code[now].d); continue }
+                    // A table without metatable, as `prepare_in` does it.
+                    if g is .Tab(t) { if b == 0 && vm.tabs[t.to_u64()].meta == NONE && vm.bytes <= vm.gc_at {
+                        w[a + 1] = g
+                        w[a + 2] = V.Iter(0)
+                        w[a] = V.Nil
+                        pc = jump(pc, code[now].d)
+                        continue
+                    } }
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { prepare_in(mut vm, p, base + a, b != 0)?; true } catch { Raised => false }
+                    if good { vm.frames[depth].pc = jump(pc, code[now].d).to_u32() }
+                    break
+                },
+                .NextIn => {
+                    let a = code[now].a.to_u64()
+                    let c = code[now].c.to_u64()
+                    if vm.fuel < 0 { vm.frames[depth].pc = pc.to_u32(); if !tick(mut vm, p) { good = false; break }; vm.frames[depth].pc = (pc - 1).to_u32(); break }
+                    if w[a] is .Nil { if w[a + 1] is .Tab(id) { if w[a + 2] is .Iter(start) {
+                        let t = vm.tabs[id.to_u64()]
+                        let at = start.to_u64()
+                        let size = t.arr.len()
+                        if c == 1 && (at >= size || t.arr[at] is .Nil) { pc += 1; continue }
+                        while at < size && t.arr[at] is .Nil { at += 1 }
+                        if at < size {
+                            w[a + 3] = V.Num((at + 1).to_f64())
+                            w[a + 4] = t.arr[at]
+                        } else {
+                            let j = at - size
+                            let end = t.node.len()
+                            while j < end && t.node[j].val is .Nil { j += 1 }
+                            if j >= end { pc += 1; continue }
+                            w[a + 3] = key_of(t.node[j])
+                            w[a + 4] = t.node[j].val
+                            at = j + size
+                        }
+                        w[a + 2] = V.Iter((at + 1).to_u32())
+                        for r in 2..code[now].b.to_u64() { w[a + 3 + r] = V.Nil }
+                        pc = jump(pc + 1, code[pc].d)
+                        continue
+                    } } }
+                    w[a + 5] = w[a + 2]
+                    w[a + 4] = w[a + 1]
+                    w[a + 3] = w[a]
+                    vm.frames[depth].pc = pc.to_u32()
+                    let stop = false
+                    good = try { stop = start(mut vm, p, base + a + 3, 2, code[now].b.to_i32(), PLAIN)?; true } catch { Raised => false }
+                    if stop { return YIELDED }
+                    break
+                },
+                .NextTest => {
+                    let a = code[now].a.to_u64()
+                    let v = w[a + 3]
+                    w[a + 2] = v
+                    if !(v is .Nil) { pc = jump(pc, code[now].d) }
+                },
+                .Extra => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    let n = vm.frames[depth].nvar.to_u64()
+                    let want = if b == 0 { n } else { b - 1 }
+                    let to = base + a
+                    vm.frames[depth].pc = pc.to_u32()
+                    room(mut vm, to + want)
+                    for j in 0..want { vm.st[to + j] = if j < n { vm.st[base - n + j] } else { V.Nil } }
+                    if b == 0 { vm.top = to + n }
+                    break
+                },
+                .Closure => {
+                    let a = code[now].a.to_u64()
+                    vm.frames[depth].pc = pc.to_u32()
+                    make_closure(mut vm, p, code[now].d.to_u32(), base, a, fun)
+                    break
+                },
+                .Shared => {
+                    let a = code[now].a.to_u64()
+                    let id = vm.shared[code[now].d.to_u64()]
+                    if id != NONE {
+                        w[a] = V.Fun(id)
+                        let caps = p.protos[code[now].d.to_u64()].caps
+                        let held = vm.funs[id.to_u64()].ups
+                        let all = for j in 0..caps.len() {
+                            let cap = caps[j]
+                            let v = if cap.up { vm.funs[fun].ups[cap.at.to_u64()] } else { w[cap.at.to_u64()] }
+                            if !same(held[j], v) { break false }
+                        } else { true }
+                        if all { continue }
+                    }
+                    vm.frames[depth].pc = pc.to_u32()
+                    make_closure(mut vm, p, code[now].d.to_u32(), base, a, fun)
+                    if id == NONE { if vm.st[base + a] is .Fun(made) { vm.shared[code[now].d.to_u64()] = made } }
+                    break
+                },
+                .CountExtra => { let a = code[now].a.to_u64(); w[a] = V.Num(vm.frames[depth].nvar.to_f64()) },
+                .PickExtra => {
+                    let a = code[now].a.to_u64()
+                    let b = code[now].b.to_u64()
+                    // The same errors as `select`, from the library.
+                    let n = vm.frames[depth].nvar.to_u64()
+                    if w[b] is .Num(x) {
+                        let k = to_int(x).to_i64()
+                        if k > 0 { w[a] = V.Nil; if k.to_u64() <= n { let v = vm.st[base - n + k.to_u64() - 1]; vm.st[base + a] = v; vm.frames[depth].pc = pc.to_u32(); break }; continue }
+                        if k < 0 && n.to_i64() + k >= 0 { let v = vm.st[base - (-k).to_u64()]; vm.st[base + a] = v; vm.frames[depth].pc = pc.to_u32(); break }
+                    }
+                    let v = w[b]
+                    vm.frames[depth].pc = pc.to_u32()
+                    good = try { pick(mut vm, p, v, base + a, n)?; true } catch { Raised => false }
+                    break
+                },
+                .Aux => (),
+                .Tally => tally(mut vm.meter, vm.cur, depth, code[now].d.to_u64()),
+                .Clock => { let a = code[now].a.to_u64(); clock_moved(mut vm.meter, w[a]) }
+            }
+        }
+        if inside { inside = false } else if vm.bytes > vm.gc_at { if !tidy(mut vm, p) { good = false } }
+    }
+}
+
+/// `brief` for a function kept in a variable. False when the library has to do it.
+@inline(never)
+priv fn short_call(mut vm: Vm, id: u32, slot: u64, n: u64, c: u64) -> bool {
+    let fid = vm.funs[id.to_u64()].fid
+    if !(fid is 3 | 8 | 12 | 15 | 16 | 74 || fid == 65 && c == 1) { return false }
+    let v = brief(mut vm.tabs, vm.names.metatable, vm.kinds, fid.to_i32(), vm.st[slot + 1], vm.st[slot + 2], n)
+    if v is .Iter(_) { return false }
+    if c != 1 { vm.st[slot] = v }
+    if c == 0 { vm.top = slot + 1 }
+    true
+}
+
+/// `type`, `typeof` and the library functions on tables that a game calls the most,
+/// when nothing can go wrong: the same as in the library. `Iter`: the library has to do it.
+@inline(never)
+@overflow(wrap)
+priv fn brief(mut tabs: Vec<Tab>, protected: V, kinds: [V], fid: i32, x: V, y: V, n: u64) -> V {
+    if fid == 15 || fid == 16 { return kinds[kind_of(x).to_u64()] }
+    let .Tab(id) = x else { return V.Iter(0) }
+    let t = id.to_u64()
+    if fid == 8 {
+        if n != 2 { return V.Iter(0) }
+        // `rawget(t, 2)` of a table that has no such place: nothing to look for.
+        if y is .Num(k) {
+            let at = (k.to_i64() - 1).to_u64()
+            if at < tabs[t].arr.len() && (at + 1).to_f64() == k { return tabs[t].arr[at] }
+            if tabs[t].node.len() == 0 { return V.Nil }
+        }
+        return get(tabs[t], y)
+    }
+    if fid == 65 {
+        if n != 2 || tabs[t].ro { return V.Iter(0) }
+        let at = length(mut tabs[t])
+        if at >= tabs[t].arr.len() { return V.Iter(0) }
+        tabs[t].arr[at] = y
+        return V.Nil
+    }
+    let meta = tabs[t].meta
+    let hidden = if meta == NONE { V.Nil } else { get_str(tabs[meta.to_u64()], protected) }
+    if fid == 3 { return if meta == NONE { V.Nil } else if hidden is .Nil { V.Tab(meta) } else { hidden } }
+    if !(hidden is .Nil) || tabs[t].ro { return V.Iter(0) }
+    if fid == 74 { tabs[t].ro = true; return x }
+    if n != 2 { return V.Iter(0) }
+    if y is .Tab(m) { tabs[t].meta = m } else if y is .Nil { tabs[t].meta = NONE } else { return V.Iter(0) }
+    x
+}
+
+@inline
+@overflow(wrap)
+priv fn jump(pc: u64, d: i32) -> u64 { (pc.to_i64() + d.to_i64()).to_u64() }
+
+/// The place of a string key that has a value.
+@inline
+priv fn here(t: Tab, id: u32, h: u32) -> u64 {
+    let size = t.node.len()
+    if size == 0 { return NOWHERE }
+    let at = h.to_u64() & (size - 1)
+    loop {
+        if is_name(t.node[at], id) { return if t.node[at].val is .Nil { NOWHERE } else { at } }
+        let next = next_of(t.node[at])
+        if next == 0 { return NOWHERE }
+        at = step_to(at, next)
+    }
+}
+
+/// The value of a string key through the tables of `__index`, when the table
+/// itself has none. `Cell`: the function to ask, for this very table. `Iter`: only
+/// the slow path knows.
+@inline(never)
+priv fn far(mut tabs: Vec<Tab>, index: V, from: u32, id: u32, h: u32) -> V {
+    let t = from.to_u64()
+    for _ in 0..100 {
+        if tabs[t].meta == NONE { return V.Nil }
+        let meta = tabs[t].meta.to_u64()
+        if tabs[meta].tm & M_INDEX != 0 { return V.Nil }
+        let f = get_str(tabs[meta], index)
+        if f is .Nil { tabs[meta].tm = tabs[meta].tm | M_INDEX; return V.Nil }
+        let .Tab(next) = f else { return if f is .Fun(ask) && t == from.to_u64() { V.Cell(ask) } else { V.Iter(0) } }
+        t = next.to_u64()
+        let at = here(tabs[t], id, h)
+        if at != NOWHERE { return tabs[t].node[at].val }
+    }
+    V.Iter(0)
+}
+
+/// A collection is due. False when there is too little memory.
+@cold
+priv fn tidy(mut vm: Vm, p: Prog) -> bool {
+    let live = std.num.max(free_place_of_stack(vm, p), std.num.min(vm.top, vm.st.len()))
+    collect(mut vm, p, live)
+    if vm.bytes <= vm.limits.heap { return true }
+    vm.err = text(mut vm, "not enough memory")
+    false
+}
+
+/// What is run from now on has its limit to itself.
+priv fn begin(mut vm: Vm) needs { std.sys.Clock } {
+    vm.began = std.sys.Clock.now().to_i64()
+    vm.used = 0
+    vm.since = 0
+    vm.fuel = TURN
+}
+
+/// Count what was run since the last look. False when the program has used its time.
+@cold
+priv fn tick(mut vm: Vm, p: Prog) -> bool needs { std.sys.Clock } {
+    vm.used += TURN - vm.fuel
+    vm.fuel = TURN
+    if vm.limits.seconds == 0 { return true }
+    let most = vm.limits.seconds.to_i64()
+    // A coroutine that runs alone since the last look does not wait for anything.
+    if vm.turns != vm.turn || vm.cur == 0 { vm.turn = vm.turns; vm.since = vm.used }
+    if vm.used < most * vm.limits.second && vm.used - vm.since < ALONE * vm.limits.second && std.sys.Clock.now().to_i64() - vm.began < most * STUCK * 1000000000 { return true }
+    vm.spent = true
+    vm.fatal = true
+    vm.late.clear()
+    let i = vm.frames.len()
+    while i > 0 { i -= 1; let l = line_of(vm, p, i); vm.late.push(if l == 0 { -1 } else { l.to_i32() }) }
+    false
+}
+
+@inline
+@overflow(wrap)
+priv fn finish(mut vm: Vm, slot: u64, count: u64, nres: i32) {
+    if nres < 0 { vm.top = slot + count } else { for i in count..std.num.max(count, nres.to_u64()) { vm.st[slot + i] = V.Nil } }
+}
+
+@inline(never)
+priv fn slow_arith(mut vm: Vm, p: Prog, op: u8, x: V, y: V, to: u64, mut inside: bool) -> bool needs { Libm, std.sys.Clock } {
+    let good = try {
+        let f = arith(mut vm, p, op, x, y)?
+        if !(f is .Nil) {
+            inside = enter_meta(mut vm, p, f, x, y, V.Nil, 2)?
+            if !inside { call_meta(mut vm, p, f, x, y, V.Nil, 2)? }
+        }
+        true
+    } catch { Raised => false }
+    if good && !inside { vm.st[to] = vm.ret }
+    good
+}
+
+/// The result of a metamethod that the loop ran, at `to`: to the instruction
+/// that asked for it. False when it is an error. `top`: what it was before, for
+/// the arguments of a method.
+@inline
+priv fn settle_meta(mut vm: Vm, p: Prog, to: u64, top: u32) -> bool {
+    vm.calls -= 1
+    let last_ = vm.frames.len() - 1
+    let was = p.code[vm.frames[last_].pc.to_u64() - 1]
+    let at = vm.frames[last_].base.to_u64() + was.a.to_u64()
+    // A number is read as it was just written, in two parts: to read its 16 bytes
+    // at once makes the processor wait.
+    if vm.st[to] is .Num(n) { vm.ret = V.Num(n); if !(was.op is .SetField | .SetItem | .SetIndex | .SetGlobal) { vm.st[at] = V.Num(n) }; if was.op == .Method { vm.top = top.to_u64() }; return true }
+    let v = vm.st[to]
+    vm.ret = v
+    if was.op is .SetField | .SetItem | .SetIndex | .SetGlobal { return true }
+    if was.op == .Method { vm.top = top.to_u64() }
+    if was.op == .Method && v is .Nil { let o = vm.st[at + 1]; let _ = wrong_method(mut vm, p, o, p.ks[was.d.to_u64()]); return false }
+    vm.st[at] = v
+    true
+}
+
+/// Call the `__index` function `f` of the table `t`.
+priv fn ask_index(mut vm: Vm, p: Prog, f: u32, t: u32, key: V, to: u64, mut inside: bool) -> bool needs { Libm, std.sys.Clock } {
+    let good = try {
+        inside = enter_meta(mut vm, p, V.Fun(f), V.Tab(t), key, V.Nil, 2)?
+        if !inside { call_meta(mut vm, p, V.Fun(f), V.Tab(t), key, V.Nil, 2)? }
+        true
+    } catch { Raised => false }
+    if good && !inside { vm.st[to] = vm.ret }
+    good
+}
+
+/// `read_field` for the loop. True: a function was entered, its result comes later.
+priv fn read_here(mut vm: Vm, p: Prog, object: V, key: V) -> bool needs { Libm, std.sys.Clock } fails { Raised } {
+    let (f, o) = seek_field(mut vm, p, object, key)?
+    if f is .Nil { return false }
+    if enter_meta(mut vm, p, f, o, key, V.Nil, 2)? { return true }
+    call_meta(mut vm, p, f, o, key, V.Nil, 2)?
+    false
+}
+
+priv fn write_here(mut vm: Vm, p: Prog, object: V, key: V, v: V) -> bool needs { Libm, std.sys.Clock } fails { Raised } {
+    let (f, o) = seek_place(mut vm, p, object, key, v)?
+    if f is .Nil { return false }
+    if enter_meta(mut vm, p, f, o, key, v, 3)? { return true }
+    call_meta(mut vm, p, f, o, key, v, 3)?
+    false
+}
+
+priv fn read_method(mut vm: Vm, p: Prog, o: V, key: V) -> bool needs { Libm, std.sys.Clock } fails { Raised } {
+    if o is .Proxy(_) {
+        let f = meta_field(vm, o, vm.names.namecall)
+        if !(f is .Nil) { vm.ret = f; return false }
+    }
+    let top = vm.top
+    if read_here(mut vm, p, o, key)? { return true }
+    vm.top = top
+    if vm.ret is .Nil { fail wrong_method(mut vm, p, o, key) }
+    false
+}
+
+priv fn set_list(mut vm: Vm, t: u64, from: u64, n: u64, at: u64) {
+    let last = at + n - 1
+    if last > vm.tabs[t].arr.len() {
+        let before = weight(vm.tabs[t])
+        resize_array(mut vm.tabs[t], last)
+        let after = weight(vm.tabs[t])
+        if after > before { vm.bytes += after - before }
+    }
+    for i in 0..n { vm.tabs[t].arr[at + i - 1] = vm.st[from + i] }
+}
+
+priv fn prepare_for(mut vm: Vm, p: Prog, at: u64) fails { Raised } {
+    let what = ["limit", "step", "initial value"]
+    for i in [2u64, 0, 1] {
+        let v = vm.st[at + i]
+        let .Some(n) = as_number(vm, v) else { fail wrong(mut vm, p, "invalid 'for' ${what[i]} (number expected, got ${type_name(v)})") }
+        vm.st[at + i] = V.Num(n)
+    }
+}
+
+/// A `for` over a value that is not a function.
+priv fn prepare_in(mut vm: Vm, p: Prog, at: u64, known: bool) needs { Libm, std.sys.Clock } fails { Raised } {
+    let g = vm.st[at]
+    if known { fail wrong_type(mut vm, p, g, "iterate over") }
+    let meta = if g is .Tab(_) | .Proxy(_) { meta_of(vm, g) } else { NONE }
+    let f = fast_meta(mut vm, meta, M_ITER, vm.names.iter)
+    if !(f is .Nil) {
+        vm.st[at + 1] = g
+        vm.st[at] = f
+        call(mut vm, p, at, 1, 3)?
+        if vm.st[at] is .Nil { fail wrong_type(mut vm, p, V.Nil, "call") }
+        return
+    }
+    if !(fast_meta(mut vm, meta, M_CALL, vm.names.call) is .Nil) { return }
+    if g is .Tab(_) {
+        vm.st[at + 1] = g
+        vm.st[at + 2] = V.Iter(0)
+        vm.st[at] = V.Nil
+        return
+    }
+    fail wrong_type(mut vm, p, g, "iterate over")
+}
+
+priv fn make_closure(mut vm: Vm, p: Prog, proto: u32, base: u64, a: u64, fun: u64) {
+    let caps = p.protos[proto.to_u64()].caps
+    let id = add_fun(mut vm, Fun { proto, fid: 0, ups: Vec.with_capacity<V>(caps.len()) })
+    vm.bytes += caps.len() * 16
+    // First the function: it can hold itself.
+    vm.st[base + a] = V.Fun(id)
+    for cap in caps {
+        let v = if cap.up { vm.funs[fun].ups[cap.at.to_u64()] } else { vm.st[base + cap.at.to_u64()] }
+        vm.funs[id.to_u64()].ups.push(v)
+    }
+}
+
+/// `select(v, ...)` when `v` is not a plain place: same rules as the library.
+priv fn pick(mut vm: Vm, p: Prog, v: V, to: u64, n: u64) fails { Raised } {
+    if v is .Str { id, .. } { let b = bytes_of(vm, id); if b.len() > 0 && b[0] == 35 { vm.st[to] = V.Num(n.to_f64()); return } }
+    let .Some(x) = as_number(vm, v) else { fail bad_value(mut vm, p, "select", 1, "number", v) }
+    let k = to_int(x).to_i64()
+    if k < 0 { k = n.to_i64() + 1 + k }
+    if k < 1 { fail bad_arg(mut vm, p, "select", 1, "index out of range") }
+    let from = vm.frames[vm.frames.len() - 1].base.to_u64() - n
+    vm.st[to] = if k.to_u64() <= n { vm.st[from + k.to_u64() - 1] } else { V.Nil }
+}

@@ -1,0 +1,3 @@
+# Les entrées fabriquées pour cet audit
+`rare.rbxlx` : classes rares (`AudioEcho`, `FluxCapacitor` inventée), `Rect2D`, nom avec accents et `&<>`. `inconnu.rbxlx` : en plus, un type inventé `Tensor4`. `change.edit` : deux changements à mettre dans `changes/`.
+`achats/jeu.rbxlx` : une boutique, un message, une sauvegarde et un client tricheur ; ses parties sont à côté, `5faux.play` doit échouer. `autorite.rbxlx` et `autorite.play` : place en mode serveur. `rojo/` : projet Rojo dont les scripts sont dans des `.rbxmx`. `audit_e_tests.blood` : à mettre dans une copie de `studio/compat/` ; le second test doit échouer. Aucun fichier Luau ici : les scripts sont dans les places.

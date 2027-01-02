@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Calls. The type of the object chooses the sign, never the name of the method.
+namespace transpile
+
+/// A value given to something that wants the type `wants`, empty when unknown.
+fn Emit.argument(mut e: Emit, id: u64, wants: str) -> str fails { Invalid } {
+    if e.parse.nodes[id].kind == .Closure && is_func(wants) {
+        let all = signature(wants)
+        let _ = all.pop() ?? ""
+        // What Roblox gives to a closure is always its own.
+        e.takes = move all
+    }
+    let made = e.expr(id)?
+    e.takes.clear()
+    made
+}
+
+fn Emit.arguments(mut e: Emit, n: Node, wants: Vec<str>) -> Vec<str> fails { Invalid } {
+    let out = Vec.new<str>()
+    for i in 1u64..n.kids.len() {
+        out.push(e.argument(n.kids[i], if i <= wants.len() { wants[i - 1].clone() } else { "" })?)
+    }
+    out
+}
+
+priv fn refused(n: Node, why: str) -> Invalid { Invalid { reason: "Ligne ${n.line}, $why" } }
+
+fn Emit.emit_call(mut e: Emit, n: Node) -> str fails { Invalid } {
+    let callee = node(e, n.kids[0])
+    if callee.kind != .Field {
+        let wants = e.takes_of(bare(e.type_of(n.kids[0])))
+        let called = e.owner(n.kids[0])?
+        return "$called(${std.text.join(e.arguments(n, wants)?, ", ")})"
+    }
+    let (owner, method) = (callee.kids[0], callee.text.clone())
+    let of = e.names_type(owner)
+    if of == "Vec" {
+        if method == "new" && n.kids.len() == 1 { return "__bs.vec({})" }
+        fail refused(callee, "« Vec.$method » n'est pas pris en charge.")
+    }
+    if e.enums.contains(of) && e.fns.lookup("$of.$method").is_none() {
+        let tag = e.variant(of, method, callee.line)?
+        let held = e.arguments(n, [])?
+        let joined = std.text.join(held, ", ")
+        return if held.len() == 1 { "{ tag = \"$tag\", _0 = $joined }" } else { "{ tag = \"$tag\", values = { $joined } }" }
+    }
+    if !of.is_empty() {
+        let .Some(ty) = e.fns.lookup("$of.$method") else { fail refused(callee, "« $of » n'a pas de fonction « $method ».") }
+        return "${flat("$of.$method")}(${std.text.join(e.arguments(n, e.takes_of(ty))?, ", ")})"
+    }
+    let ty = bare(e.type_of(owner))
+    let recv = e.owner(owner)?
+    if e.structs.contains(ty) || e.enums.contains(ty) { return e.call_table(n, callee, ty, recv)? }
+    if ty == "@module" || ty == "@lib" {
+        let args = std.text.join(e.arguments(n, [])?, ", ")
+        // `roblox.Debris()` names a service that the top of the file does not prepare.
+        if e.parse.nodes[owner].text == "roblox" && !listed(" Players RunService ReplicatedStorage TweenService Workspace ServerStorage ", method) {
+            return "game:GetService(${luau_quote(method)})"
+        }
+        return "$recv.$method($args)"
+    }
+    if ty == "bool" || is_func(ty) { fail refused(callee, "une valeur « $ty » n'a pas de fonction « $method ».") }
+    // A BindableEvent carries any table, functions included; the rest of Roblox cannot.
+    let from = e.parse.nodes[owner].clone()
+    let gives = if ty == "@object" && !(from.kind == .Field && from.text == "Event") { "(@object) -> " } else { "() -> " }
+    let wants = Vec.new<str>()
+    if ty == "@object" || listed(EVENT_METHODS, method) { for _ in 1u64..n.kids.len() { wants.push(gives.clone()) } }
+    let args = e.arguments(n, wants)?
+    if e.builtin(ty, recv, method, args) is .Some(made) { return made }
+    let joined = std.text.join(args, ", ")
+    if ty == "str" {
+        if listed(" lower upper rep reverse sub gsub format gmatch ", method) { return "$recv:$method($joined)" }
+        fail refused(callee, "un texte n'a pas de fonction « $method ». Essaie string.$method(…).")
+    }
+    if is_list(ty) || is_number(ty) { fail refused(callee, "« $method » n'est pas pris en charge sur « $ty ».") }
+    if reserved_word(method) { fail refused(callee, "« $method » est un mot de Luau.") }
+    let known = ty == "@object" || listed(EVENT_METHODS, method)
+    let call = if known { "$recv:$method($joined)" } else {
+        e.need("call")
+        "__bs.call($recv, ${luau_quote(method)}${if args.is_empty() { "" } else { ", $joined" }})"
+    }
+    if !listed(LIST_METHODS, method) { return call }
+    if known { return "__bs.from_list($call)" }
+    e.need("each")
+    "__bs.each($call)"
+}
+
+/// What a closure given to this function receives: one type for each argument.
+fn Emit.takes_of(e: Emit, ty: str) -> Vec<str> {
+    if !is_func(ty) { return [] }
+    let all = signature(ty)
+    let _ = all.pop() ?? ""
+    all
+}
+
+/// A struct or an enum of this file: a field that holds a function, or a
+/// function `fn Round.start(r: Round)`.
+fn Emit.call_table(mut e: Emit, n: Node, callee: Node, ty: str, recv: str) -> str fails { Invalid } {
+    let method = callee.text.clone()
+    if e.field_type(ty, method) is .Some(held) {
+        let args = e.arguments(n, e.takes_of(bare(held)))?
+        if reserved_word(method) { return "$recv[\"$method\"](${std.text.join(args, ", ")})" }
+        return "$recv.$method(${std.text.join(args, ", ")})"
+    }
+    if e.fns.lookup("$ty.$method") is .Some(full) {
+        let wants = e.takes_of(full)
+        if wants.len() != n.kids.len() { fail refused(callee, "« $ty.$method » attend ${wants.len()} valeurs, objet compris.") }
+        let rest = Vec.new<str>()
+        for i in 1u64..wants.len() { rest.push(wants[i].clone()) }
+        let args: Vec<str> = [recv.clone()]
+        for one in e.arguments(n, rest)? { args.push(one.clone()) }
+        return "${flat("$ty.$method")}(${std.text.join(args, ", ")})"
+    }
+    if method == "clone" && n.kids.len() == 1 { return "__bs.clone($recv)" }
+    fail refused(callee, "« $ty » n'a ni champ ni fonction « $method ».")
+}
+
+/// The functions that Blood gives to its own values, whatever Roblox has.
+fn Emit.builtin(mut e: Emit, ty: str, recv: str, method: str, args: Vec<str>) -> Option<str> {
+    let joined = std.text.join(args, ", ")
+    if method == "push" { return .Some("__bs.push($recv, $joined)") }
+    if method == "contains" { return .Some("__bs.contains($recv, $joined)") }
+    if method == "starts_with" { return .Some("__bs.starts_with($recv, $joined)") }
+    if method == "ends_with" { e.need("ends_with"); return .Some("__bs.ends_with($recv, $joined)") }
+    if args.is_empty() {
+        if method == "len" { return .Some("__bs.len($recv)") }
+        if method == "clone" { return .Some("__bs.clone($recv)") }
+        if method == "is_empty" { return .Some("(__bs.len($recv) == 0)") }
+        if method == "to_owned" && ty == "str" { return .Some(recv.clone()) }
+        if method == "trim" && ty != "" { return .Some("string.match($recv, \"^%s*(.-)%s*$$\")") }
+    }
+    if ty == "str" && method == "split" && args.len() == 1 { return .Some("__bs.vec(string.split($recv, $joined))") }
+    if ty == "str" && method == "replace" && args.len() == 2 {
+        return .Some("table.concat(string.split($recv, ${args[0]}), ${args[1]})")
+    }
+    if is_list(ty) {
+        if args.is_empty() && listed(" pop clear sort ", method) { e.need(method); return .Some("__bs.$method($recv)") }
+        if args.len() == 1 && (method == "get" || method == "get_cloned") { return .Some("$recv[$joined]") }
+    }
+    if is_number(ty) || ty == "@object" {
+        if args.len() == 1 && (method == "min" || method == "max") { return .Some("math.$method($recv, $joined)") }
+        if args.is_empty() && listed(" abs floor ceil sqrt ", method) { return .Some("math.$method($recv)") }
+    }
+    if is_number(ty) && args.is_empty() && method.starts_with("to_") {
+        let to = method[3..method.len()].clone()
+        if !is_number(to) { return .None }
+        // Blood drops the decimals toward zero.
+        return .Some(if is_float(ty) && !is_float(to) { "__bs.idiv($recv, 1)" } else { recv.clone() })
+    }
+    .None
+}
+
+/// Helpers that few scripts need. They follow the ones of `prelude`.
+priv fn helper(name: str) -> str {
+    match name {
+        "call" => r#"local function __bs_field(v: any, name: string): any
+    return v[name]
+end
+-- A table without metatable keeps plain functions. Anything else has methods.
+function __bs.call(v: any, name: string, ...: any): ...any
+    local found, f = pcall(__bs_field, v, name)
+    if not found or f == nil then error(`{name} is not a function of this {typeof(v)}`, 2) end
+    if type(v) == "table" and getmetatable(v) == nil then return f(...) end
+    return f(v, ...)
+end
+"#,
+        "each" => r#"function __bs.each(v: any): any
+    if type(v) ~= "table" then error(`a list was expected, got {typeof(v)}`, 2) end
+    if v.__bs_vec then return v end
+    if #v == 0 and next(v) ~= nil then error("a list was expected, got a table with names", 2) end
+    return __bs.vec(v)
+end
+"#,
+        "ends_with" => r#"function __bs.ends_with(v: string, suffix: string): boolean
+    return #suffix <= #v and string.sub(v, #v - #suffix + 1) == suffix
+end
+"#,
+        "pop" => r#"function __bs.pop(v: any): any
+    if v.__bs_len == 0 then return nil end
+    v.__bs_len -= 1
+    local item = v[v.__bs_len]
+    v[v.__bs_len] = nil
+    return item
+end
+"#,
+        "clear" => r#"function __bs.clear(v: any)
+    for i = 0, v.__bs_len - 1 do v[i] = nil end
+    v.__bs_len = 0
+end
+"#,
+        "sort" => r#"function __bs.sort(v: any)
+    local raw = {}
+    for i = 0, v.__bs_len - 1 do raw[i + 1] = v[i] end
+    table.sort(raw)
+    for i = 1, #raw do v[i - 1] = raw[i] end
+end
+"#,
+        _ => ""
+    }
+}

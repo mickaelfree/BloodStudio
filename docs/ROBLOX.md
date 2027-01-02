@@ -67,17 +67,23 @@ Après `add`, une colonne déjà présente prend la valeur par défaut du type, 
 | `studio convert DOSSIER [--to luau]` | Réécrit les scripts de `src/` en Blood, ou de nouveau en Luau. |
 | `studio convert FICHIER` | Écrit la conversion d'un seul script sur la sortie standard. |
 | `studio build DOSSIER` | Écrit `build/NOM.rbxl`. |
-| `studio push DOSSIER` | Envoie un brouillon. |
-| `studio push DOSSIER --live PLACE_ID` | Publie pour les joueurs. Le numéro répété sert de confirmation. |
-| `studio versions DOSSIER` | Donne la dernière version en ligne. |
-| `studio rollback DOSSIER VERSION PLACE_ID` | Remet une ancienne version. |
+| `studio push DOSSIER` | Montre le brouillon qui partirait ; `--yes RÉVISION` l'envoie. |
+| `studio push DOSSIER --live PLACE_ID` | Montre ce que les joueurs recevraient et perdraient, et la commande exacte. N'envoie rien. |
+| `studio push DOSSIER --live PLACE_ID --yes RÉVISION` | Publie ce qui a été montré. Refusé si le jeu ou la version a changé depuis. |
+| `studio share DOSSIER` | Montre ce qui irait sur Git ; `--yes RÉVISION` l'envoie. |
+| `studio versions DOSSIER` | Donne la dernière version en ligne, et les vingt dernières avec leur date. |
+| `studio rollback DOSSIER VERSION PLACE_ID` | Montre ce qui reviendrait et ce que les joueurs perdraient ; `--yes RÉVISION` remet cette version. |
+| `studio compte …` | La clé, ce qu'elle peut faire, les expériences, le lien avec un jeu : [`studio/compte`](../studio/compte/README.md). |
 
 Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. Détail :
 
 - `build` : `{"ok":true,"game":"NOM","output":"build/NOM.rbxl","changes":["Workspace/Door Transparency"],"issues":[]}` ; en erreur, `ok:false` et `issues` `[{path,message}]` ou `error`.
 - `sync` : suit Git, reconstruit `build/NOM.rbxl`, répond `{"ok","message","revision"}`.
 - `convert` : `{"ok":true,"converted":180,"kept":[{"path","line","reason"}]}` ; `converted` compte les scripts changés par cet appel, `kept` ceux qui restent tels quels. Deux versions différentes d'un script : `ok:false` et `conflicts`, rien n'est écrit.
+- `versions` : `{"ok":true,"place":"ID","online":N,"local":N,"versions":[{"version":N,"made":"DATE","live":true}]}` ; `live` : vue des joueurs.
 - `pull`, `push` et `rollback` : `{"ok":true,"version":N}`. Conflit de `pull` : `{"ok":false,"error":"…","conflicts":["chemin"]}`.
+
+- Sans accord, `push`, `push --live`, `rollback` et `share` : `{"ok":false,"status":"approval_required","would","lost","changes","revision","command"}`, sortie 2, rien n'est parti. `lost` vaut `null` si le jeu en ligne n'a pas pu être lu. La révision dit aussi ce qui est permis : l'accord d'un brouillon ne publie pas.
 
 Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
 
@@ -85,7 +91,9 @@ Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
 
 ## La clé
 
-Lue dans la variable `ROBLOX_API_KEY`. Jamais dans un argument, un fichier du dépôt, un journal ou un message d'erreur. **Aucun agent du swarm n'a de clé et aucun ne contacte Roblox.** Seul le chef fait l'essai réel, avec l'accord du propriétaire.
+Lue dans la variable `ROBLOX_API_KEY`, sinon dans le fichier que `studio compte cle` ou la page « Compte Roblox » de la fenêtre garde sur l'ordinateur de la personne, hors du dépôt : voir [`studio/compte`](../studio/compte/README.md). Jamais dans un argument, un fichier du dépôt, un journal ou un message d'erreur. **Aucun agent du swarm n'a de clé et aucun ne contacte Roblox.** Seul le chef fait l'essai réel, avec l'accord du propriétaire.
+
+`studio.game` peut dire à quelle expérience le jeu appartient : `place NUMÉRO`, que les envois suivent, et `universe NUMÉRO`, que `studio compte lier` ajoute et que `studio compte essaie` lit pour dire si la clé a le droit sur ce jeu. Ce sont des numéros publics.
 
 ## Jouer et faire la publicité d'un jeu existant
 

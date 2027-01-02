@@ -1,0 +1,461 @@
+//! luau
+// Kit tycoon: the plot of each player, what stands on it and what it earned. A
+// client asks for nothing: the server looks at who walks on a button or on the till.
+//
+//   let Tycoon = require(game.GetService("ServerScriptService").Tycoon)
+//   Tycoon.owns(player, "Mill")          is it bought?
+//   Tycoon.rate(player)                  what the plot earns in one second
+//   Tycoon.give(player, "Mill")          for free, whatever its place in the list
+//   Tycoon.reset(player)                 the plot is empty again, and so is its till
+//   Rebirth.add_reset(Tycoon.reset, Tycoon.title)   with the kit rebirth
+//   Tycoon.on_buy({ player, id => … })   after each new thing
+//   Tycoon.on_take({ player, amount => … })   each time the till is emptied
+//
+// A machine can stand still for a while: a breakdown, the water, the night.
+//   Tycoon.still({ plot, id => return … })   true: this machine makes nothing now. Asked
+//                                        four times a second, only for what is bought;
+//                                        no waiting
+//   Tycoon.refresh(plot)                 asks at once, when something has just changed
+//   Tycoon.plots()                       each plot, by its number: number, folder, floor,
+//                                        owner (a player or nil), things (Id → its model)
+// The model of a machine that stands still has the attribute Still, for the screens, and
+// the Rate of the floor does not count it. Tycoon.rate does: it is what the plot is worth.
+// A machine that stood still when its owner left earns nothing while they are away.
+namespace tycoon
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.TycoonSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+    // After the kit monnaie, which corrects a wrong Most.
+    let Money = require(ReplicatedStorage.MonnaieSettings)
+
+    let Tycoon = Table {}
+    // The lines without a mistake, in their order, and by Id.
+    let works = Table {}
+    let known = Table {}
+    // The plots in the order of their numbers; player → its plot.
+    let plots = Table {}
+    let mine = Table {}
+    let waiting = Table {}
+    let (on_buy, on_take) = (Table {}, Table {})
+    let stills = Table {}
+    // Functions of `still` that stopped with an error, already told.
+    let broken = Table {}
+    Tycoon.title = Settings.Plot || "Plot"
+    // How fast a belt goes, in studs a second.
+    let belt_speed = 6
+
+    fn setting(name, low, high, usual) {
+        let value = Settings[name]
+        // NaN fails the comparison.
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("TycoonSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let shown = setting("Show", 1, 100, 3)
+    let away = setting("Away", 0, 1, 0.25)
+    let away_hours = setting("AwayHours", 0, 10000, 8)
+
+    let welcome = setting("Welcome", 0, Money.Most, 0)
+    Sauvegarde.add("Tycoon", Table { Owned: Table {}, Still: Table {}, Till: welcome, Seen: 0 })
+
+    // What is wrong with this line, or nil.
+    fn mistake(one) {
+        if typeof(one) != "table" || typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") || luau.len(one.Id) > 40 { return "each line of Works needs an Id, with letters, digits and _ only" }
+        if known[one.Id] { return "two lines have the Id ${one.Id}" }
+        if !Demandes.whole(one.Price, 0, Money.Most) { return "the Price of ${one.Id} must be a whole number, no more than Most in MonnaieSettings" }
+        if !Monnaie.known(one.Money) { return "${one.Id} is paid in ${one.Money}, which is not in MonnaieSettings" }
+        if one.Gain != () && !(Demandes.whole(one.Gain, 1, Money.Most) && typeof(one.Every) == "number" && one.Every >= 0.1 && one.Every <= 86400) { return "${one.Id} needs a whole Gain and an Every from 0.1 seconds" }
+        if one.Bonus != () && !(typeof(one.Bonus) == "number" && one.Bonus >= 0 && one.Bonus <= 1000) { return "the Bonus of ${one.Id} must be a number from 0" }
+        // Earlier: so two lines never wait for each other.
+        if one.After != () && !known[one.After] { return "the After of ${one.Id} must be the Id of a line before it" }
+        return ()
+    }
+    for (_, one) in if typeof(Settings.Works) == "table" { Settings.Works } else { Table {} } {
+        let why = mistake(one)
+        if why { warn("TycoonSettings: ${why}") } else {
+            known[one.Id] = one
+            table.insert(works, one)
+        }
+    }
+    if luau.len(works) == 0 { warn("TycoonSettings: Works has nothing to buy") }
+
+    // What is not bought waits here, whole.
+    let store = Instance.new("Folder")
+    store.Name = "TycoonLoin"
+    store.Parent = ReplicatedStorage
+    // To one player: ("buy", id, place), ("poor", id, missing), ("take", amount,
+    // place) and ("back", amount).
+    let show = Instance.new("RemoteEvent")
+    show.Name = "TycoonShow"
+    show.Parent = ReplicatedStorage
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return root
+    }
+
+    // A client can claim a touch from anywhere: look where it stands.
+    fn near(block, root) {
+        let at = block.CFrame.PointToObjectSpace(root.Position)
+        let half = block.Size / 2
+        return math.abs(at.X) <= half.X + 3 && math.abs(at.Z) <= half.Z + 3 && math.abs(at.Y) <= half.Y + 7
+    }
+
+    fn bonus_of(saved) {
+        let more = 1
+        for (_, one) in works { if one.Bonus && saved.Owned[one.Id] { more += one.Bonus } }
+        return more
+    }
+
+    // `still`: Id → true for what does not count.
+    fn rate_of(saved, still) {
+        let rate = 0
+        for (_, one) in works { if one.Gain && saved.Owned[one.Id] && !(still && still[one.Id]) { rate += one.Gain / one.Every } }
+        return rate * bonus_of(saved)
+    }
+
+    // Does a script of the game stop this machine? A mistake in one never stops the others.
+    fn stopped(plot, id) {
+        for (_, f) in stills {
+            let (ok, answer) = pcall(f, plot, id)
+            if ok && answer { return true }
+            if !ok && !broken[f] {
+                broken[f] = true
+                warn("Tycoon.still: a function stopped, so it stops no machine: ${answer}")
+            }
+        }
+        return false
+    }
+
+    fn turn_belt(plot, id) {
+        let belt = plot.belts[id]
+        if !belt { return }
+        let way = (belt.GetAttribute("To") - belt.GetAttribute("From")).Unit
+        belt.AssemblyLinearVelocity = if plot.still[id] { Vector3.zero } else { way * belt_speed }
+    }
+
+    // What stands still, and what the rest earns.
+    fn check(plot, saved) {
+        // A plot that was saved before this kit could stop a machine.
+        if saved && !saved.Still { saved.Still = Table {} }
+        for (_, one) in works {
+            if !one.Gain { continue }
+            let still = saved != () && saved.Owned[one.Id] == true && stopped(plot, one.Id)
+            // For the visit to come: leaving starts nothing again.
+            if saved { saved.Still[one.Id] = if still { true } else { () } }
+            if still == (plot.still[one.Id] == true) { continue }
+            plot.still[one.Id] = still
+            if plot.things[one.Id] { plot.things[one.Id].SetAttribute("Still", still) }
+            turn_belt(plot, one.Id)
+        }
+        let rate = if saved { rate_of(saved, plot.still) } else { 0 }
+        if rate == plot.rate { return }
+        plot.rate = rate
+        plot.floor.SetAttribute("Rate", rate)
+    }
+
+    // The plot as its owner has it: bought things stand, the next buttons show.
+    fn draw(plot, saved) {
+        let left = if saved { shown } else { 0 }
+        for (_, one) in works {
+            let owned = saved != () && saved.Owned[one.Id] == true
+            let thing = plot.things[one.Id]
+            if thing { thing.Parent = if owned { plot.folder } else { store } }
+            let belt = plot.belts[one.Id]
+            if belt { belt.Parent = if owned { plot.folder } else { store } }
+            let button = plot.buttons[one.Id]
+            if button {
+                let soon = !owned && saved != () && (!one.After || saved.Owned[one.After] == true)
+                button.Parent = if soon && left > 0 { plot.folder } else { store }
+                if soon { left -= 1 }
+            }
+        }
+        check(plot, saved)
+        plot.floor.SetAttribute("Till", if saved { math.floor(saved.Till) } else { 0 })
+    }
+
+    fn go(player) {
+        let plot = mine[player]
+        let root = alive(player)
+        if !plot || !root { return }
+        let place = plot.arrival || plot.floor
+        player.Character.PivotTo(CFrame.new(place.Position + Vector3.new(0, place.Size.Y / 2 + 3, 0)) * place.CFrame.Rotation)
+    }
+
+    // The plot as it was left, once the data of its owner is here.
+    fn open_plot(player) {
+        let plot = mine[player]
+        let saved = Sauvegarde.get(player, "Tycoon")
+        if !plot || !saved { return }
+        // The machines went on, slower, without their owner.
+        let gone = math.clamp(os.time() - saved.Seen, 0, away_hours * 3600)
+        let gift = if saved.Seen > 0 { math.floor(rate_of(saved, saved.Still) * gone * away) } else { 0 }
+        // A till that is nearly full takes, and says, only what fits.
+        gift = math.min(gift, math.max(math.floor(Money.Most - saved.Till), 0))
+        if gift > 0 { saved.Till += gift }
+        saved.Seen = os.time()
+        draw(plot, saved)
+        player.SetAttribute("Plot", plot.number)
+        // A minute away is no news.
+        if gift > 0 && gone > 60 { show.FireClient(player, "back", gift) }
+    }
+
+    // A plot at once, before the data: nobody starts to walk, and is then moved.
+    fn take_plot(player) {
+        if mine[player] { return }
+        let plot = ()
+        for (_, one) in plots { if !one.owner && !plot { plot = one } }
+        if !plot {
+            if !table.find(waiting, player) { table.insert(waiting, player) }
+            player.SetAttribute("Plot", 0)
+            return
+        }
+        plot.owner = player
+        plot.clock = Table {}
+        mine[player] = plot
+        plot.floor.SetAttribute("Owner", player.Name)
+        go(player)
+        open_plot(player)
+    }
+
+    fn leave(player) {
+        let place = table.find(waiting, player)
+        if place { table.remove(waiting, place) }
+        let plot = mine[player]
+        mine[player] = ()
+        if !plot { return }
+        plot.owner = ()
+        plot.floor.SetAttribute("Owner", ())
+        draw(plot, ())
+        // The first who waits.
+        let other = waiting[1]
+        if other {
+            table.remove(waiting, 1)
+            take_plot(other)
+        }
+    }
+
+    fn Tycoon.owns(player, id) {
+        let saved = Sauvegarde.get(player, "Tycoon")
+        return saved != () && saved.Owned[id] == true
+    }
+
+    fn Tycoon.rate(player) {
+        let saved = Sauvegarde.get(player, "Tycoon")
+        return if saved { rate_of(saved) } else { 0 }
+    }
+
+    fn Tycoon.on_buy(f) {
+        table.insert(on_buy, f)
+    }
+
+    fn Tycoon.on_take(f) {
+        table.insert(on_take, f)
+    }
+
+    fn Tycoon.still(f) {
+        table.insert(stills, f)
+    }
+
+    fn Tycoon.refresh(plot) {
+        check(plot, plot.owner && Sauvegarde.get(plot.owner, "Tycoon"))
+    }
+
+    fn Tycoon.plots() {
+        return plots
+    }
+
+    fn Tycoon.give(player, id) {
+        let saved = Sauvegarde.get(player, "Tycoon")
+        if !saved || !known[id] { return false }
+        if saved.Owned[id] { return true }
+        saved.Owned[id] = true
+        let plot = mine[player]
+        if plot {
+            draw(plot, saved)
+            show.FireClient(player, "buy", id, plot.things[id])
+        }
+        for (_, f) in on_buy { task.spawn(f, player, id) }
+        return true
+    }
+
+    fn Tycoon.reset(player) {
+        let saved = Sauvegarde.get(player, "Tycoon")
+        if !saved { return false }
+        saved.Owned = Table {}
+        saved.Till = 0
+        if mine[player] { draw(mine[player], saved) }
+        return true
+    }
+
+    // Nothing waits between the payment and the thing: both happen, or neither.
+    fn buy(plot, one, button, limb) {
+        let player = plot.owner
+        if !player || !player.Character || !limb.IsDescendantOf(player.Character) || button.Parent != plot.folder { return }
+        let root = alive(player)
+        let saved = Sauvegarde.get(player, "Tycoon")
+        if !root || !saved || saved.Owned[one.Id] || !near(button, root) { return }
+        if Monnaie.may_sell && !Monnaie.may_sell(player, "Tycoon", one.Price, one.Money) {
+            if Demandes.allow(player, "TycoonPoor", 1) { show.FireClient(player, "failed") }
+            return
+        }
+        if !Monnaie.take(player, one.Price, one.Money) {
+            let missing = one.Price - (Monnaie.amount(player, one.Money) || 0)
+            // Every limb touches: said once.
+            if Demandes.allow(player, "TycoonPoor", 1) { show.FireClient(player, "poor", one.Id, missing) }
+            return
+        }
+        Tycoon.give(player, one.Id)
+    }
+
+    // A contact starts it; who stays on the till goes on taking, once a second.
+    fn empty_till(plot) {
+        let player = plot.owner
+        if !player || !plot.taking || os.clock() - (plot.taken || 0) < 1 { return }
+        let root = alive(player)
+        let saved = Sauvegarde.get(player, "Tycoon")
+        if !saved { return }
+        if !root || !near(plot.taking, root) {
+            plot.taking = ()
+            return
+        }
+        let amount = math.floor(saved.Till)
+        if amount < 1 { return }
+        plot.taken = os.clock()
+        let before = Monnaie.amount(player)
+        if !Monnaie.earn(player, amount) { return }
+        saved.Till -= amount
+        plot.floor.SetAttribute("Till", 0)
+        // What was really gained: a pet may have added something.
+        let gained = Monnaie.amount(player) - before
+        show.FireClient(player, "take", gained, plot.taking)
+        for (_, f) in on_take { task.spawn(f, player, gained) }
+    }
+
+    // The way of a belt: along its longest side, from the end that is near its machine.
+    fn lay(belt, thing) {
+        let long = belt.Size.X >= belt.Size.Z
+        let half = if long { belt.CFrame.RightVector * (belt.Size.X / 2) } else { belt.CFrame.LookVector * (belt.Size.Z / 2) }
+        let top = belt.Position + belt.CFrame.UpVector * (belt.Size.Y / 2)
+        let source = if thing { thing.GetPivot().Position } else { top - half }
+        let back = (top + half - source).Magnitude < (top - half - source).Magnitude
+        belt.SetAttribute("Speed", belt_speed)
+        belt.SetAttribute("From", if back { top + half } else { top - half })
+        belt.SetAttribute("To", if back { top - half } else { top + half })
+    }
+
+    // The folder of this floor becomes a plot. Its blocks take its number, so that
+    // no name is there twice: Bouton_Mill2, Caisse2.
+    fn find(floor) {
+        let number = tonumber(string.match(floor.Name, "^Parcelle_(%d+)$") || "")
+        if !number || !floor.IsA("BasePart") { return }
+        let folder = floor
+        while folder.Parent && folder.Parent != workspace { folder = folder.Parent }
+        for (_, other) in plots {
+            if other.folder == folder || other.number == number {
+                warn("Tycoon: ${floor.Name}: two plots have the same folder or the same number")
+                return
+            }
+        }
+        let plot = Table { number: number, floor: floor, folder: folder, things: Table {}, buttons: Table {}, belts: Table {}, tills: Table {}, still: Table {}, clock: Table {} }
+        for (_, item) in folder.GetDescendants() {
+            let button = item.IsA("BasePart") && string.match(item.Name, "^Bouton_([%w_]+)$")
+            let belt = item.IsA("BasePart") && string.match(item.Name, "^Tapis_([%w_]+)$")
+            if known[item.Name] && !plot.things[item.Name] && (item.IsA("Model") || item.IsA("BasePart")) {
+                plot.things[item.Name] = item
+            } else if button && known[button] {
+                plot.buttons[button] = item
+            } else if item.Name == "Caisse" && item.IsA("BasePart") {
+                table.insert(plot.tills, item)
+            } else if belt && known[belt] && known[belt].Gain {
+                plot.belts[belt] = item
+            } else if item.Name == "Place" && item.IsA("BasePart") {
+                plot.arrival = item
+            }
+        }
+        for (id, button) in plot.buttons {
+            button.Name = "Bouton_${id}${number}"
+            button.SetAttribute("Work", id)
+            button.SetAttribute("Plot", number)
+            button.AddTag("TycoonBouton")
+            button.Touched.Connect({ limb => buy(plot, known[id], button, limb) })
+        }
+        for (_, one) in works {
+            if !plot.things[one.Id] { warn("Tycoon: nothing is named ${one.Id} on plot ${number}") }
+            if !plot.buttons[one.Id] { warn("Tycoon: no block is named Bouton_${one.Id} on plot ${number}") }
+        }
+        for (id, belt) in plot.belts {
+            belt.Name = "Tapis_${id}${number}"
+            lay(belt, plot.things[id])
+            turn_belt(plot, id)
+        }
+        // Several blocks for the same money: Caisse2, Caisse2_2, Caisse2_3.
+        for (at, till) in plot.tills {
+            till.Name = if at == 1 { "Caisse${number}" } else { "Caisse${number}_${at}" }
+            till.Touched.Connect({ limb =>
+                if plot.owner && plot.owner.Character && limb.IsDescendantOf(plot.owner.Character) {
+                    plot.taking = till
+                    empty_till(plot)
+                }
+            })
+        }
+        if luau.len(plot.tills) == 0 { warn("Tycoon: no block is named Caisse on plot ${number}") }
+        floor.AddTag("TycoonParcelle")
+        floor.SetAttribute("Number", number)
+        draw(plot, ())
+        table.insert(plots, plot)
+        table.sort(plots, { a, b => return a.number < b.number })
+    }
+    for (_, block) in workspace.GetDescendants() { find(block) }
+    if luau.len(plots) == 0 { warn("Tycoon: no block of the map is named Parcelle_1") }
+
+    fn join(player) {
+        player.CharacterAdded.Connect({ =>
+            go(player)
+            // Roblox may still put a new character on the start.
+            task.wait(0.1)
+            go(player)
+        })
+        take_plot(player)
+    }
+    Players.PlayerAdded.Connect(join)
+    for (_, player) in Players.GetPlayers() { task.spawn(join, player) }
+    Sauvegarde.on_ready(open_plot)
+    Players.PlayerRemoving.Connect(leave)
+
+    // One loop for all the machines.
+    task.spawn({ =>
+        let last = os.clock()
+        while true {
+            task.wait(0.25)
+            let now = os.clock()
+            let dt = now - last
+            last = now
+            for (player, plot) in mine {
+                let saved = Sauvegarde.get(player, "Tycoon")
+                if !saved { continue }
+                saved.Seen = os.time()
+                check(plot, saved)
+                let more = bonus_of(saved)
+                let before = math.floor(saved.Till)
+                for (_, one) in works {
+                    if !one.Gain || !saved.Owned[one.Id] || plot.still[one.Id] { continue }
+                    let age = (plot.clock[one.Id] || 0) + dt
+                    let times = math.floor(age / one.Every)
+                    plot.clock[one.Id] = age - times * one.Every
+                    saved.Till = math.min(saved.Till + times * one.Gain * more, Money.Most)
+                }
+                if plot.taking { empty_till(plot) }
+                if math.floor(saved.Till) != before { plot.floor.SetAttribute("Till", math.floor(saved.Till)) }
+            }
+        }
+    })
+    return Tycoon
+}

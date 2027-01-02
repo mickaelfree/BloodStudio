@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The barest Linux there is: an empty folder that becomes the whole disk. In it,
+// the C library, its loader, /proc, five devices, this program and the archive.
+// No network, no screen, no card, no shell, no other program, not even `env`.
+namespace pack
+
+/// Provided by the program itself, never by a library.
+pub extern service Kernel {
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: u64, data: u64) -> i32 fails { std.os.Errno } = "mount"
+    fn chroot(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chroot"
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
+    fn prctl(what: i32, a: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn getppid() -> i32 = "getppid"
+}
+
+// CLONE_NEWUSER, CLONE_NEWNS, CLONE_NEWNET, CLONE_NEWIPC.
+priv const ALONE: i32 = 268_435_456 | 131_072 | 1_073_741_824 | 134_217_728
+// MS_BIND with MS_REC, MS_PRIVATE with MS_REC.
+priv const SHOW: u64 = 4096 | 16384
+priv const KEEP_HERE: u64 = 262_144 | 16384
+priv const DEVICES: [str; 5] = ["null", "zero", "full", "random", "urandom"]
+/// What the disk of this world may hold at its top.
+priv const TOP: str = " BloodStudio archive.tar.gz dev jeux lib lib64 pack proc tmp usr "
+
+@derive(std.Json)
+pub struct Look { pub what: str, pub ok: bool, pub found: str }
+
+priv fn write_line(path: str, text: str) needs { std.sys.Fs } fails { Broken } {
+    try {
+        let fd = std.sys.Fs.open(path, .WriteOnly)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { kind, .. } => fail Broken { why: "$path : $kind" } }
+}
+
+priv fn show(from: str, to: str, flags: u64) needs { Kernel } fails { Broken } {
+    provide { std.mem.Arena } {
+        try { let _ = Kernel.mount(std.ffi.CStr.from_str(from)?, std.ffi.CStr.from_str(to)?, c"none", flags, 0)? } catch {
+            std.os.Errno { code } => fail Broken { why: "monter $to : refusé par le système (erreur $code)" },
+            std.Malformed { .. } => fail Broken { why: "$to : un nom avec un zéro" },
+        }
+    }
+}
+
+// The C library that this very program uses, and the parts of it beside.
+priv fn copy_library(root: str) needs { std.sys.Fs } fails { Broken } {
+    let seen = Vec.new<str>()
+    for line in text_of("/proc/self/maps")?.lines() {
+        let at = line.find("/") ?? continue
+        let path = line[at..line.len()].clone()
+        if path.contains(".so") && !seen.contains(path) { seen.push(path) }
+    }
+    if seen.is_empty() { fail Broken { why: "la bibliothèque C de cette machine est introuvable" } }
+    for path in seen {
+        put("$root$path", bytes_of(path)?, true)?
+        let dir = std.path.parent(path) ?? "/"
+        if there("$dir/libm.so.6") { put("$root$dir/libm.so.6", bytes_of("$dir/libm.so.6")?, true)? }
+        // Programs name their loader by this path, whatever the machine.
+        if last_word(path).starts_with("ld-linux") { put("$root/lib64/${last_word(path)}", bytes_of(path)?, true)? }
+    }
+}
+
+/// Make `root` the whole disk of this process and of those it will start.
+pub fn close_world(root: str) needs { std.sys.Fs, Kernel } fails { Broken } {
+    copy_library(root)?
+    for d in ["dev", "proc", "tmp", "jeux", "lib"] { folder("$root/$d")? }
+    for d in DEVICES { put("$root/dev/$d", [], false)? }
+    let user = std.os.current_euid() ?? 0
+    let group = "0"
+    for line in text_of("/proc/self/status")?.lines() { if line.starts_with("Gid:") { let parts = line.split("\t"); if parts.len() > 2 { group = parts[2].trim().clone() } } }
+    try { let _ = Kernel.unshare(ALONE)? } catch { std.os.Errno { code } => fail Broken { why: "un monde à part : refusé par le système (erreur $code)" } }
+    write_line("/proc/self/setgroups", "deny")?
+    write_line("/proc/self/uid_map", "0 $user 1")?
+    write_line("/proc/self/gid_map", "0 $group 1")?
+    show("none", "/", KEEP_HERE)?
+    show("/proc", "$root/proc", SHOW)?
+    for d in DEVICES { show("/dev/$d", "$root/dev/$d", SHOW)? }
+    provide { std.mem.Arena } {
+        try {
+            let _ = Kernel.chroot(std.ffi.CStr.from_str(root)?)?
+            let _ = Kernel.chdir(c"/")?
+        } catch {
+            std.os.Errno { code } => fail Broken { why: "changer de disque : refusé par le système (erreur $code)" },
+            std.Malformed { .. } => fail Broken { why: "$root : un nom avec un zéro" },
+        }
+    }
+}
+
+/// From inside: a wall that was asked for is not yet a wall.
+pub fn looks() -> Vec<Look> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let out = Vec.new<Look>()
+    let top = names("/")
+    let odd = [n.clone() for n in top if !TOP.contains(" $n ")]
+    // /usr holds the C library on most machines, and nothing else.
+    let libs = Vec.new<str>()
+    for d in ["/usr", "/lib", "/lib64"] { for f in walk(d, { _ => true }) catch { Broken { .. } => Vec.new<str>() } { if !libs.contains(last_word(f)) { libs.push(last_word(f)) } } }
+    for l in libs { if !l.starts_with("libc.so") && !l.starts_with("libm.so") && !l.starts_with("ld-linux") && !l.starts_with("libc-") && !l.starts_with("libm-") && !l.starts_with("ld-") { odd.push(l.clone()) } }
+    out.push(Look { what: "le disque entier", ok: odd.is_empty(), found: "${std.text.join(top, " ")} ; bibliothèques : ${std.text.join(libs, " ")}" })
+    let cards = Vec.new<str>()
+    for line in (std.sys.Fs.read_text("/proc/self/net/dev") ?? ": illisible").lines() { if line.contains(":") { cards.push(line.split(":")[0].trim().clone()) } }
+    let roads = (std.sys.Fs.read_text("/proc/self/net/route") ?? "x\nillisible").trim().lines().len()
+    out.push(Look { what: "réseau", ok: cards == ["lo"] && roads <= 1, found: "${std.text.join(cards, " ")}, ${if roads == 0 { 0 } else { roads - 1 }} route" })
+    let devices = names("/dev")
+    out.push(Look { what: "écran, carte graphique, son, clavier", ok: devices.len() == DEVICES.len(), found: "/dev : ${std.text.join(devices, " ")}" })
+    let alive = Vec.new<str>()
+    for p in ["/bin/sh", "/usr/bin/env", "sh", "bash", "env", "cp", "python3", "node", "perl", "git", "curl", "ffmpeg", "blood", "luau", "lune"] {
+        let cmd = std.sys.argv_command([p.clone(), "--version"])
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        let started = try std.sys.Process.run_status(cmd)
+        if started.is_ok() { alive.push(p.clone()) }
+    }
+    out.push(Look { what: "autres programmes", ok: alive.is_empty(), found: if alive.is_empty() { "aucun ne démarre sur 15 essayés" } else { std.text.join(alive, " ") } })
+    let doors = [v.clone() for v in ["DISPLAY", "WAYLAND_DISPLAY", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] if std.sys.Env.var(v).is_some()]
+    out.push(Look { what: "chemin vers un bureau", ok: doors.is_empty(), found: if doors.is_empty() { "aucun" } else { std.text.join(doors, " ") } })
+    out
+}

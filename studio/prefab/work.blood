@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What one does with pieces: give back, send up to the piece, make one, rename,
+// take to another game. Pure: files in, files out. The program writes them.
+namespace prefab
+
+pub struct Plan {
+    // The files that change, with their whole new text.
+    pub files: Vec<File> = [],
+    pub gone: Vec<str> = [],
+    pub notes: Vec<str> = [],
+    // Poses that look different after, and how many stay as they are.
+    pub moved: Vec<str> = [],
+    pub still: u64 = 0,
+    // Changes made in place that no longer find their target.
+    pub lost: Vec<Issue> = [],
+    // Everything else that is wrong after.
+    pub wrong: Vec<Issue> = [],
+}
+
+pub fn text_of(files: Vec<File>, path: str) -> Option<str> {
+    for f in files { if f.path == path { return .Some(f.text.clone()) } }
+    .None
+}
+
+pub fn put_text(mut files: Vec<File>, path: str, text: str) {
+    for f in mut files { if f.path == path { f.text = text.clone(); return } }
+    files.push(File { path: path.clone(), text: text.clone() })
+}
+
+fn file_of(files: Vec<File>, path: str) -> File { File { path: path.clone(), text: text_of(files, path) ?? "" } }
+
+// What each pose of the maps makes, whatever its rank in the file.
+priv fn faces(files: Vec<File>) -> (Map<str, str>, Vec<Issue>) {
+    let out = Map.new<str, str>()
+    let l = library(files)
+    l.check()
+    for f in files {
+        if !is_map(f.path) { continue }
+        let s = l.map(f)
+        for m in l.forms[s.form].below { if m.form.is_some() { out.insert("${stem(f.path)}/${m.name}", std.text.to_hex(std.crypto.sha256(std.bytes.of_str(l.one(m)))[0..16].to_vec())) } }
+    }
+    (out, l.issues())
+}
+
+/// What goes from these files to those, and what it does to every pose.
+pub fn compare(before: Vec<File>, after: Vec<File>, notes: Vec<str>) -> Plan {
+    let out = Plan { notes: notes.clone() }
+    for f in after { if text_of(before, f.path) is .Some(old) && old == f.text { continue }; out.files.push(f.clone()) }
+    for f in before { if text_of(after, f.path).is_none() { out.gone.push(f.path.clone()) } }
+    let ((old, faults), (new, wrong)) = (faces(before), faces(after))
+    for name in new.keys_view() { if old.lookup(name) is .Some(h) { if new.lookup(name) == .Some(h) { out.still += 1 } else { out.moved.push(name.clone()) } } }
+    for line in cited(before, after) { out.notes.push(line.clone()) }
+    let known = Set.new<str>()
+    for i in faults { let _ = known.insert("${i.path}:${i.message}") }
+    for i in wrong { if known.contains("${i.path}:${i.message}") { continue }; if i.lost { out.lost.push(i.clone()) } else { out.wrong.push(i.clone()) } }
+    out
+}
+
+/// A pose, written `Village/M3`.
+struct Pose { path: str, node: Node, real: str }
+
+fn pose_of(files: Vec<File>, lib: Library, target: str) -> Pose fails { Bad } {
+    let cut = target.find("/") ?? fail Bad { reason: "écrire CARTE/POSE, comme Village/M3" }
+    let (map, name) = (target[0..cut].clone(), target[cut + 1..target.len()].clone())
+    let maps = [f.path.clone() for f in files if (is_map(f.path) || is_piece_file(f.path))]
+    for path in maps {
+        if stem(path) != map { continue }
+        let bad = Vec.new<Issue>()
+        let p = read(file_of(files, path), mut bad)
+        if !bad.is_empty() { fail Bad { reason: "$path ligne ${bad[0].line} : ${bad[0].message}" } }
+        for n in p.body {
+            if n.name != name { continue }
+            if n.verb != .Piece { fail Bad { reason: "$target n'est pas une pièce posée" } }
+            let real = lib.known(n.of) ?? fail Bad { reason: "la pièce ${n.of} n'existe pas${near(n.of, lib.names())}" }
+            return Pose { path: path.clone(), node: n.clone(), real }
+        }
+        fail Bad { reason: "aucune pose ne s'appelle $name dans $path${near(name, [n.name.clone() for n in p.body if n.verb == .Piece])}" }
+    }
+    fail Bad { reason: "aucune carte de pièces ne s'appelle $map${near(map, [stem(p) for p in maps])}" }
+}
+
+/// What a pose says by itself, without its place.
+pub fn own(n: Node) -> Vec<Prop> {
+    let out = [p.clone() for p in n.props if p.name != "Position" && p.name != "Angle" && p.name != "Scale" && p.name != "si"]
+    for c in n.changes { out.push(change_row(c)) }
+    out
+}
+
+// Does `Toit/Pente1.Color` belong to what was asked: nothing, `Toit`, `Toit/Pente1.couleur`, `porte`?
+priv fn asked(name: str, what: str) -> bool {
+    if what.is_empty() { return true }
+    let plain = if name.starts_with("+") { name[1..name.len()].clone() } else { name.clone() }
+    let dot: Option<u64> = try what.rfind(".")
+    let long = if dot is .Some(d) { "${what[0..d]}.${full_name(what[d + 1..what.len()].clone())}" } else { full_name(what) }
+    plain == long || plain.starts_with("$what.") || plain.starts_with("$what/")
+}
+
+// Take one thing that a pose says away from it.
+priv fn drop_own(f: File, n: Node, p: Prop) -> str fails { Bad } {
+    if p.name.starts_with("+") { return remove(f, p.line)? }
+    set(f, n.line, p.name, "")?
+}
+
+/// Give a pose back to its piece: all of it, or only `what`.
+pub fn give_back(files: Vec<File>, target: str, what: str) -> Vec<File> fails { Bad } {
+    let out = files.clone()
+    let lib = library(files)
+    let count: u64 = 0
+    while true {
+        let pose = pose_of(out, lib, target)?
+        let f = file_of(out, pose.path)
+        let left = [p.clone() for p in own(pose.node) if asked(p.name, what)]
+        if left.is_empty() {
+            if count == 0 { fail Bad { reason: if what.is_empty() { "$target ne change rien sur place" } else { "$target ne change pas $what sur place${near(what, [p.name.clone() for p in own(pose.node)])}" } } }
+            return out
+        }
+        let text = drop_own(f, pose.node, left[0])?
+        if text == f.text { fail Bad { reason: "${left[0].name} ne peut pas être rendu : ${pose.path} ligne ${left[0].line}" } }
+        put_text(mut out, pose.path, text)
+        count += 1
+    }
+    out
+}
+
+priv fn inner(nodes: Vec<Node>, at: Vec<str>, depth: u64) -> Option<(Node, u64)> {
+    let n = nodes[place_in(nodes, at[depth])?].clone()
+    if depth + 1 == at.len() || n.verb == .Piece || n.verb == .Model { return .Some((n, depth + 1)) }
+    inner(n.below, at, depth + 1)
+}
+
+// The same change, made in the text of the piece.
+priv fn into_piece(f: File, c: Change) -> str fails { Bad } {
+    let bad = Vec.new<Issue>()
+    let p = read(f, mut bad)
+    let top = [n.clone() for n in p.body]
+    for x in p.changes { if x.what == .Add && x.at.is_empty() { top.push(x.node[0].clone()) } }
+    if c.what == .Add && c.at.is_empty() { return append(f.text, c.show("")) }
+    if inner(top, c.at, 0) is .Some((n, used)) {
+        let posed = n.verb == .Piece || n.verb == .Model
+        let rest = std.text.join(c.at[used..c.at.len()].to_vec(), "/")
+        if c.what == .Add {
+            let add = c.clone()
+            add.at = if posed { c.at[used..c.at.len()].to_vec() } else { [] }
+            return insert(f.text, block_end(f.text, n), [in_tongue(l, speaks_english(f.text)) for l in add.show(inner_indent(f.text, n)).lines()])
+        }
+        if c.what == .Remove { return if rest.is_empty() { remove(f, n.line)? } else { set(f, n.line, rest, GONE)? } }
+        return set(f, n.line, if rest.is_empty() { c.prop.name.clone() } else { "$rest.${c.prop.name}" }, c.prop.value)?
+    }
+    if p.base.is_empty() { fail Bad { reason: "${p.name} n'a pas ${std.text.join(c.at, "/")}" } }
+    // It comes from the piece that this variant follows: the variant says its own.
+    for x in p.changes { if x.what == c.what && x.at == c.at && x.prop.name == c.prop.name && c.what == .Set {
+        let lines = f.text.split("\n")
+        lines[x.line - 1] = with_value(lines[x.line - 1], 3, c.prop.value)
+        return join_lines(lines)
+    } }
+    append(f.text, c.show(""))
+}
+
+priv fn setting_into(f: File, name: str, value: str) -> str fails { Bad } {
+    let bad = Vec.new<Issue>()
+    let p = read(f, mut bad)
+    let lines = f.text.split("\n")
+    for s in p.settings { if s.name == name { lines[s.line - 1] = with_value(lines[s.line - 1], 2, value); return join_lines(lines) } }
+    for m in p.marks { if m.name == "herite" { return insert(f.text, m.line, [in_tongue("reglage $name $value", speaks_english(f.text))]) } }
+    fail Bad { reason: "${p.name} n'a pas de réglage $name" }
+}
+
+/// Send what a pose changes up to its piece: every other pose receives it, except
+/// those that say their own.
+pub fn send_up(files: Vec<File>, target: str, what: str) -> Vec<File> fails { Bad } {
+    let out = files.clone()
+    let lib = library(files)
+    let count: u64 = 0
+    while true {
+        let pose = pose_of(out, lib, target)?
+        let left = [p.clone() for p in own(pose.node) if asked(p.name, what) && !p.name.starts_with("@")]
+        if left.is_empty() {
+            if count == 0 { fail Bad { reason: "$target ne change rien sur place que sa pièce puisse prendre" } }
+            return out
+        }
+        let p = left[0].clone()
+        if p.value.contains("$$") { fail Bad { reason: "${p.name} lit un réglage de la carte (${p.value}) : la pièce ne le connaît pas" } }
+        let home = lib.pieces.get(pose.real) catch { _ => fail Bad { reason: "${pose.real} n'existe pas" } }
+        let f = file_of(out, home.path)
+        let change: Option<Change> = .None
+        for c in pose.node.changes { if c.line == p.line { change = .Some(c.clone()) } }
+        put_text(mut out, home.path, if change is .Some(c) { into_piece(f, c)? } else { setting_into(f, p.name, p.value)? })
+        let text = drop_own(file_of(out, pose.path), pose.node, p)?
+        if text == file_of(out, pose.path).text { fail Bad { reason: "${p.name} ne peut pas quitter la pose : ${pose.path} ligne ${p.line}" } }
+        put_text(mut out, pose.path, text)
+        count += 1
+    }
+    out
+}
+
+fn well_named(name: str) -> bool {
+    let w = std.bytes.of_str(name)
+    for b in w { if !(std.text.is_ascii_alpha(b) || b == 95 || (b >= 48 && b <= 57)) { return false } }
+    !name.is_empty() && name.len() <= 64 && std.text.is_ascii_alpha(name.byte(0))
+}
+
+fn near_to(v: f64, parts: f64) -> str { tidy("${(v * parts).round() / parts}") }
+
+// Blocks as numbers, in one order: what the eye sees.
+priv fn seen(files: Vec<File>, path: str) -> str fails { Bad } {
+    let l = library(files)
+    let s = l.map(file_of(files, path))
+    let w = l.world(s)?
+    let rows = Vec.new<str>()
+    for i in 1..w.capacity() + 1 { if w.part(i) is .Some(p) {
+        // Two roundings of a thousandth are the same place.
+        rows.push("${p.name} ${near_to(p.position.x.to_f64(), 100.0)} ${near_to(p.position.y.to_f64(), 100.0)} ${near_to(p.position.z.to_f64(), 100.0)} ${near_to(p.size.x.to_f64(), 100.0)} ${near_to(p.size.y.to_f64(), 100.0)} ${near_to(p.size.z.to_f64(), 100.0)} ${p.yaw} ${p.color ?? 0} ${p.material}")
+    } }
+    rows.sort()
+    std.text.join(rows, "\n")
+}
+
+/// Make a piece from objects of a map, which keeps one pose of it in their place.
+pub fn gather(files: Vec<File>, name: str, map: str, wanted: Vec<str>) -> Vec<File> fails { Bad } {
+    if !well_named(name) { fail Bad { reason: "$name ne peut pas nommer un fichier : des lettres sans accent, des chiffres et _" } }
+    let path = "pieces/$name.piece"
+    if text_of(files, path).is_some() { fail Bad { reason: "$path existe déjà" } }
+    let out = files.clone()
+    if text_of(files, map) is .Some(text) && map.ends_with(".scene") {
+        let l = library(files)
+        let w = l.of_model(File { path: map.clone(), text })
+        if !l.issues.is_empty() { fail Bad { reason: "$map ligne ${l.issues[0].line} : ${l.issues[0].message}" } }
+        let (body, used) = ("", Set.new<str>())
+        for n in w.body {
+            let one = n.clone()
+            if !wanted.is_empty() && !wanted.contains(n.name) { continue }
+            let i: u64 = 2
+            while !used.insert(one.name.clone()) { one.name = "${n.name}_$i"; i += 1 }
+            body.push(one.show(""))
+        }
+        if body.is_empty() { fail Bad { reason: "$map n'a aucun de ces blocs" } }
+        put_text(mut out, path, body)
+        return out
+    }
+    let file = ""
+    for f in files { if is_map(f.path) && (stem(f.path) == map || f.path == map) { file = f.path.clone() } }
+    if file.is_empty() { fail Bad { reason: "$map n'est ni une carte de pièces, ni un fichier .scene" } }
+    if wanted.is_empty() { fail Bad { reason: "dire quels objets de $map font la pièce" } }
+    let bad = Vec.new<Issue>()
+    let p = read(file_of(files, file), mut bad)
+    let all = Vec.new<Node>()
+    for w in wanted {
+        let .Some(i) = place_in(p.body, w) else { fail Bad { reason: "$map n'a pas $w${near(w, [n.name.clone() for n in p.body])}" } }
+        all.push(p.body[i].clone())
+    }
+    // The origin: on the ground, in the middle.
+    let (low, high, floor) = ([1.0e9f64, 1.0e9], [-1.0e9f64, -1.0e9], 1.0e9f64)
+    for n in all {
+        if n.show("").contains("$$") { fail Bad { reason: "${n.name} lit un réglage de la carte : la pièce ne le connaîtrait pas" } }
+        let at = vector(n.said("Position") ?? "0 0 0") ?? [0.0, 0.0, 0.0]
+        let size = vector(n.said("Size") ?? "0 0 0") ?? [0.0, 0.0, 0.0]
+        for k in 0u64..2 { low[k] = std.num.min(low[k], at[k * 2]); high[k] = std.num.max(high[k], at[k * 2]) }
+        floor = std.num.min(floor, at[1] - size[1] / 2.0)
+    }
+    let middle = [(low[0] + high[0]) / 2.0, floor, (low[1] + high[1]) / 2.0]
+    let text = ""
+    for n in all {
+        let one = n.clone()
+        let at = vector(n.said("Position") ?? "0 0 0") ?? [0.0, 0.0, 0.0]
+        if n.verb != .Object || is_base_part(n.of) { one.put(Prop { name: "Position", value: "${near_to(at[0] - middle[0], 1000.0)} ${near_to(at[1] - middle[1], 1000.0)} ${near_to(at[2] - middle[2], 1000.0)}" }) }
+        text.push(one.show(""))
+    }
+    let left = file_of(files, file)
+    while true {
+        let again = read(left, mut bad)
+        let next: u64 = 0
+        for n in again.body { if wanted.contains(n.name) { next = n.line; break } }
+        if next == 0 { break }
+        left.text = remove(left, next)?
+    }
+    left.text = append(left.text, "piece $name ${quoted(free_name(left, name))} ${near_to(middle[0], 1000.0)} ${near_to(middle[1], 1000.0)} ${near_to(middle[2], 1000.0)}")
+    put_text(mut out, file, left.text)
+    if speaks_english(left.text) { text = std.text.join([in_tongue(l, true) for l in text.split("\n")], "\n") }
+    put_text(mut out, path, text)
+    if seen(files, file)? != seen(out, file)? { fail Bad { reason: "la carte ne serait plus la même : rien n'est fait" } }
+    out
+}
+
+/// A pose that no longer follows its piece: its objects, written out in the file,
+/// with the settings that it has now.
+pub fn undone(files: Vec<File>, target: str) -> Vec<File> fails { Bad } {
+    let lib = library(files)
+    let pose = pose_of(files, lib, target)?
+    let f = file_of(files, pose.path)
+    let n = pose.node.clone()
+    if n.show("").contains("$$") { fail Bad { reason: "$target lit un réglage de la carte : lui donner d'abord une valeur" } }
+    let w = lib.inside(n) ?? fail Bad { reason: "la pièce ${n.of} n'existe pas" }
+    for c in n.changes { lib.touch(mut w.body, c, n.name) }
+    let e = Env { all: [(s.name.clone(), settled(n.said(s.name) ?? s.value)) for s in w.settings] }
+    let out = Node { verb: .Group, of: "Model", name: n.name.clone(), tags: w.tags.clone() }
+    for t in n.tags { if !out.tags.contains(t) { out.tags.push(t.clone()) } }
+    for p in n.props { if p.name == "Position" || p.name == "Angle" || p.name == "Scale" || p.name.starts_with("@") { out.props.push(p.clone()) } }
+    for (name, value) in e.all { out.put(Prop { name: "@$name", value: value.clone() }) }
+    out.below = lib.still_there(e, w.body)
+    if !lib.issues.is_empty() { fail Bad { reason: "${lib.issues[0].path} ligne ${lib.issues[0].line} : ${lib.issues[0].message}" } }
+    let all = files.clone()
+    put_text(mut all, pose.path, insert(without(f.text, n.line, n.end), n.line - 1, [in_tongue(l, speaks_english(f.text)) for l in out.show("").lines()]))
+    if faces_of(files, pose.path, n.name) != faces_of(all, pose.path, n.name) { fail Bad { reason: "$target ne serait plus pareil : rien n'est fait" } }
+    all
+}
+
+// The objects kept by these settings, with their values.
+priv fn Library.still_there(mut l: Library, e: Env, nodes: Vec<Node>) -> Vec<Node> {
+    let out = Vec.new<Node>()
+    for n in nodes {
+        let one = l.settle_node(e, n)
+        if one.said("si") is .Some(when) { if !holds(when) { continue } }
+        one.props = [p.clone() for p in one.props if p.name != "si"]
+        one.below = l.still_there(e, n.below)
+        out.push(one)
+    }
+    out
+}
+
+priv fn faces_of(files: Vec<File>, path: str, name: str) -> str {
+    let l = library(files)
+    let s = l.map(file_of(files, path))
+    for m in l.forms[s.form].below { if m.name == name { return l.one(m) } }
+    ""
+}
+
+/// Another name for a piece, or for an object of a piece. What was said of the old
+/// name still reaches it.
+pub fn rename(files: Vec<File>, piece: str, old: str, new: str) -> Vec<File> fails { Bad } {
+    let lib = library(files)
+    let .Some(p) = lib.pieces.lookup(piece) else { fail Bad { reason: "la pièce $piece n'existe pas${near(piece, lib.names())}" } }
+    let out = files.clone()
+    if old.is_empty() {
+        if !well_named(new) { fail Bad { reason: "$new ne peut pas nommer un fichier : des lettres sans accent, des chiffres et _" } }
+        if lib.pieces.contains(new) { fail Bad { reason: "une pièce s'appelle déjà $new" } }
+        let text = text_of(files, p.path) ?? ""
+        out = [f.clone() for f in files if f.path != p.path]
+        // After the first comments, which speak of the piece.
+        let (lines, at) = (text.split("\n"), 0u64)
+        while at < lines.len() && lines[at].starts_with("#") { at += 1 }
+        put_text(mut out, "pieces/$new.piece", insert(text, at, [in_tongue("etait ${quoted(piece)}", speaks_english(text))]))
+        return out
+    }
+    let f = file_of(files, p.path)
+    let .Some((n, used)) = inner(p.body, old.split("/"), 0) else { fail Bad { reason: "$piece n'a pas $old${near(old, [n.name.clone() for n in p.body])}" } }
+    if used != old.split("/").len() { fail Bad { reason: "$old est dans ${n.of} : le renommer là" } }
+    let text = set(f, n.line, "Name", new)?
+    put_text(mut out, p.path, insert(text, n.line, [in_tongue("${inner_indent(text, n)}etait ${quoted(n.name)}", speaks_english(text))]))
+    out
+}
+
+/// Turn what no longer finds its target into comments: the game builds again, and
+/// nothing is forgotten.
+pub fn set_aside(files: Vec<File>) -> Vec<File> fails { Bad } {
+    let out = files.clone()
+    for _ in 0u64..10_000 {
+        let (_, all) = faces(out)
+        let .Some(i) = [x.clone() for x in all if x.lost].get_cloned(0) else { return out }
+        let f = file_of(out, i.path)
+        let lines = f.text.split("\n")
+        let bad = Vec.new<Issue>()
+        let p = read(f, mut bad)
+        let end = i.line + 1
+        if p.node_at(i.line) is .Some(n) { end = n.end }
+        let row = lines[i.line - 1].trim()
+        if p.node_at(i.line) is .Some(n) && i.message.contains(" n'a pas ce réglage") {
+            // A setting on the line of its pose.
+            let (w, name) = (raw_words(lines[i.line - 1]), "")
+            for x in w { if x.contains("=") && i.message.contains(" : ${x[0..x.find("=") ?? 0]} ") { name = x[0..x.find("=") ?? 0].clone(); row = x.clone() } }
+            if name.is_empty() { fail Bad { reason: "${i.path} ligne ${i.line} : ${i.message}" } }
+            put_text(mut out, i.path, insert(set(f, i.line, name, "")?, n.line, ["${inner_indent(f.text, n)}# perdu : $row"]))
+            continue
+        }
+        for k in i.line - 1..std.num.min(end - 1, lines.len()) { if !lines[k].trim().is_empty() { lines[k] = "${indent_of(lines[k])}# perdu : ${lines[k].trim_start()}" } }
+        put_text(mut out, i.path, join_lines(lines))
+    }
+    fail Bad { reason: "trop de choses perdues à la fois" }
+}
+
+// The modules that a script asks for.
+priv fn asks(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for line in text.lines() {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 4 && w[0] == "extern" && w[2] == "from" { out.push(w[1].clone()) }
+        if line.trim().starts_with("//") { continue }
+        let from: u64 = 0
+        while true {
+            let at = (line.find_from("require(", from) ?? break) + 8
+            let (end, deep) = (at, 1u64)
+            while end < line.len() && deep > 0 { if line.byte(end) == 40 { deep += 1 } else if line.byte(end) == 41 { deep -= 1 }; end += 1 }
+            let inside = line[at..if deep == 0 { end - 1 } else { end }].clone().split(".")
+            out.push(inside[inside.len() - 1].trim().clone())
+            from = end
+        }
+    }
+    out
+}
+
+/// The files of a piece with everything it needs: its ancestors, the pieces and the
+/// models inside, its scripts and the modules they ask for.
+pub fn needed(files: Vec<File>, piece: str) -> Vec<str> fails { Bad } {
+    let lib = library(files)
+    let .Some(first) = lib.known(piece) else { fail Bad { reason: "la pièce $piece n'existe pas${near(piece, lib.names())}" } }
+    let out = Set.new<str>()
+    let left: Vec<str> = ["pieces/$first.piece"]
+    while left.try_pop() is .Some(path) {
+        if !out.insert(path.clone()) { continue }
+        let .Some(text) = text_of(files, path) else { fail Bad { reason: "$path n'existe pas, et $piece en a besoin" } }
+        if is_piece_file(path) {
+            let .Some(p) = lib.pieces.lookup(stem(path)) else { continue }
+            if !p.base.is_empty() { left.push("pieces/${lib.known(p.base) ?? p.base}.piece") }
+            for n in p.needs { left.push(n.clone()) }
+            inside_of(lib, p.body, mut left)
+            inside_of(lib, [c.node[0].clone() for c in p.changes if c.what == .Add], mut left)
+        } else if path.starts_with("code/") {
+            for module in asks(text) { for f in files { if f.path.starts_with("code/") && f.path.ends_with("/$module.blood") { left.push(f.path.clone()) } } }
+        }
+    }
+    let all = out.items_view().to_vec()
+    all.sort()
+    all
+}
+
+priv fn inside_of(lib: Library, nodes: Vec<Node>, mut out: Vec<str>) {
+    for n in nodes {
+        if n.verb == .Piece { out.push("pieces/${lib.known(n.of) ?? n.of}.piece") }
+        if n.verb == .Model { out.push("models/${n.of}.scene") }
+        inside_of(lib, n.below, mut out)
+        inside_of(lib, [c.node[0].clone() for c in n.changes if c.what == .Add], mut out)
+    }
+}
+
+/// Bring a piece to another game. A file that this game has already, and that says
+/// something else, stops everything, unless `keep`: then the one of the game stays.
+pub fn bring(from: Vec<File>, piece: str, to: Vec<File>, keep: bool) -> (Vec<File>, Vec<str>) fails { Bad } {
+    let (out, notes, other) = (to.clone(), Vec.new<str>(), Vec.new<str>())
+    for path in needed(from, piece)? {
+        let text = text_of(from, path) ?? ""
+        if text_of(to, path) is .Some(here) {
+            if here != text { if keep { notes.push("$path reste celui du jeu qui reçoit") } else { other.push(path.clone()) } }
+            continue
+        }
+        put_text(mut out, path, text)
+    }
+    if !other.is_empty() { fail Bad { reason: "ce jeu a déjà ${std.text.join(other, ", ")}, et ce n'est pas le même texte. Ajouter --garde pour laisser le sien" } }
+    (out, notes)
+}
+
+/// The piece and what it holds, one line each, with the values that count here.
+pub fn tree(files: Vec<File>, target: str) -> str fails { Bad } {
+    let lib = library(files)
+    if !target.contains("/") {
+        let .Some(name) = lib.known(target) else { fail Bad { reason: "la pièce $target n'existe pas${near(target, lib.names())}" } }
+        let p = lib.pieces.lookup(name) ?? fail Bad { reason: name }
+        let w = lib.whole(name) ?? Whole {}
+        let out = "$name  ${p.path}${if p.base.is_empty() { "" } else { "  suit ${p.base}" }}\n"
+        for s in w.settings { out.push("  reglage ${s.name} ${s.value}${if s.path == p.path { "" } else { "  (de ${stem(s.path)})" }}\n") }
+        for n in w.needs { out.push("  avec $n\n") }
+        for n in w.body { out.push(n.show("  ")) }
+        return out
+    }
+    let pose = pose_of(files, lib, target)?
+    let w = lib.whole(pose.real) ?? Whole {}
+    let out = "$target  ${pose.path}:${pose.node.line}  pièce ${pose.real}\n"
+    let mine = own(pose.node)
+    if mine.is_empty() { out.push("  rien n'est changé sur place\n") }
+    for p in mine {
+        let was = ""
+        for s in w.settings { if s.name == p.name { was = s.value.clone() } }
+        for c in pose.node.changes { if c.line == p.line && c.what == .Set { was = lib.value_in(w.body, c.at, 0, c.prop.name) } }
+        let words = if p.name.starts_with("+") { "ajouté ici" } else if p.value == GONE { "enlevé ici" } else { "${p.value} ici${if was.is_empty() { "" } else { ", $was dans la pièce" }}" }
+        out.push("  ${p.name} : $words\n")
+    }
+    out
+}
+
+priv fn Library.value_in(mut l: Library, nodes: Vec<Node>, at: Vec<str>, depth: u64, prop: str) -> str {
+    let .Some(i) = place_in(nodes, at[depth]) else { return "" }
+    let n = nodes[i].clone()
+    if depth + 1 == at.len() {
+        if n.said(prop) is .Some(v) { return v }
+        if n.verb == .Piece { for s in (l.inside(n) ?? Whole {}).settings { if s.name == prop { return s.value.clone() } } }
+        return ""
+    }
+    for c in n.changes { if c.at == at[depth + 1..at.len()].to_vec() && c.what == .Set && c.prop.name == prop { return c.prop.value.clone() } }
+    let below = if n.verb == .Piece || n.verb == .Model { (l.inside(n) ?? Whole {}).body } else { n.below }
+    l.value_in(below, at, depth + 1, prop)
+}

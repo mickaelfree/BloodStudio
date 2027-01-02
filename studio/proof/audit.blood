@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the studio still needs that is not Blood. Nothing is taken from a list
+// written by hand: the commands are run, each start is seen, and what could be
+// missing is taken away to see whether the command still works.
+namespace proof
+
+/// A program of build/. `libraries` leaves out the C library of the system;
+/// `may_ask` are names found inside, which it can open while it runs.
+@derive(std.Json)
+pub struct Program { pub name: str, pub blood: bool, pub libraries: Vec<Library>, pub may_ask: Vec<str>, pub c_files: Vec<str>, pub trouble: str }
+
+/// One command of the studio. `state` is ok, refused, or todo for a reserved place.
+@derive(std.Json)
+pub struct Command { pub name: str, pub state: str, pub answer: str, pub starts: Vec<Seen> }
+
+/// What one command becomes without one program: needed, changed, unused, or
+/// unknown when the command did not work here even with it.
+@derive(std.Json)
+pub struct Without { pub command: str, pub program: str, pub effect: str, pub answer: str }
+
+/// Why the studio is not yet all Blood: the thing, its kind, and the commands that stop or change without it.
+@derive(std.Json)
+pub struct Reason { pub name: str, pub kind: str, pub needed_by: Vec<str>, pub changes: Vec<str>, pub unknown: Vec<str> }
+
+@derive(std.Json)
+pub struct Audit {
+    pub ok: bool, pub status: str, pub reasons: Vec<Reason>, pub not_measured: Vec<str>,
+    pub programs: Vec<Program>, pub commands: Vec<Command>, pub without: Vec<Without>,
+    pub compiler_starts: Vec<str>, pub named_never_seen: Vec<str>, pub sources: Sources,
+}
+
+priv struct Done { ran: Ran, seen: Vec<Seen>, why: str }
+
+// One job in its own folder, with its own list of starts. Its paths are made plain.
+priv fn watched(c: Cores, t: Try, games: str, place: str, dir: str, env: Vec<str>) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let log = "$dir.seen"
+    let _ = std.sys.write_text(log, "") catch { std.sys.IoError { kind, .. } => return Done { ran: Ran { code: 255, out: "", err: "" }, seen: [], why: "$kind" } }
+    let all = [e.replace("LOG", log) for e in env]
+    let ran = attempt(c, t, games, dir, "$place/build/studio", all) catch { Stop { why } => return Done { ran: Ran { code: 255, out: "", err: "" }, seen: [], why } }
+    Done { ran: Ran { code: ran.code, out: ran.out.replace(dir, "DIR"), err: ran.err.replace(dir, "DIR") }, seen: read_seen(log), why: "" }
+}
+
+priv fn short(text: str) -> str {
+    let line = text.trim().split("\n")[0].clone()
+    if line.len() <= 200 { line } else { "${line[0..line.floor_char_boundary(200)]}…" }
+}
+
+priv fn todo(r: Ran) -> bool { !r.ok() && r.out.contains("pas encore fait") }
+
+
+priv fn programs_of(root: str, build: str) -> Vec<Program> needs { std.sys.Fs } fails { Stop } {
+    let all = packs(root)?
+    let made = goals(all)
+    let out = Vec.new<Program>()
+    for name in names(build) {
+        let head = std.sys.Fs.read_regular_bounded("$build/$name", 300_000_000) catch { std.sys.IoError { .. } => continue }
+        if head.len() < 4 || head.view_of()[0] != 127 || head.view_of()[1] != 69 { continue }
+        let p = Program { name: name.clone(), blood: false, libraries: [], may_ask: [], c_files: [], trouble: "" }
+        p.trouble = try {
+            let e = read_elf(head.view_of())?
+            p.blood = e.blood
+            p.may_ask = e.names.clone()
+            for l in libraries("$build/$name")? { if !is_platform(l.name) { p.libraries.push(l.clone()) } }
+            ""
+        } catch { NotElf { why } => why }
+        for g in made {
+            if g.program != name { continue }
+            for d in with_deps(all, g.package) { for c in d.c_files { p.c_files.push("${d.folder}/$c") } }
+        }
+        out.push(p)
+    }
+    out
+}
+
+// Words that a launching file puts first in a list and that are a program of this machine.
+priv fn named_programs(root: str, folders: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out = Vec.new<(str, str)>()
+    let skip = Vec.new<str>()
+    for m in MADE { skip.push(m.clone()) }
+    for top in ["studio", "sculta", "art"] {
+        for path in files_under("$root/$top", skip) {
+            if !path.ends_with(".blood") || path.ends_with("_tests.blood") || path.starts_with("proof/") { continue }
+            let text = std.sys.Fs.read_text("$root/$top/$path") ?? ""
+            if !text.contains("std.sys.argv_command(") && !text.contains("std.sys.command(") && !text.contains("std.sys.RawCommand") && !text.contains("std.sys.spawn_io(") { continue }
+            for opening in ["[\"", "command(\"", "exec "] {
+                let parts = text.split(opening)
+                for i in 1..parts.len() {
+                    let word = parts[i].split("\"")[0].split(" ")[0].clone()
+                    // git(root, ["diff"…]) starts git, not diff.
+                    if opening == "[\"" && (parts[i - 1].ends_with("git(root, ") || parts[i - 1].ends_with("git(dir, ")) { continue }
+                    if word.is_empty() || word.contains("/") || word.contains("$") { continue }
+                    let real = for f in folders { if there("$f/$word") { break true } } else { false }
+                    if real && !out.contains((word.clone(), "$top/$path")) { out.push((word, "$top/$path")) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Run these jobs and say what was seen. `temp` is an empty folder.
+pub fn audit(temp: str, wanted: Vec<Try>) -> Audit needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let build = std.sys.Fs.resolve(build_dir()) catch { std.sys.IoError { kind, .. } => fail Stop { why: "${build_dir()}: $kind" } }
+    let root = std.path.parent(build) ?? "."
+    let out = Audit { ok: false, status: "", reasons: [], not_measured: [], programs: programs_of(root, build)?, commands: [], without: [], compiler_starts: [], named_never_seen: [], sources: scan(root)? }
+    let games = "$temp/games"
+    std.sys.Fs.make_dir_all(games) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$games: $kind" } }
+    let has_git = prepare_games(games)?
+    let watch = "$temp/watch"
+    watched_place(watch, "")?
+    let env = watched_env(watch, "LOG")
+    let jobs = wanted.clone()
+    if !has_git {
+        jobs.retain(|t| t.game != "Git")
+        out.not_measured.push("sync et share : git manque sur cette machine")
+    }
+    let c = cores()
+    let wide = std.num.max(std.tasks.Tasks.width(), 1)
+    let first = std.tasks.for_n_bounded(jobs.len(), wide) { i => watched(c, jobs[i], games, watch, "$temp/a$i", env) }
+
+    let suspects = Vec.new<str>()
+    for p in out.programs { if !p.blood || !p.libraries.is_empty() { suspects.push(p.name.clone()) } }
+    let own = [p.name.clone() for p in out.programs]
+    let met = Vec.new<str>()
+    // The command compat runs the tests of the repository: what a test starts is not what the command needs.
+    let tested = Vec.new<str>()
+    for i in 0..jobs.len() {
+        let d = first[i]
+        must(d.why.is_empty(), "${jobs[i].name}: ${d.why}")?
+        let state = if d.ran.ok() { "ok" } else if todo(d.ran) { "todo" } else { "refused" }
+        let starts = Vec.new<Seen>()
+        for s in d.seen {
+            if !met.contains(s.program) { met.push(s.program.clone()) }
+            if s.inside {
+                if jobs[i].name == "compat" && !own.contains(s.program) && !tested.contains(s.program) { tested.push(s.program.clone()) }
+                if !out.compiler_starts.contains(s.program) { out.compiler_starts.push(s.program.clone()) }
+                continue
+            }
+            if !own.contains(s.program) && !suspects.contains(s.program) { suspects.push(s.program.clone()) }
+            let twice = false
+            for o in starts { if o.program == s.program && o.by == s.by { twice = true } }
+            // The first line of each job is the studio that the audit started itself.
+            let first_start = s.program == "studio" && s.by != "env" && !own.contains(s.by.clone())
+            if !twice && !first_start && s.by != "bloodstudio-proof" { starts.push(s.clone()) }
+        }
+        if state == "todo" { out.not_measured.push("studio ${jobs[i].name} : place réservée, rien à mesurer") }
+        out.commands.push(Command { name: jobs[i].name.clone(), state: state.clone(), answer: short("${d.ran.out}${d.ran.err}"), starts })
+    }
+
+    if !tested.is_empty() { out.not_measured.push("studio compat : ses essais lancent aussi ${std.text.join(tested, ", ")}, qui n'ont pas été retirés un par un") }
+
+    // Take each suspect away from each command that started it.
+    let pairs = Vec.new<(u64, str)>()
+    for i in 0..jobs.len() { for s in suspects { for start in out.commands[i].starts { if start.program == s { pairs.push((i, s.clone())); break } } } }
+    for s in suspects { watched_place("$temp/no-$s", s)? }
+    let bare = Vec.new<Vec<str>>()
+    for (_, s) in pairs { bare.push(watched_env("$temp/no-$s", "LOG")) }
+    let second = std.tasks.for_n_bounded(pairs.len(), wide) { k =>
+        // A command that already refuses with everything says nothing more without one thing.
+        if first[pairs[k].0].ran.ok() { watched(c, jobs[pairs[k].0], games, "$temp/no-${pairs[k].1}", "$temp/b$k", bare[k]) } else { Done { ran: Ran { code: first[pairs[k].0].ran.code, out: first[pairs[k].0].ran.out.clone(), err: first[pairs[k].0].ran.err.clone() }, seen: [], why: "" } }
+    }
+    // A command that never gives the same answer twice says nothing when it changes.
+    let again = std.tasks.for_n_bounded(pairs.len(), wide) { k =>
+        if first[pairs[k].0].ran.ok() && second[k].ran.ok() && second[k].ran.out != first[pairs[k].0].ran.out { watched(c, jobs[pairs[k].0], games, watch, "$temp/c$k", env).ran.out } else { "" }
+    }
+    for k in 0..pairs.len() {
+        let (i, s) = (pairs[k].0, pairs[k].1.clone())
+        let with = first[i].ran
+        let less = second[k].ran
+        let effect = if !with.ok() { "unknown" } else if !less.ok() { "needed" } else if less.out == with.out { "unused" } else if again[k] == with.out { "changed" } else { "unknown" }
+        out.without.push(Without { command: jobs[i].name.clone(), program: s, effect: effect.clone(), answer: short("${less.out}${less.err}") })
+    }
+
+    for s in suspects {
+        let r = Reason { name: s.clone(), kind: if own.contains(s) { "programme du studio" } else { "programme extérieur" }, needed_by: [], changes: [], unknown: [] }
+        for w in out.without {
+            if w.program != s { continue }
+            match w.effect { "needed" => r.needed_by.push(w.command.clone()), "changed" => r.changes.push(w.command.clone()), "unknown" => r.unknown.push(w.command.clone()), _ => {} }
+        }
+        if r.needed_by.is_empty() && r.changes.is_empty() && r.unknown.is_empty() {
+            if own.contains(s) { out.not_measured.push("$s n'est pas en Blood pur et aucune commande essayée ne l'a lancé") }
+            continue
+        }
+        out.reasons.push(r)
+    }
+    for (word, path) in named_programs(root, (std.sys.Env.var("PATH") ?? "").split(":")) { if !met.contains(word) { out.named_never_seen.push("$word ($path)") } }
+    for line in out.named_never_seen { out.not_measured.push("$line : premier mot d'une liste dans le code, jamais vu lancé") }
+    for word in forgotten(ask(["--help"]).out, read("$root/studio/forge/main.blood")?) { out.not_measured.push("studio $word : sans essai, à ajouter dans studio/proof/commands.blood") }
+    for name in ["BloodStudio", "bloodstudio-view"] { if !own.contains(name) { out.not_measured.push("$name (la fenêtre) n'est pas construit : make native") } }
+    for c in out.commands { if c.state == "refused" { out.not_measured.push("studio ${c.name} : refuse ici (${c.answer})") } }
+    out.status = verdict(out)
+    out.ok = true
+    out
+}
+
+/// Never « 100 % Blood » while one thing is needed, nor while one thing was not looked at.
+pub fn verdict(a: Audit) -> str {
+    for r in a.reasons { if !r.needed_by.is_empty() || !r.changes.is_empty() || !r.unknown.is_empty() { return "migration partielle" } }
+    for p in a.programs { if !p.blood || !p.c_files.is_empty() || !p.libraries.is_empty() || !p.trouble.is_empty() { return "migration partielle" } }
+    for l in a.sources.foreign { if l.role == "produit" && l.language != "HTML" && l.language != "CSS" { return "migration partielle" } }
+    if !a.not_measured.is_empty() { return "non prouvé : tout n'a pas été mesuré" }
+    "100 % Blood"
+}

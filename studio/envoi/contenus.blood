@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Files for Roblox: sounds, pictures, movements, models. Roblox has no way to
+// ask twice for the same creation, so each file carries its mark in its name:
+// a part of its SHA-256, in letters. A lost answer is found again in the list of
+// what the creator owns, from this machine or another.
+namespace envoi
+
+// Files that are on their way together.
+priv const TOGETHER: u64 = 20
+
+@derive(std.Json)
+priv struct Checkup { moderationState: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Made { assetId: Option<str> = Option.None, moderationResult: Option<Checkup> = Option.None }
+
+@derive(std.Json)
+priv struct Operation { path: Option<str> = Option.None, done: Option<bool> = Option.None, error: Option<Problem> = Option.None, response: Option<Made> = Option.None }
+
+@derive(std.Json)
+priv struct Owned { assetId: u64 = 0, name: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Shelf { nextPageCursor: Option<str> = Option.None, data: Option<Vec<Owned>> = Option.None }
+
+// Letters without a vowel: no digit for a filter to hide, and no word by accident.
+priv fn mark_of(sum: str) -> str {
+    let out = ""
+    let letters = "bcdfghjklmnpqrst"
+    for i in 0u64..12 {
+        let b = sum.byte(i)
+        let n = if b <= 57 { (b - 48).to_u64() } else { (b - 87).to_u64() }
+        out.push(letters[n..n + 1])
+    }
+    out
+}
+
+priv fn shown_name(slot: str, sum: str) -> str {
+    let at = slot.find("/") ?? 0
+    let end = slot[at + 1..slot.len()].clone()
+    let words = end.replace("/", " ")
+    let short = words[0..words.floor_char_boundary(std.num.min(words.len(), 36))].trim().clone()
+    "$short ${mark_of(sum)}"
+}
+
+priv fn what_of(t: numeros.Target, kind: str, sum: str) -> str { "${t.creator} $kind $sum" }
+
+priv fn plain(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95) { return false } }
+    !text.is_empty() && text.len() <= 256
+}
+
+priv fn url_text(text: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(text) {
+        let c = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+        if c { out.push(std.text.from_utf8_lossy([b])) } else { out.push("%${std.text.upper(std.text.to_hex([b]))}") }
+    }
+    out
+}
+
+// All the files of one kind that the creator owns.
+pub fn Run.look(mut r: Run, kind: str) needs { std.sys.Process, std.sys.Clock } fails { Stop } {
+    let (all, cursor): (Vec<(str, str)>, str) = ([], "")
+    let who = if r.target.creator.starts_with("g") { "&groupId=${r.target.creator[1..r.target.creator.len()]}" } else { "" }
+    while true {
+        let reply = get(r.site, "${r.site.creations}/v1/creations/get-assets?assetType=$kind&limit=100$who${if cursor.is_empty() { "" } else { "&cursor=${url_text(cursor)}" }}")
+        if !reply.good() {
+            let why = reason(r.site, reply, "marketplace.item:read")
+            fail Stop { why: "la liste des fichiers déjà envoyés ne se lit pas : $why. Sans elle, un fichier envoyé par une autre machine partirait deux fois ; --sans-liste l'accepte", code: 1 }
+        }
+        let page = std.json.decode<Shelf>(reply.body) catch { std.json.Bad { .. } => fail Stop { why: "liste de Roblox incompréhensible", code: 1 } }
+        for one in page.data ?? [] { if one.assetId > 0 { all.push(("${one.assetId}", (one.name ?? "").clone())) } }
+        let next = page.nextPageCursor ?? ""
+        if next.is_empty() || next == cursor { break }
+        cursor = next
+        if !time_left(r.site) { fail Stop { why: "trop de fichiers à lister dans le temps donné : relancer", code: 1 } }
+        // One question a second for this address (openapi.json:70198).
+        if !r.site.local { std.sys.Clock.sleep(std.time.millis(1100)) }
+    }
+    r.lists.insert(kind.clone(), all)
+}
+
+pub fn Run.listed(r: Run, kind: str, sum: str) -> str {
+    let mark = " ${mark_of(sum)}"
+    if r.lists.get_view(kind) is .Some(all) { for (number, name) in all { if name.ends_with(mark) { return number.clone() } } }
+    ""
+}
+
+priv fn state_of(m: Option<Checkup>) -> str {
+    if m is .Some(c) {
+        if (c.moderationState ?? "") == "Approved" { return "ok" }
+        if (c.moderationState ?? "") == "Rejected" { return "refus" }
+    }
+    "revue"
+}
+
+pub fn Run.keep(mut r: Run, kind: str, sum: str, number: str, state: str) needs { std.sys.Fs } fails { Stop } {
+    r.ledger.keep(numeros.Sent { creator: r.target.creator.clone(), kind: kind.clone(), sum: sum.clone(), number: number.clone(), state: state.clone() })
+    r.arrived(what_of(r.target, kind, sum))?
+}
+
+// Where an operation is. `Lost`: the list of Roblox must tell.
+@derive(Copy, Eq, Show)
+priv enum Step { Wait, Over, Lost }
+
+pub fn Run.step(mut r: Run, kind: str, sum: str, label: str) -> Step needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Stop } {
+    let what = what_of(r.target, kind, sum)
+    let i = r.at(what) ?? return .Over
+    let op = r.away[i].op.clone()
+    if op.is_empty() { return .Lost }
+    let reply = get(r.site, "${r.site.api}/assets/v1/$op")
+    if !reply.good() {
+        // Roblox forgot this operation.
+        if reply.status == 404 { r.hold(what, "")?; return .Lost }
+        r.doubts.push("$label : ${reason(r.site, reply, "asset:write")}")
+        return .Over
+    }
+    let strange = "$label : réponse de Roblox incompréhensible"
+    let found = std.json.decode<Operation>(reply.body) catch { std.json.Bad { .. } => { r.doubts.push(strange); return .Over } }
+    if !(found.done ?? false) { return .Wait }
+    if found.error is .Some(e) {
+        r.back(what)?
+        r.refusals.push("$label : Roblox l'a refusé. ${clean(r.site, e.message ?? "")}")
+        return .Over
+    }
+    let made = found.response ?? Made {}
+    let number = (made.assetId ?? "").clone()
+    if !numeros.whole_number(number) { r.doubts.push(strange); return .Over }
+    let state = state_of(made.moderationResult)
+    r.keep(kind, sum, number, state)?
+    r.sent += 1
+    if state == "refus" { r.refusals.push("$label : refusé par les modérateurs de Roblox (numéro $number). Changer le fichier") }
+    .Over
+}
+
+// Wait for all of them together. What comes back is lost.
+pub fn Run.land(mut r: Run, flying: Vec<(str, str, str)>) -> Vec<(str, str, str)> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Stop } {
+    let (left, lost): (Vec<(str, str, str)>, Vec<(str, str, str)>) = (flying.clone(), [])
+    let pause: i64 = 200
+    while !left.is_empty() {
+        let later: Vec<(str, str, str)> = []
+        for one in left {
+            match r.step(one.0, one.1, one.2)? {
+                .Wait => later.push(one.clone()),
+                .Lost => lost.push(one.clone()),
+                .Over => {},
+            }
+        }
+        left = later
+        if left.is_empty() { break }
+        if !time_left(r.site) { for one in left { r.doubts.push("${one.2} : Roblox n'a pas fini") }; break }
+        std.sys.Clock.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 4000)
+    }
+    lost
+}
+
+// One creation. True when Roblox gave an operation to wait for.
+pub fn Run.post(mut r: Run, it: Item) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Stop } {
+    let data = bytes_of(r.root, it.file) catch { Stop { why, .. } => fail Stop { why, code: 1 } }
+    if sum_of(data.view_of()) != it.sum { fail Stop { why: "${it.file} a changé pendant l'envoi : relancer", code: 1 } }
+    let id = r.target.creator[1..r.target.creator.len()].clone()
+    let owner = if r.target.creator.starts_with("g") { "groupId" } else { "userId" }
+    let name = shown_name(it.slot, it.sum)
+    // No Robux without a yes: a fee above this price is a refusal (openapi.json:124019).
+    let ask = "{\"assetType\":\"${it.kind}\",\"displayName\":${std.json.encode(name)},\"description\":${std.json.encode("Blood Studio ${mark_of(it.sum)}")},\"creationContext\":{\"creator\":{\"$owner\":\"$id\"},\"expectedPrice\":0${if it.open { ",\"assetPrivacy\":\"OpenUse\"" } else { "" }}}}"
+    let dot = it.file.split(".")
+    let f = Form.new(data.view_of(), [ask.clone()])
+    f.field("request", ask)
+    f.file("fileContent", "${mark_of(it.sum)}.${dot[dot.len() - 1]}", it.mime, data.view_of())
+    let what = what_of(r.target, it.kind, it.sum)
+    r.leave(what)?
+    let reply = send(r.site, "POST", "${r.site.api}/assets/v1/assets", move f)
+    if reply.good() {
+        if (try std.json.decode<Operation>(reply.body)) is .Ok(found) {
+            let op = (found.path ?? "").clone()
+            // Kept in the journal: never with a piece of the key.
+            if operation(op) && !compte.repeats(r.site.key, op) { r.hold(what, op)?; return true }
+        }
+    }
+    let why = reason(r.site, reply, "asset:write")
+    if reply.refused() || reply.never() {
+        r.back(what)?
+        // The next file would hear the same.
+        if reply.never() || reply.status == 401 || reply.status == 403 || reply.status == 429 { r.stopped = why } else { r.refusals.push("${it.slot} : $why") }
+    }
+    false
+}
+
+// The file may be at Roblox, and its answer lost: read the list again.
+pub fn Run.search(mut r: Run, lost: Vec<Item>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Stop } {
+    for wait in [0i64, 1, 2] {
+        let kinds = Set.new<str>()
+        for it in lost { if r.at(what_of(r.target, it.kind, it.sum)).is_some() { let _ = kinds.insert(it.kind.clone()) } }
+        if kinds.len() == 0 || r.blind || !time_left(r.site) { break }
+        if wait > 0 { std.sys.Clock.sleep(std.time.seconds(wait)) }
+        for kind in kinds.items_view() { r.look(kind)? }
+        for it in lost { let _ = r.recover(it)? }
+    }
+    for it in lost { if r.at(what_of(r.target, it.kind, it.sum)).is_some() { r.doubts.push("${it.slot} : la réponse s'est perdue, et la liste de Roblox ne le montre pas encore") } }
+}
+
+pub fn Run.recover(mut r: Run, it: Item) -> bool needs { std.sys.Fs } fails { Stop } {
+    let number = r.listed(it.kind, it.sum)
+    if number.is_empty() { return false }
+    if r.ledger.sent(r.target.creator, it.kind, it.sum).is_none() { r.keep(it.kind, it.sum, number, "revue")?; r.found += 1 }
+    true
+}
+
+pub fn Run.send_files(mut r: Run, items: Vec<Item>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Stop } {
+    // What was already on its way, wanted or not today.
+    let before: Vec<(str, str, str)> = []
+    for a in r.away {
+        let w = a.what.split(" ")
+        if w.len() == 3 && w[0] == r.target.creator && !a.op.is_empty() { before.push((w[1].clone(), w[2].clone(), "${w[1]} ${w[2][0..8]}")) }
+    }
+    let _ = r.land(before)?
+    let (todo, kinds, seen): (Vec<Item>, Vec<str>, Set<str>) = ([], [], Set.new<str>())
+    for it in items {
+        if it.kind == "Mesh" || (it.state != "nouveau" && it.state != "change") { continue }
+        if r.ledger.sent(r.target.creator, it.kind, it.sum).is_some() || !seen.insert("${it.kind} ${it.sum}") { continue }
+        if !kinds.contains(it.kind) { kinds.push(it.kind.clone()) }
+        // A picture of the page that the game also shows must be open to all.
+        let one = it.clone()
+        for other in items { if other.sum == it.sum && other.kind == it.kind && other.open { one.open = true } }
+        todo.push(one)
+    }
+    if !r.blind { for kind in kinds { r.look(kind)? } }
+    let fresh: Vec<Item> = []
+    for it in todo {
+        if r.recover(it)? { continue }
+        let what = what_of(r.target, it.kind, it.sum)
+        let wait = r.young(what)
+        if r.at(what) is .Some(i) {
+            if !r.away[i].op.is_empty() { continue }
+            if r.blind { r.doubts.push("${it.slot} : peut-être déjà envoyé ; sans la liste, rien ne le dit"); continue }
+            if wait > 0 { r.doubts.push("${it.slot} : envoyé peut-être à l'instant ; relancer dans $wait s"); continue }
+        }
+        fresh.push(it.clone())
+    }
+    let at: u64 = 0
+    while at < fresh.len() && r.stopped.is_empty() {
+        if !time_left(r.site) { r.stopped = "dix minutes sont passées : relancer pour la suite"; break }
+        let (flying, lost): (Vec<Item>, Vec<Item>) = ([], [])
+        while at < fresh.len() && flying.len() < TOGETHER && r.stopped.is_empty() {
+            let it = fresh[at].clone()
+            at += 1
+            if r.post(it)? { flying.push(it.clone()) } else if r.at(what_of(r.target, it.kind, it.sum)).is_some() { lost.push(it.clone()) }
+        }
+        let gone = r.land([(it.kind.clone(), it.sum.clone(), it.slot.clone()) for it in flying])?
+        for it in flying { for one in gone { if one.0 == it.kind && one.1 == it.sum { lost.push(it.clone()) } } }
+        if !lost.is_empty() { r.search(lost)? }
+    }
+}
+
+// Files that Roblox was still looking at.
+pub fn Run.look_again(mut r: Run, items: Vec<Item>) needs { std.sys.Process, std.sys.Clock } {
+    let seen = Set.new<str>()
+    for it in items {
+        if it.sum.is_empty() || !seen.insert("${it.kind} ${it.sum}") || !time_left(r.site) { continue }
+        let .Some(s) = r.ledger.sent(r.target.creator, it.kind, it.sum) else { continue }
+        if s.state != "revue" { continue }
+        let reply = get(r.site, "${r.site.api}/assets/v1/assets/${s.number}")
+        if !reply.good() { continue }
+        let made = std.json.decode<Made>(reply.body) catch { std.json.Bad { .. } => continue }
+        let state = state_of(made.moderationResult)
+        if state == "revue" { continue }
+        r.ledger.keep(numeros.Sent { state: state.clone(), ..s.clone() })
+        if state == "refus" { r.refusals.push("${it.slot} : refusé par les modérateurs de Roblox (numéro ${s.number}). Changer le fichier") }
+    }
+}
+
+// Each place of the game points to its file, once Roblox has it.
+pub fn Run.point(mut r: Run, items: Vec<Item>) {
+    for it in items {
+        // The build looks for a shape by its content, not by a name.
+        if it.sum.is_empty() || it.state == "main" || it.kind == "Mesh" { continue }
+        if r.ledger.sent(r.target.creator, it.kind, it.sum) is .Some(s) { if s.state != "refus" { r.ledger.point(it.slot, it.sum) } }
+    }
+    // A name that has fewer files than before.
+    let kept: Vec<numeros.Use> = []
+    for u in r.ledger.uses {
+        let parts = u.slot.split("/")
+        let (start, here, same) = ("${u.slot[0..u.slot.len() - parts[parts.len() - 1].len()]}", false, false)
+        if start.starts_with("sons/") || start.starts_with("pixel/") || start == "armes/" {
+            for it in items { if !it.file.is_empty() && it.slot.starts_with(start) { here = true; if it.slot == u.slot { same = true } } }
+        }
+        if !here || same { kept.push(u.clone()) }
+    }
+    r.ledger.uses = kept
+}

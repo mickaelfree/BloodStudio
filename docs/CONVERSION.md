@@ -1,5 +1,7 @@
 # Luau ↔ Blood, dans les deux sens
 
+[Sommaire](../README.md#toutes-les-pages)
+
 But : tous les scripts d'un jeu existant s'écrivent en Blood, sans changer ce que fait le jeu. Contrat commun des agents.
 
 ```
@@ -99,7 +101,7 @@ pub fn main() {
 
 ## Égalité de deux programmes
 
-Le lecteur **refuse** ce que l'arbre ne sait pas dire (attributs `@native`, `const`, `type function`, `f<<T>>()`), il ne l'oublie jamais.
+Le lecteur **refuse** ce que l'arbre ne sait pas dire (attributs `@native`, `const`, `type function`, `f<<T>>()`), il ne l'oublie jamais. Pour jouer, `read_luau_to_run` lit tout cela : le script reste en Luau et se joue.
 
 `difference` ignore : Comment (sauf ceux qui commencent par `!`, comme `--!strict`), Blank, les numéros de ligne, un Paren sans effet (tout Paren sauf autour d'un appel ou de `...` là où plusieurs valeurs comptent ; les priorités sont déjà dans l'arbre), `local x` contre `local x = nil`, l'écriture d'un nombre de même valeur, `function M.f` contre `M.f = function`, `function M:f(a)` contre `function M.f(self, a)`, une clé nommée contre la même clé en chaîne, `a["b"]` contre `a.b`. Tout le reste compte, types et ordre compris. `local f = function` n'est égal à `local function f` que si le corps ne cite pas `f`. Au moindre doute : différent.
 
@@ -107,7 +109,7 @@ Le lecteur **refuse** ce que l'arbre ne sait pas dire (attributs `@native`, `con
 
 | Commande | Effet |
 | --- | --- |
-| `studio convert DOSSIER` | Convertit les scripts de `src/` : `Nom.server.luau` → `Nom.server.blood`. Un script refusé reste en Luau et la raison est donnée. |
+| `studio convert DOSSIER` | Pour un jeu reçu de Roblox, qui a un dossier `src/` ; un jeu fait ici est déjà en Blood. Convertit les scripts de `src/` : `Nom.server.luau` → `Nom.server.blood`. Un script refusé reste en Luau et la raison est donnée. |
 | `studio convert DOSSIER --to luau` | Sens inverse. |
 | `studio convert FICHIER` | Écrit la conversion d'un seul fichier sur la sortie standard. |
 

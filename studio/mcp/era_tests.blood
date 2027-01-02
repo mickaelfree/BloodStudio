@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The protocol without a session, rule by rule. README.md has one line for each of
+// these tests. Most only need the text of a request; the last ones run the server.
+namespace mcp
+
+priv const FULL: str = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+
+/// The answer to one line, or what else the server does with it.
+fn heard(line: str, mut phase: Phase, s: Setting) -> str {
+    match hear(std.bytes.of_str(line), mut phase, s) {
+        .Nothing => "rien",
+        .Answer { text } => text,
+        .List { id, era } => "liste $id ${era is .Modern}",
+        .Run { call } => "appel ${call.id} ${call.cap.name} ${call.era is .Modern} ${call.token}",
+        .Cancel { id } => "annule $id",
+    }
+}
+
+/// One request at the start of a server, with these params.
+fn first_ask(method: str, params: str) -> str {
+    let phase = Phase.New
+    heard("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"$method\",\"params\":{$params}}", mut phase, Setting { root: "." })
+}
+
+fn error_of(line: str) -> i64 {
+    let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return 0 }
+    let .Some(e) = v.get_view("error") else { return 0 }
+    match e.get_view("code") { .Some(c) => c.as_i64() ?? 0, .None => 0 }
+}
+
+/// A result of 2026 says it is whole and who answers.
+fn whole(line: str) -> bool { line.contains("\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"bloodstudio\",\"version\":\"1.0.0\"}},") }
+
+test "2026: server/discover answers at once with versions, capabilities and keeping" {
+    let text = first_ask("server/discover", FULL)
+    assert whole(text)
+    let .Some(r) = std.json.Value.parse(text)?.get_view("result") else { assert false; return }
+    assert r.encode().contains("\"supportedVersions\":[\"2026-07-28\"]") && r.encode().contains("\"capabilities\":{\"tools\":{}}")
+    assert r.encode().contains("\"ttlMs\":3600000,\"cacheScope\":\"private\"") && said(r, "instructions").contains("game_sheet")
+}
+
+test "2026: a version that is not served is refused with the list" {
+    for asked in ["1900-01-01", "2025-11-25", "2027-01-01"] {
+        for method in ["server/discover", "tools/list", "tools/call", "initialize"] {
+            let text = first_ask(method, "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$asked\",\"io.modelcontextprotocol/clientCapabilities\":{}}")
+            assert error_of(text) == -32022 && text.contains("\"data\":{\"supported\":[\"2026-07-28\"],\"requested\":\"$asked\"}")
+        }
+    }
+}
+
+test "2026: a request whose _meta is not whole is refused with -32602" {
+    let version = "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\""
+    let able = "\"io.modelcontextprotocol/clientCapabilities\""
+    for params in ["", "\"_meta\":{}", "\"_meta\":3", "\"_meta\":{$version}", "\"_meta\":{$able:{}}", "\"_meta\":{$version,$able:[]}", "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":3,$able:{}}"] {
+        for method in ["server/discover", "tools/list"] { let text = first_ask(method, params); assert error_of(text) == -32602 && text.contains("\"id\":7") }
+    }
+    // Who the client is may be left out, and what we do not know is not read.
+    assert whole(first_ask("server/discover", "\"_meta\":{$version,$able:{},\"io.modelcontextprotocol/logLevel\":\"debug\",\"traceparent\":\"x\"}"))
+    // With a session open, one that carries the new fields is still held to them.
+    let phase = Phase.Ready
+    assert error_of(heard("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{$able:{}}}}", mut phase, Setting { root: "." })) == -32602
+}
+
+test "2026: nothing is kept from one request to the next" {
+    let (phase, s) = (Phase.New, Setting { root: "." })
+    let call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"files\",\"arguments\":{\"project\":\"A\"},$FULL}}"
+    assert heard(call, mut phase, s) == "appel 1 files true " && phase is .New
+    // The next one says nothing: it is not helped by the one before.
+    assert error_of(heard("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", mut phase, s)) == -32602
+    // A session can open after it, and both are served by the same program.
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", mut phase, s).contains("\"protocolVersion\":\"2025-06-18\"")
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\",\"params\":{$FULL}}", mut phase, s) == "liste 4 true" && phase is .Starting
+    assert heard("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", mut phase, s) == "rien"
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}", mut phase, s) == "liste 5 false"
+    assert heard(call, mut phase, s) == "appel 1 files true "
+}
+
+test "2026: methods that are gone or not offered are unknown" {
+    for method in ["ping", "initialize", "logging/setLevel", "resources/list", "prompts/list", "completion/complete", "subscriptions/listen", "x"] { assert error_of(first_ask(method, FULL)) == -32601 }
+}
+
+test "2026: a wrong argument is a result, a wrong request is an error" {
+    for args in ["{}", "{\"project\":3}", "{\"project\":\"A\",\"x\":1}"] {
+        let text = first_ask("tools/call", "\"name\":\"files\",\"arguments\":$args,$FULL")
+        assert whole(text) && text.contains("\"isError\":true") && text.contains("\"ok\":false")
+    }
+    for params in ["\"name\":\"rm\"", "\"name\":3", "\"arguments\":{}", "\"name\":\"files\",\"arguments\":[]", "\"name\":\"files\",\"arguments\":null"] { assert error_of(first_ask("tools/call", "$params,$FULL")) == -32602 }
+    assert error_of(first_ask("tools/list", "\"cursor\":\"x\",$FULL")) == -32602
+}
+
+test "2026: progress and cancelling use the same words" {
+    let (phase, s) = (Phase.New, Setting { root: "." })
+    let meta = FULL.replace("{\"io.modelcontextprotocol/protocolVersion", "{\"progressToken\":\"p\",\"io.modelcontextprotocol/protocolVersion")
+    assert first_ask("tools/call", "\"name\":\"play\",\"arguments\":{\"project\":\"A\"},$meta") == "appel 7 play true \"p\""
+    assert heard("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7,\"reason\":\"x\"}}", mut phase, s) == "annule 7"
+    for odd in ["{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"}", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/inconnue\"}"] { assert heard(odd, mut phase, s) == "rien" }
+}
+
+test "2026: no number that this protocol forbids" {
+    for method in ["tools/list", "tools/call", "resources/list", "server/discover", "x"] {
+        for params in ["", "\"_meta\":{}", FULL] { let code = error_of(first_ask(method, params)); assert code == 0 || code is -32601 | -32602 }
+    }
+}
+
+test "the protocol with a session has these bytes, and no others" {
+    let (phase, s) = (Phase.New, Setting { root: "." })
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", mut phase, s) == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+    let guide = "Nouveau jeu : game_sheet avec un genre montre la fiche, game en fait le jeu dans project. Puis play, note et next. Pour changer : context, read, edit, play. see montre une image, board une partie. Objets, robot, armes, personnages, lumière, icône, plateforme vue de côté, images, sons, écrans : groups les montre et les ouvre. Rien ne part sur Roblox d'ici."
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"_meta\":{\"progressToken\":1}}}", mut phase, s) == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"bloodstudio\",\"version\":\"1.0.0\"},\"instructions\":\"$guide\"}}"
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", mut phase, s) == "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32002,\"message\":\"Ouvrir d'abord la session : initialize, puis notifications/initialized\"}}"
+    phase = .Ready
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"files\",\"arguments\":{}}}", mut phase, s) == "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"files : il manque project\"}}"
+    assert heard("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"files\",\"arguments\":{\"project\":\"A\"},\"_meta\":{\"progressToken\":\"p\",\"io.modelcontextprotocol/related-task\":{}}}}", mut phase, s) == "appel 5 files false \"p\""
+    assert result_in(.Session, "{\"a\":1}") == "{\"a\":1}"
+}
+
+/// A client that only knows 2026: it opens nothing, and drives a game.
+fn without_session(root: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { proof.Stop } {
+    let c = start(["${proof.build_dir()}/studio", "mcp", "--root", root.clone()])?
+    let end: Result<u64, proof.Stop> = try {
+        let found = c.ask("server/discover", "{$FULL}")?
+        proof.must(whole(found.encode()), "découverte : ${found.encode()}")?
+        let list = c.ask("tools/list", "{$FULL}")?.encode()
+        proof.must(whole(list) && list.contains("\"name\":\"play\"") && list.ends_with("],\"ttlMs\":60000,\"cacheScope\":\"private\"}}"), "la liste")?
+        proof.must(c.ask("tools/list", "{$FULL}")?.encode().replace("\"id\":3", "\"id\":2") == list, "la liste change d'ordre")?
+        for (tool, args) in [("new", "{\"project\":\"A\"}"), ("play", "{\"project\":\"A\"}"), ("read", "{\"project\":\"A\",\"path\":\"studio.game\"}")] {
+            let v = c.ask("tools/call", "{\"name\":\"$tool\",\"arguments\":$args,$FULL}")?
+            proof.must(whole(v.encode()) && !got(v)?.bad, "$tool : ${v.encode()}")?
+        }
+        // The long one: its news, then cancelled while it runs, and nothing more about it.
+        let meta = FULL.replace("{\"io.modelcontextprotocol/protocolVersion", "{\"progressToken\":\"p\",\"io.modelcontextprotocol/protocolVersion")
+        c.send("{\"jsonrpc\":\"2.0\",\"id\":\"long\",\"method\":\"tools/call\",\"params\":{\"name\":\"make\",\"arguments\":{\"project\":\"A\"},$meta}}")?
+        let news = c.line(30)?
+        proof.must(news.contains("notifications/progress") && news.contains("\"progressToken\":\"p\""), "pas de nouvelles : $news")?
+        c.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"long\"}}")?
+        // The same program opens a session for a client of today.
+        let _ = c.shake()?
+        let after = c.ask("tools/call", "{\"name\":\"check\",\"arguments\":{\"project\":\"A\"}}")?.encode()
+        proof.must(!after.contains("resultType") && after.contains("\"ok\":true"), "après l'ouverture : $after")?
+        0
+    }
+    c.leave()
+    if end is .Err(e) { fail e }
+}
+
+test "client: un client de 2026 fait tout sans ouvrir de session" {
+    provide { std.sys.Host } {
+        let t = temp("sans-session")?
+        let why = why_of(try { without_session(t.path())?; 0 })
+        t.close()?
+        assert why == ""
+    }
+}

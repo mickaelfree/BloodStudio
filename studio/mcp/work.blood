@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Run one tool. The programs of the studio do the work: same words, same answer as
+// the command line. While one runs, the client is still heard.
+namespace mcp
+
+pub enum Said { Line { bytes: Vec<u8> }, TooLong, End }
+
+/// The whole server. One tool at a time, in the order they were asked.
+pub struct Server {
+    pub setting: Setting,
+    pub here: str,
+    pub phase: Phase,
+    pub queue: Vec<Call>,
+    /// The call that runs, and what was asked about it.
+    pub running: str = "",
+    pub cancelled: bool = false,
+    pub ended: bool = false,
+    pub stop: bool = false,
+    /// The picture that goes with the answer that is being made.
+    pub picture: str = "",
+    /// Files of an earlier call, put beside until the new one is good: where they go back, where they are.
+    pub aside: Vec<(str, str)> = [],
+    /// How long each call took the last time, in seconds.
+    pub past: Vec<(str, u64)> = [],
+    /// What this client read: where it is, the name it knows, and the hash of then.
+    pub seen: Vec<(str, str, str)> = [],
+}
+
+priv const OUT_MAX: u64 = 67_108_864
+priv const SECOND: u64 = 1_000_000_000
+
+/// What a program of the studio may see: no key and no password of the owner. Not even
+/// the key kept on this computer: see FORBIDS in studio/compte.
+fn clean_env() -> Vec<str> needs { std.sys.Env } {
+    let out = Vec.new<str>()
+    for name in ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "BLOOD_TOOLCHAIN", "STUDIO_ROBLOX_URL", "STUDIO_BY"] {
+        if std.sys.Env.var(name) is .Some(v) { out.push("$name=$v") }
+    }
+    out.push("STUDIO_SANS_CLE=1")
+    out
+}
+
+/// Only the protocol goes to the standard output. A client that left ends the server.
+pub fn say(mut s: Server, text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out_no_sigpipe("$text\n") catch { std.sys.IoError { .. } => { s.stop = true } }
+}
+
+// ---- what is there --------------------------------------------------------
+
+fn reserved(program: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.argv_command(tied.words(tied.here(), [program.clone(), "--help"]))
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.env = .Some(clean_env())
+    std.sys.timeout(mut cmd, 5 * SECOND)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return true }
+    out.stdout.contains("\"pas encore fait")
+}
+
+/// Why this capability cannot run now and how to see it, or nothing.
+pub fn missing(here: str, c: Cap) -> Option<(str, str)> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    for w in c.needs.split(" ") {
+        if w.is_empty() { continue }
+        if w.starts_with("~") {
+            let name = w.replace("~", "")
+            if std.sys.which(name, .BinaryOnly) is .None { return .Some(("$name n'est pas dans le PATH de ce serveur", "which $name")) }
+            continue
+        }
+        let name = w.replace("?", "")
+        let there = std.sys.Fs.exists("$here/$name") catch { std.sys.IoError { .. } => false }
+        if !there { return .Some(("$name n'est pas construit : lancer ${if name == "bloodstudio-art" { "make art" } else { "make game-tools" }}", "ls build/$name")) }
+        if w.ends_with("?") && reserved("$here/$name") { return .Some(("$name n'est encore qu'une place réservée : l'outil reste à écrire", "build/$name --help")) }
+    }
+    .None
+}
+
+pub fn tools(s: Server, era: Era) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let out = [c.tool(s.setting.only) for c in CAPS if listed_in(c, s.setting) && missing(s.here, c) is .None]
+    "{\"tools\":[${std.text.join(out, ",")}]${if era is .Modern { ",${kept_for(60_000)}" } else { "" }}}"
+}
+
+fn state_of(s: Server, c: Cap) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let why = why_closed(c, s.setting)
+    if !why.is_empty() {
+        let status = if s.setting.read_only && !(c.right is .Read | .Leave) { "read_only" } else if !s.setting.only.is_empty() && c.goes_out() { "one_game" } else { "not_loaded" }
+        return "\"status\":\"$status\",\"why\":${quote(why)}"
+    }
+    if missing(s.here, c) is .Some(gap) { return "\"status\":\"unavailable\",\"why\":${quote(gap.0)},\"check\":${quote(gap.1)}" }
+    if c.right is .Leave { "\"status\":\"approval_required\"" } else { "\"status\":\"ready\"" }
+}
+
+fn capabilities(s: Server, name: str, group: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Refused } {
+    if !name.is_empty() {
+        let .Some(c) = cap_of(name) else {
+            let .Some(o) = outside(name) else { fail Refused { why: unknown(name) } }
+            if !o.here.is_empty() { return "{\"ok\":true,\"capabilities\":[{\"name\":${quote(name)},\"status\":\"renamed\",\"here\":${quote(o.here)}}]}" }
+            return "{\"ok\":true,\"capabilities\":[{\"name\":${quote(name)},\"status\":\"command_line\",\"why\":${quote(o.why)},\"command\":${quote(o.command)}}]}"
+        }
+        return "{\"ok\":true,\"capabilities\":[${c.card(s.setting.only, state_of(s, c))}]}"
+    }
+    if !group.is_empty() {
+        let rows = ["{\"name\":${quote(c.name)},\"about\":${quote(c.about)},\"right\":${quote(c.right.name())},${state_of(s, c)}}" for c in CAPS if c.group == group]
+        if rows.is_empty() { fail Refused { why: "groupe inconnu : $group. Groupes : ${std.text.join([g.0.clone() for g in GROUPS], ", ")}" } }
+        return "{\"ok\":true,\"capabilities\":[${std.text.join(rows, ",")}]}"
+    }
+    // Without a word: one short row each, and only what is not ready says more.
+    let rows = ["{\"name\":${quote(c.name)},\"group\":\"${c.group}\",\"right\":${quote(c.right.name())},${brief(state_of(s, c))}}" for c in CAPS]
+    let groups = ["{\"name\":\"${g.0}\",\"about\":${quote(g.1)}}" for g in GROUPS]
+    let out = [quote(o.name) for o in OUTSIDE if o.here.is_empty()]
+    "{\"ok\":true,\"capabilities\":[${std.text.join(rows, ",")}],\"groups\":[${std.text.join(groups, ",")}],\"command_line\":[${std.text.join(out, ",")}]}"
+}
+
+/// The groups, what each holds, and whether this session has it. `open` adds some:
+/// what the owner closed, `--only` and `--read-only`, stays closed.
+fn groups(mut s: Server, open: str, era: Era) -> str needs { std.sys.Stdio } fails { Refused } {
+    let all = [g.0.clone() for g in GROUPS]
+    let asked = [w.trim().clone() for w in open.replace(",", " ").split(" ") if !w.trim().is_empty()]
+    // A tool opens its group.
+    for w in mut asked { if !all.contains(w) { if cap_of(w) is .Some(c) { w = c.group.clone() } } }
+    for w in asked { if w != ALL && !all.contains(w) { fail Refused { why: "« $w » n'est pas un groupe. Groupes : ${std.text.join(all, ", ")}, ou $ALL" } } }
+    let fresh = [g.clone() for g in all if !loaded(s.setting, g) && (asked.contains(g) || asked.contains(ALL))]
+    if !fresh.is_empty() {
+        for g in fresh { s.setting.groups.push(g.clone()) }
+        // A session is told; the new protocol asks for the list again.
+        if era is .Session { say(mut s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}") }
+    }
+    // What was just opened is enough; without a word, all of them.
+    let rows = ["{\"name\":\"${g.0}\",\"about\":${quote(g.1)},\"open\":${loaded(s.setting, g.0)},\"tools\":${quote(std.text.join([c.name.clone() for c in CAPS if c.group == g.0], " "))}}" for g in GROUPS if asked.is_empty() || asked.contains(g.0) || asked.contains(ALL)]
+    "{\"ok\":true,\"groups\":[${std.text.join(rows, ",")}],\"opened\":[${std.text.join([quote(g) for g in fresh], ",")}]}"
+}
+
+fn loaded(s: Setting, group: str) -> bool { group == "base" || s.groups.is_empty() || s.groups.contains(group) }
+
+/// A closed tool has the same reason as all the others of its group: one line is enough.
+fn brief(state: str) -> str { if state.contains("\"unavailable\"") { state.clone() } else { state.split(",")[0].clone() } }
+
+// ---- one program ----------------------------------------------------------
+
+/// The folder of the studio, put in when the program starts: it is not part of an answer.
+const STUDIO: str = "studio:/"
+
+/// One word of a line of the register, and the words it gives.
+/// `{x}` is the argument x. `{x:--y}` is --y and x when it is there, one pair for each line
+/// of a text of lines; with `:*` after, each word of x is alone. `{x:!--y}` gives --y when x
+/// is not there. `{x:=z}` is x, or z. `{x:?a=--b+c,d=--e}` gives the words of the value x has.
+/// `{x:~y}` is x when y is not there: a command that takes one of them.
+/// `{x:/}` and `{x:/--y}` are the same for a path of the game. `{x:|F}` is that path, or the folder F of the studio.
+fn words_in(w: str, args: std.json.Value, project: str, file: str) -> Vec<str> {
+    if !w.starts_with("{") || !w.ends_with("}") { return [w.replace("{project}", project)] }
+    let parts = w.clone()[1..w.len() - 1].clone().split(":")
+    let (name, way) = (parts[0].clone(), if parts.len() > 1 { parts[1].clone() } else { "" })
+    let kind = param_of(name).kind
+    let there = args.get_view(name) is .Some(_)
+    let value = match name { "project" => project.clone(), "sheet" | "text" => if there { file.clone() } else { "" }, _ => said(args, name) }
+    if kind is .Count { let n = count(args, name, 0); if n > 0 { value = "$n" } }
+    if way.starts_with("!") { return if flag(args, name) { [] } else { [way.replace("!", "")] } }
+    if way.starts_with("|") { return [if value.is_empty() { "$STUDIO${way[1..way.len()]}" } else { "$project/$value" }] }
+    if way.starts_with("~") { return if value.is_empty() || !said(args, way[1..way.len()]).is_empty() { [] } else { [value] } }
+    if way.starts_with("=") { return [if there { value } else { way[1..way.len()].clone() }] }
+    if way.starts_with("?") {
+        if kind is .Flag && flag(args, name) { value = "true" }
+        let rows = way[1..way.len()].clone()
+        for one in rows.split(",") { if one.starts_with("$value=") { return one[value.len() + 1..one.len()].clone().split("+") } }
+        return []
+    }
+    let (option, at) = if way.starts_with("/") { (way[1..way.len()].clone(), "$project/") } else { (way.clone(), "") }
+    if kind is .Flag { return if flag(args, name) { [option] } else { [] } }
+    if value.is_empty() { return [] }
+    let values: Vec<str> = if kind is .Lines { [l.trim().clone() for l in value.lines() if !l.trim().is_empty()] }
+        else if parts.len() == 3 || name is "words" | "directions" { [x.clone() for x in value.split(" ") if !x.is_empty()] }
+        else { [value] }
+    let out = Vec.new<str>()
+    for n in 0..values.len() {
+        if !option.is_empty() && (n == 0 || kind is .Lines) { out.push(option.clone()) }
+        out.push("$at${values[n]}")
+    }
+    out
+}
+
+/// The words given to the program. A first word `=NAME` is another program of the studio.
+pub fn words_of(c: Cap, args: std.json.Value, project: str, file: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for w in c.words.split(" ") {
+        if w.starts_with(">") || w.starts_with("<") || w.starts_with("=") { continue }
+        for one in words_in(w, args, project, file) { out.push(one.clone()) }
+    }
+    out
+}
+
+/// The word of a line after `mark`: `=` the program, `<` what it reads, `>` where its answer goes.
+fn marked(c: Cap, mark: str, args: std.json.Value, project: str) -> str {
+    for w in c.words.split(" ") {
+        if !w.starts_with(mark) { continue }
+        let all = words_in(w[1..w.len()].clone(), args, project, "")
+        return if all.is_empty() { "" } else { all[0].clone() }
+    }
+    ""
+}
+
+enum End { Done { code: u8, out: Vec<u8>, err: str }, Halted { why: str } }
+
+/// Run `studio`, or the program of this tool, and go on listening. A cancelled call that changes the sources is
+/// not cut in the middle: it ends, and its answer is not sent.
+fn run(mut s: Server, call: Call, words: Vec<str>, project: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> End needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
+    let (other, from) = (marked(call.cap, "=", call.args, project), marked(call.cap, "<", call.args, project))
+    let feed = Vec.new<u8>()
+    if !from.is_empty() { feed = std.sys.Fs.read("${s.setting.root}/$from") catch { std.sys.IoError { kind, .. } => return .Halted { why: "$from : $kind" } } }
+    let all: Vec<str> = ["${s.here}/${if other.is_empty() { "studio" } else { other }}"]
+    for w in words { all.push(if w.starts_with(STUDIO) { "${s.here}/../${w[STUDIO.len()..w.len()]}" } else { w.clone() }) }
+    let cmd = std.sys.argv_command(tied.words(s.here, all))
+    cmd.env = .Some(clean_env())
+    std.sys.in_dir(mut cmd, s.setting.root)
+    let options = std.sys.SpawnOptions { stdin: if from.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => return .Halted { why: "le programme ne démarre pas : $kind" } }
+    // The program reads all of it before it answers.
+    if !from.is_empty() {
+        // One that stops before the end says why with its status.
+        child.write_all(feed) catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$from : $kind") }
+        child.close_stdin()
+    }
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (began, told, halt, open) = (std.sys.Clock.now(), 0u64, "", true)
+    let (who, seen, before) = ("${call.cap.name} $project", Vec.new<str>(), 0u64)
+    for p in s.past { if p.0 == who { before = p.1 } }
+    while open {
+        // A short wait, so that a message or a signal is heard soon.
+        let got = child.read_stdout_within(mut out, 20_000_000) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { std.u64.MAX } else { 0 }
+        }
+        if got == 0 { open = false }
+        let spent = (std.sys.Clock.now() - began) / SECOND
+        listen(mut s, inbox)
+        if heard_signal(signals) { s.stop = true }
+        if s.ended && !s.stop { s.stop = nobody_reads() }
+        if s.stop { halt = "le serveur s'arrête"; break }
+        if s.cancelled && !(call.cap.right is .Write) { halt = "annulé"; break }
+        if spent >= call.cap.seconds { halt = "trop long : arrêté après ${call.cap.seconds} s"; break }
+        if out.len() > OUT_MAX { halt = "réponse trop longue"; break }
+        if !call.token.is_empty() && spent > told && !s.cancelled {
+            told = spent
+            // A total only when it is known: the time of the last one.
+            let total = if before > spent { ",\"total\":$before" } else { "" }
+            let text = "${call.cap.name} : $spent s${if before > 0 { ", $before s la dernière fois" } else { "" }}${stage(at_work(child.pid().to_u64()), mut seen)}"
+            say(mut s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":${call.token},\"progress\":$spent$total,\"message\":${quote(text)}}}")
+        }
+    }
+    if !halt.is_empty() { child.abort(); return .Halted { why: halt } }
+    while true {
+        let n = child.read_stderr_within(mut err, 1_000_000_000) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+    }
+    s.past.retain({ p => p.0 != who })
+    s.past.push((who, (std.sys.Clock.now() - began) / SECOND))
+    let code: u8 = match child.close_exit() catch { std.sys.IoError { .. } => std.sys.Exit.Unknown } { .Code { code } => code, _ => 255 }
+    let told_err = std.text.from_utf8_lossy(err.view_of())
+    // The diagnostics go to the standard error; a program that only wrote there is heard.
+    if !told_err.trim().is_empty() { std.sys.Stdio.eprintln(told_err.trim()) }
+    .Done { code, out: out.view_of().to_vec(), err: told_err }
+}
+
+/// Hear what the client said since, without waiting.
+pub fn listen(mut s: Server, inbox: std.sync.Channel<Said>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    while inbox.try_recv() is .Ok(one) { hear_one(mut s, one) }
+}
+
+/// The client is gone, and not only its last word said: nobody holds the other end of the
+/// standard output. What it asked for is then for nobody.
+fn nobody_reads() -> bool needs { std.os.Libc } {
+    let one = std.os.poll_batch(1, 0)
+    let n = std.os.Libc.poll(mut one, std.ffi.CNfds.from_u64(1), 0) catch { std.os.Errno { .. } => return false }
+    // POLLERR, POLLHUP or POLLNVAL, without being asked.
+    n > 0
+}
+
+pub fn heard_signal(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let one = std.sys.Signals.try_recv(signals) catch { std.sys.IoError { .. } => return false }
+    one is .Some(_)
+}
+
+pub fn hear_one(mut s: Server, one: Said) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    match one {
+        .End => { s.ended = true },
+        .TooLong => say(mut s, failure("null", -32600, "Une demande tient en 16 Mio")),
+        .Line { bytes } => match hear(bytes, mut s.phase, s.setting) {
+            .Nothing => (),
+            .Answer { text } => say(mut s, text),
+            .List { id, era } => { let text = success(id, result_in(era, tools(s, era))); say(mut s, text) },
+            .Cancel { id } => {
+                if s.running == id { s.cancelled = true }
+                s.queue.retain({ c => c.id != id })
+            },
+            .Run { call } => {
+                let twice = s.running == call.id
+                for c in s.queue { if c.id == call.id { twice = true } }
+                if twice { say(mut s, failure(call.id, -32600, "Cet id sert déjà à un appel en cours")) }
+                else if s.queue.len() >= QUEUE_MAX { say(mut s, failure(call.id, if call.era is .Modern { -32603 } else { -32000 }, "Trop d'appels attendent : $QUEUE_MAX au plus")) }
+                else { s.queue.push(call.clone()) }
+            },
+        },
+    }
+}
+
+// ---- the answer -----------------------------------------------------------
+
+fn refusal(why: str) -> (str, bool) { ("{\"ok\":false,\"error\":${quote(why)}}", true) }
+
+/// One object on one line, that always says `ok`.
+pub fn body_of(code: u8, text: str) -> (str, bool) {
+    let good = code == 0
+    let value: Option<std.json.Value> = try { std.json.Value.parse(text)? }
+    if value is .Some(v) {
+        if v.is_object() {
+            let flat = v.encode()
+            if v.get_view("ok") is .Some(said_ok) { return (flat, !good || said_ok.as_bool() == .Some(false)) }
+            let rest = flat[1..flat.len()].clone()
+            return ("{\"ok\":$good${if rest == "}" { "" } else { "," }}$rest", !good)
+        }
+    }
+    if good { ("{\"ok\":true,\"text\":${quote(text.trim())}}", false) }
+    else { ("{\"ok\":false,\"error\":${quote(if text.trim().is_empty() { "le programme s'est arrêté avec le code $code" } else { text.trim() })}}", true) }
+}
+
+/// An answer of a program longer than this is cut: about two thousand tokens.
+const LONG: u64 = 8_192
+const HEAD: u64 = 1_200
+
+/// A long answer becomes its start, and the call of `read` that opens the rest by pages.
+fn short(s: Server, dir: str, tool: str, body: str, bad: bool, project: str = "") -> str needs { std.sys.Fs } {
+    let keeps = !dir.is_empty() && !s.setting.read_only
+    if body.len() <= (if keeps { LONG } else { PAGE }) { return body.clone() }
+    let size = body.len()
+    if !keeps {
+        let how = if dir.is_empty() { "demander moins, avec les arguments de $tool" } else { "cette session n'écrit rien : demander moins avec les arguments de $tool, ou relancer studio mcp sans --read-only" }
+        return "{\"ok\":${!bad},\"long\":true,\"bytes\":$size,\"start\":${quote(body[0..body.floor_char_boundary(PAGE / 2)])},\"rest\":${quote(how)}}"
+    }
+    let text = std.json.format_pretty(body) ?? body.clone()
+    let path = try { keep(dir, tool, text)? } catch { Refused { why } => return refusal(why).0 }
+    let whose = if project.is_empty() { "" } else { "\"project\":${quote(project)}," }
+    "{\"ok\":${!bad},\"long\":true,\"bytes\":$size,\"start\":${quote(body[0..body.floor_char_boundary(HEAD)])},\"path\":${quote(path)},\"next\":{\"tool\":\"read\",\"arguments\":{$whose\"path\":${quote(path)}}}}"
+}
+
+/// Two servers never change the same game at the same time.
+fn lock_path(dir: str) -> str needs { std.sys.Env } {
+    "${std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"}/bloodstudio-mcp-${revision(dir)}.lock"
+}
+
+fn hash_at(full: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded(full, 1_048_576) catch { std.sys.IoError { .. } => return "" }
+    hash_of(data.view_of())
+}
+
+/// The client read this file: it is told when somebody else changes it. The last 40.
+fn remember(mut s: Server, dir: str, path: str, project: str) needs { std.sys.Fs } {
+    let full = "$dir/$path"
+    s.seen = [x.clone() for x in s.seen if x.0 != full]
+    if s.seen.len() >= 40 { s.seen = s.seen[1..s.seen.len()].to_vec() }
+    s.seen.push((full.clone(), if project.is_empty() { path.clone() } else { "$project/$path" }, hash_at(full)))
+}
+
+/// The files that are not what this client read any more. Each change is told once.
+fn moved(mut s: Server) -> Vec<str> needs { std.sys.Fs } {
+    let (out, next) = (Vec.new<str>(), Vec.new<(str, str, str)>())
+    for (full, name, hash) in s.seen {
+        let now = hash_at(full)
+        if now != hash { out.push(name.clone()) }
+        next.push((full.clone(), name.clone(), now))
+    }
+    s.seen = next
+    out
+}
+
+/// Start the program and make its answer. Nothing when nobody waits for it any more.
+fn told(mut s: Server, call: Call, dir: str, project: str, sheet: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused } {
+    let into = marked(call.cap, ">", call.args, project)
+    let game = "$project/"
+    // What a tool draws for the eye is made again each time, in a folder that is there.
+    for w in words_of(call.cap, call.args, project, sheet) {
+        if !w.starts_with("${game}build/mcp/") { continue }
+        make_room(mut s, dir, w[game.len()..w.len()].clone())?
+    }
+    match run(mut s, call, words_of(call.cap, call.args, project, sheet), project, inbox, signals) {
+        .Halted { why } => if s.cancelled || s.stop { .None } else { fail Refused { why } },
+        .Done { code, out, err } => {
+            if s.cancelled { return .None }
+            let text = std.text.from_utf8_lossy(out)
+            if text.trim().is_empty() { text = err }
+            if !into.is_empty() && code == 0 {
+                // What the program wrote is a file, whole or not at all.
+                let path = into[game.len()..into.len()].clone()
+                make_room(mut s, dir, path)?
+                put(dir, path, out)?
+                text = "{\"path\":${quote(path)},\"bytes\":${out.len()},\"sha256\":\"${hash_of(out)}\"}"
+            }
+            if !sheet.is_empty() { text = text.replace(sheet, leaf(sheet)) }
+            // The place of the studio on this machine is no help to anyone.
+            let (body, bad) = body_of(code, text.replace("${s.here}/", "build/"))
+            if call.cap.name == "game_sheet" && code == 0 { body = body.replace("studio game aide MOT", "game_sheet avec word").replace("studio game aide ", "game_sheet, word ").replace("studio game GENRE", "game_sheet avec genre") }
+            if call.cap.name == "light" { body = lit(body, said(call.args, "light")) }
+            if !flag(call.args, "detail") { body = lean(call.cap.name, body) }
+            if call.cap.picture {
+                let asked = [said(call.args, n) for n in ["preview", "out"] if said(call.args, n).ends_with(".png")]
+                if !call.cap.shows.is_empty() { asked = [call.cap.shows.replace("{light}", said(call.args, "light"))] }
+                // A failure with a picture shows it too: it is the fault, seen.
+                if drawn(dir, project, body, asked) is .Some(path) {
+                    let one: Result<Look, Refused> = try { see(dir, path, if call.cap.name == "board" { BOARD } else { WIDE })? }
+                    if one is .Ok(seen) { s.picture = seen.item.clone(); body = with_image(body, seen.about) }
+                }
+            }
+            .Some((short(s, dir, call.cap.name, body, bad, if s.setting.only.is_empty() { project } else { "" }), bad))
+        },
+    }
+}
+
+/// A place for a new file: its folder is there. An old one made by a tool waits beside,
+/// and comes back if the new one does not come.
+fn make_room(mut s: Server, dir: str, path: str) needs { std.sys.Fs } fails { Refused } {
+    let full = inside(dir, path)?
+    for a in s.aside { if a.0 == full { return } }
+    let kept = "$full.avant"
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(full) catch { std.NotFound => dir.clone() })?
+        // A server that was killed left the good one there.
+        if !std.sys.Fs.exists(full)? && std.sys.Fs.exists(kept)? { std.sys.Fs.rename(kept, full)? }
+        if std.sys.Fs.exists(full)? && std.sys.Fs.stat(full)?.kind is .File {
+            std.sys.Fs.rename(full, kept)?
+            s.aside.push((full, kept))
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path : $kind" } }
+}
+
+/// The end of a call: an old file leaves only for a new one that is good, or that is shown.
+fn settle(mut s: Server, good: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    for (full, kept) in s.aside {
+        try {
+            if std.sys.Fs.exists(full)? && (good || !s.picture.is_empty()) { std.sys.Fs.remove(kept)? } else { std.sys.Fs.rename(kept, full)? }
+        } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$kept : $kind") }
+    }
+    s.aside = []
+}
+
+/// A tool writes what it makes in build/: a sound or a mesh beside the texts of a game
+/// would be refused by `studio build`.
+fn own_place(path: str) fails { Refused } {
+    if !path.starts_with("build/") { fail Refused { why: "$path : ce qui est fabriqué va dans build/. Ensuite, create avec from_path le garde ailleurs" } }
+}
+
+/// The layers of a picture are files too: each one is under the root, and not by a link.
+fn layers_inside(root: str, dir: str, path: str) needs { std.sys.Fs } fails { Refused } {
+    let data = bytes_of(dir, path, PAGE * 64)?
+    let v = std.json.Value.parse_bytes(data) catch { std.json.Bad { .. } => fail Refused { why: "$path n'est pas du JSON" } }
+    let .Some(.List { items }) = v.get_view("layers") else { return }
+    for n in 0..items.len() {
+        let one = said(items[n], "path")
+        if one.is_empty() { continue }
+        let _ = inside(if one.starts_with("$dir/") { dir } else { root }, if one.starts_with("$dir/") { one[dir.len() + 1..one.len()].clone() } else { one })?
+    }
+}
+
+fn with_image(body: str, about: str) -> str { "${body[0..body.len() - 1]},\"image\":$about}" }
+
+/// The text of a sheet is a file only while the program reads it.
+fn with_sheet(mut s: Server, call: Call, dir: str, project: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    let (key, most, file) = if call.args.get_view("text") is .Some(_) { ("text", 1_048_576u64, "source.txt") } else { ("sheet", 65_536u64, "studio.fiche") }
+    if call.args.get_view(key) is .None { return told(mut s, call, dir, project, "", inbox, signals)? }
+    if said(call.args, key).len() > most { fail Refused { why: "$key : ${most / 1024} Kio au plus" } }
+    let temp = std.r#test.TempDir.with_prefix("studio-mcp")?
+    let sheet = "${temp.path()}/$file"
+    let out: Result<Option<(str, bool)>, Refused> = try {
+        std.sys.write_text(sheet, said(call.args, key)) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$key : $kind" } }
+        told(mut s, call, dir, project, sheet, inbox, signals)?
+    }
+    temp.close()?
+    match move out { .Ok(v) => v, .Err(e) => fail e }
+}
+
+/// A script that was just written is read at once: `ok` says that the file is there, and `faults`
+/// what stops in the game, whoever wrote it. Without the program, nothing is added.
+fn with_faults(here: str, dir: str, path: str, body: str) -> str needs { std.sys.Process, std.sys.Env } {
+    if !(path.starts_with("code/") || path.starts_with("src/")) || !(path.ends_with(".blood") || path.ends_with(".luau") || path.ends_with(".lua")) { return body.clone() }
+    if !body.starts_with("{\"ok\":true") { return body.clone() }
+    let cmd = std.sys.argv_command(["$here/bloodstudio-api", "lines", dir.clone()])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.env = .Some(clean_env())
+    std.sys.timeout(mut cmd, 8 * SECOND)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return body.clone() }
+    let (mine, others) = (Vec.new<str>(), Vec.new<str>())
+    for line in "${out.stdout}".lines() {
+        let f = line.split("\t")
+        if f.len() < 3 { continue }
+        let one = "${f[0]}:${f[1]} ${f[2]}${if f.len() > 3 { " (le jeu ne s'arrête pas)" } else { "" }}"
+        if f[0] == path { mine.push(one) } else { others.push(one) }
+    }
+    for one in others { mine.push(one.clone()) }
+    if mine.is_empty() { return "{\"ok\":true,\"faults\":[]${body["{\"ok\":true".len()..body.len()]}" }
+    let (shown, more) = (std.num.min(mine.len(), 12), mine.len() - std.num.min(mine.len(), 12))
+    if more > 0 { mine.truncate(shown); mine.push("et $more autres : studio check") }
+    "{\"ok\":true,\"written\":true,\"faults\":${std.json.encode(mine)}${body["{\"ok\":true".len()..body.len()]}"
+}
+
+// A file changed here is an event of the game like any other: `undo` takes it back,
+// and `state` with `since` tells it.
+fn noted(dir: str, named: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Refused } {
+    let who = journal.Who { by: if said(a, "by").is_empty() { std.sys.Env.var("STUDIO_BY") ?? "" } else { said(a, "by") }, asked: "$name ${said(a, "path")}" }
+    let turn = journal.begin(dir, who) catch { journal.Refused { why, .. } => fail Refused { why }, std.sys.IoError { kind, path } => fail io(path, kind) }
+    let body: Result<str, Refused> = try { match name { "edit" => edit(dir, named, a, "")?, "create" => create(dir, named, a)?, _ => remove(dir, named, a)? } }
+    let _ = journal.end(move turn) catch { journal.Refused { why, .. } => fail Refused { why }, std.sys.IoError { kind, path } => fail io(path, kind) }
+    match move body { .Ok(v) => v, .Err(e) => fail e }
+}
+
+fn act(mut s: Server, call: Call, dir: str, project: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    // A server kept to one game gives undo calls without the project.
+    let named = if s.setting.only.is_empty() { project.clone() } else { "" }
+    let (a, name) = (call.args.clone(), call.cap.name.clone())
+    let body = match name {
+        "capabilities" => if said(a, "words").trim().is_empty() { capabilities(s, said(a, "name"), said(a, "group"))? } else {
+            let root = std.path.parent(s.here) ?? "."
+            answer_json(entries(root), said(a, "words"), Place { studio: "build/studio", game: if s.setting.only.is_empty() { "games/NOM" } else { s.setting.only.clone() }, root: "" }, in_english(said(a, "words")))
+        },
+        "groups" => groups(mut s, said(a, "open"), call.era)?,
+        "games" => games(s.setting.root, s.setting.only),
+        "see" => {
+            let seen = see(dir, said(a, "path"), count(a, "width", WIDE))?
+            s.picture = seen.item.clone()
+            "{\"ok\":true,\"path\":${quote(said(a, "path"))},\"image\":${seen.about}}"
+        },
+        "files" => files(dir, said(a, "folder"), said(a, "after"))?,
+        "read" => {
+            let page = read(dir, said(a, "path"), count(a, "from", 1), count(a, "lines", 400))?
+            remember(mut s, dir, said(a, "path"), named)
+            page
+        },
+        "copy" => copy(s.setting.root, dir, (project.clone(), said(a, "to")))?,
+        // What `ops` knows goes through it: two changes of one file that do not touch each other both pass.
+        "edit" => {
+            let ops = journal(s, dir, said(a, "path"))
+            with_faults(s.here, dir, said(a, "path"), if ops.is_empty() { noted(dir, named, name, a)? } else { edit(dir, named, a, ops)? })
+        },
+        "create" => with_faults(s.here, dir, said(a, "path"), noted(dir, named, name, a)?),
+        "remove" => noted(dir, named, name, a)?,
+        "push" | "pull" | "rollback" => leave(dir, project, name, a)?,
+        _ => return with_sheet(mut s, call, dir, project, inbox, signals)?,
+    }
+    // A page of text is already short; once written in JSON it may be longer.
+    .Some((if name == "read" { body } else { short(s, dir, name, body, false, named) }, false))
+}
+
+fn work(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    let c = call.cap.clone()
+    for i in c.inputs() {
+        if call.args.get_view(i.param.name) is .None { continue }
+        let text = said(call.args, i.param.name)
+        let why = match i.param.kind { .Word => bad_word(text), .Name => bad_name(text), .Path | .Folder | .File => bad_path(text), _ => "" }
+        if !why.is_empty() { fail Refused { why: "${i.param.name} : $why" } }
+    }
+    if missing(s.here, c) is .Some(gap) { fail Refused { why: "${c.name} est indisponible : ${gap.0}. Pour vérifier : ${gap.1}" } }
+    // Every folder it names is checked, not only the one of the game.
+    let (dir, project, folders) = ("", "", Vec.new<(str, str)>())
+    for i in c.inputs() {
+        if !(i.param.kind is .Folder) { continue }
+        let mine = i.param.name == "project"
+        let name = if mine && !s.setting.only.is_empty() { s.setting.only.clone() } else { said(call.args, i.param.name) }
+        if name.is_empty() { continue }
+        let place = game_dir(s.setting.root, name, i.param.name == "to" || (mine && c.name is "game" | "new" | "import" | "niveau"))?
+        if mine { dir = place.clone(); project = name.clone() }
+        let twice = false
+        for f in folders { if f.0 == place { twice = true } }
+        if !twice { folders.push((place, name)) }
+    }
+    for i in c.inputs() {
+        let text = said(call.args, i.param.name)
+        if text.is_empty() { continue }
+        // A file that is not in a game must still be under the root, and no link.
+        if i.param.kind is .File { let _ = inside(s.setting.root, text)? }
+        if i.param.name is "out" | "preview" { own_place(text)?; make_room(mut s, dir, text)? }
+        if i.param.name == "targets" { for l in text.lines() { if !l.trim().is_empty() && !bad_word(l.trim()).is_empty() { fail Refused { why: "targets : ${bad_word(l.trim())}" } } } }
+        if i.param.name == "paths" { for l in text.lines() { if !l.trim().is_empty() && !bad_path(l.trim()).is_empty() { fail Refused { why: "paths : ${bad_path(l.trim())}" } } } }
+    }
+    if c.name == "armes" && said(call.args, "sheet").is_empty() && said(call.args, "path").is_empty() { fail Refused { why: "armes demande sheet, comme armes_sheet en montre une, ou path, un dessin du jeu" } }
+    if c.name == "craft_export" { layers_inside(s.setting.root, dir, said(call.args, "path"))? }
+    if c.right is .Read | .Leave { return act(mut s, call, dir, project, inbox, signals)? }
+    let all = holds(s, call, folders)
+    held(mut s, call, dir, project, all, inbox, signals)?
+}
+
+/// The program that writes one change at a time in this game, when it has one.
+/// It knows the texts that make the revision of a game; another file is written here.
+fn journal(s: Server, dir: str, path: str) -> str needs { std.sys.Fs } {
+    let top = path.split("/")[0]
+    if !(path is "studio.fiche" | "studio.kits" | "studio.game") && !(path.contains("/") && top is "code" | "maps" | "models" | "ui" | "play" | "images" | "sounds" | "videos" | "tests" | "src" | "changes") { return "" }
+    let (ops, game) = ("${s.here}/bloodstudio-ops", "$dir/studio.game")
+    for path in [ops.clone(), game] { if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { return "" } }
+    ops
+}
+
+/// How long a tool waits for its turn before it is refused.
+const TURN: u64 = 20
+
+/// How a tool holds a folder. Those that write one change through `ops` go side by
+/// side: it gives them their turn. What makes build/ stops only what makes build/ and
+/// what writes the whole game again: a change of one line never waits for it.
+fn holds(s: Server, call: Call, folders: Vec<(str, str)>) -> Vec<Hold> needs { std.sys.Fs, std.sys.Env } {
+    let out = Vec.new<Hold>()
+    for (dir, name) in folders {
+        let path = lock_path(dir)
+        if call.cap.right is .Build { out.push(Hold { path: "$path-build", name: name.clone(), how: .ExclusiveNonBlocking }); continue }
+        let one = call.cap.name is "change" | "undo" | "redo" | "hold" | "release" | "news" || (call.cap.name == "edit" && !journal(s, dir, said(call.args, "path")).is_empty())
+        out.push(Hold { path: path.clone(), name: name.clone(), how: if one { .SharedNonBlocking } else { .ExclusiveNonBlocking } })
+        if !one { out.push(Hold { path: "$path-build", name: name.clone(), how: .ExclusiveNonBlocking }) }
+    }
+    out
+}
+
+struct Hold { path: str, name: str, how: std.os.FlockMode }
+
+/// Take these holds, one after the other, then act: no tool that writes many files meets another.
+fn held(mut s: Server, call: Call, dir: str, project: str, all: Vec<Hold>, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    if all.is_empty() { return act(mut s, call, dir, project, inbox, signals)? }
+    let lock = std.sys.Fs.open(all[0].path, .Append)?
+    let began = std.sys.Clock.now()
+    let free = false
+    while true {
+        free = try { std.sys.Fs.lock(lock, all[0].how)?; true } catch { std.sys.IoError { .. } => false }
+        if free || s.stop || s.cancelled || std.sys.Clock.now() - began > TURN * SECOND { break }
+        // The client is still heard while this one waits.
+        listen(mut s, inbox)
+        if heard_signal(signals) { s.stop = true }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    if s.stop || s.cancelled { std.sys.Fs.close_quiet(move lock); return .None }
+    if !free { std.sys.Fs.close_quiet(move lock); fail Refused { why: "${all[0].name} est en train d'être changé par une autre session depuis plus de $TURN s. Recommencer ensuite" } }
+    defer std.sys.Fs.close_quiet(move lock)
+    held(mut s, call, dir, project, all[1..all.len()].to_vec(), inbox, signals)?
+}
+
+pub fn serve(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
+    s.running = call.id.clone()
+    s.cancelled = false
+    s.picture = ""
+    // What others changed is looked at before this call changes anything itself.
+    let others = moved(mut s)
+    let answer: Option<(str, bool)> = try { work(mut s, call, inbox, signals)? } catch {
+        Refused { why } => .Some(refusal(why)),
+        std.sys.IoError { kind, .. } => .Some(refusal("fichier ou programme : $kind")),
+    }
+    s.running = ""
+    settle(mut s, match answer { .Some(t) => !t.1, .None => false })
+    if call.cap.right is .Write { let _ = moved(mut s) }
+    if answer is .Some(t) {
+        let body = if others.is_empty() || !t.0.ends_with("}") || t.0.len() < 3 { t.0.clone() } else { "${t.0[0..t.0.len() - 1]},\"changed_since_read\":[${std.text.join([quote(n) for n in others], ",")}]}" }
+        say(mut s, success(call.id, result_in(call.era, tool_result(body, t.1, s.picture))))
+    }
+}

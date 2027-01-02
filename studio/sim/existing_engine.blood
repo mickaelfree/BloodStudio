@@ -7,6 +7,40 @@ local clock, order, heap = 0, 0, {}
 local logs, errors, seen, checks, failures = {}, {}, {}, {}, 0
 -- The script that is running: { path, who = its player, item, dead }. nil inside the engine.
 local here = nil
+-- Each player has their own copy of the world. `side` is the player whose
+-- computer acts now, nil for the server: see existing_world.blood.
+local side = nil
+function __hands.of() return side end
+function __hands.number(who) return who.UserId end
+__hands = nil
+local clients = {} -- the players, in order of arrival
+-- What the parts need less often about the copies. `desk`: between two steps of
+-- the window, see realm.orders.
+local realm = { desk = false }
+-- Images of one second on the screens of the players. `paced` writes another number.
+realm.rate = 60
+-- The images of one side: how many in a second, and the place in an image, and the image,
+-- of what ran last. `before`: only scripts that waited for this place ran; the functions
+-- connected to it come next. A server makes 60, whatever the screens do:
+-- https://create.roblox.com/docs/performance-optimization/identify#server-compute
+realm.grids = { { rate = 60, image = -1, phase = 0, before = false } }
+if realm.rate ~= 60 then realm.grids[2] = { rate = realm.rate, image = -1, phase = 0, before = false } end
+function realm.gridOf(who) return who and realm.grids[2] or realm.grids[1] end
+-- Who does not hear the event of this moment: all but one player, or some.
+local only, muted = nil, nil
+local function hears(who, zone)
+	if side then return who == side end
+	if not who then return true end
+	return not (zone and zone ~= who) and not (only and only ~= who) and not (muted and muted[who])
+end
+-- An event of the keyboard, the mouse or the hand of one player: this player
+-- hears it, and the server.
+local function by(who, fn, ...)
+	local before = only
+	only = who
+	fn(...)
+	only = before
+end
 -- Set by __live, for a play in the window. `live` receives each new log line.
 local live = nil
 -- Parts to send at the end of this step, each one once.
@@ -15,10 +49,22 @@ local fresh = {}
 local vfx = {}
 local function mark(item, data)
 	data.dirty = true
-	if live and not data.queued then
-		data.queued = true
+	for _, view in rawget(item, 2) or {} do view.dirty = true end
+	local node = rawget(item, 4)
+	if node then realm.stir(node) end
+	if live and not rawget(item, 3) then
+		rawset(item, 3, true)
 		table.insert(fresh, item)
 	end
+end
+-- What the window knows of an object. All the copies of its data share it.
+local function win(data)
+	local told = data.win
+	if not told then
+		told = {}
+		data.win = told
+	end
+	return told
 end
 
 local function describe(v, depth)
@@ -44,33 +90,77 @@ end
 local function log(text, level)
 	if live then return live(text, level) end
 	table.insert(logs, text)
-	if #logs > 4000 then logs = table.move(logs, 2001, #logs, 1, {}) end
+	if #logs > 4000 and not __cluster then logs = table.move(logs, 2001, #logs, 1, {}) end
 end
 -- The window shows the script and the line of each message.
 local function located(text) return live and (where() or "?") .. ": " .. text or text end
 print = function(...) log(located(show(...)), "info") end
 warn = function(...) log("warn: " .. located(show(...))) end
-local function report(ctx, reason)
+-- `trail`: who called, for the message of the play only. The game never sees it.
+realm.trails = {}
+local function report(ctx, reason, trail)
 	failures += 1
 	local text = describe(reason, 0)
 	if ctx and not find(text, ctx.path .. ":", 1, true) then text = text .. " (in " .. ctx.path .. ")" end
 	seen[text] = (seen[text] or 0) + 1
 	if seen[text] == 1 then
+		-- The stack up to the line of the error, which `error` may put on who called, says nothing more.
+		local after, from = "", 1
+		for i, found in trail or {} do if string.sub(text, 1, #found + 1) == found .. ":" then from = i + 1 break end end
+		for i = from, math.min(from + 2, trail and #trail or 0) do after = after .. " <- " .. trail[i] end
+		-- These numbers are shown: see `__lines`.
+		if after ~= "" then __lines = true end
+		realm.trails[text] = after
 		table.insert(errors, text)
 		log("@error " .. text)
 	end
 end
 
-local function launch(fn, ...)
-	local ok, reason = rawXpcall(fn, explain, ...)
-	if not ok then report(here, reason) end
+-- A loop made ten million turns. `since`: the number of the work in hand when it made the
+-- ten before. The same one: it never waited. Roblox stops such a thread after some seconds.
+realm.serial = 0
+function __tired(since)
+	if since == realm.serial then error("this loop never waits: it is stopped, as Roblox does (Script timeout: exhausted allowed execution time)") end
+	return 0, realm.serial
+end
+
+-- Runs only when a script stops: a game without an error does nothing more than before. The
+-- block keeps its names to itself: the engine has no more room for local names.
+local launch
+do
+	-- Who called the line that stops a script: the next places of the game on the stack.
+	local function callers()
+		local out, last = {}, nil
+		for level = 2, 60 do
+			local _, text = rawPcall(rawError, "", level)
+			local line = tonumber(match(text, "^Main:(%d+):"))
+			local found = line and place(line)
+			if found and found ~= last then table.insert(out, found) end
+			last = found
+			if #out == 5 then break end
+		end
+		return out
+	end
+	local function stopped(reason)
+		realm.trail = callers()
+		return explain(reason)
+	end
+	function launch(fn, ...)
+		local ok, reason = rawXpcall(fn, stopped, ...)
+		if not ok then report(here, reason, realm.trail) end
+	end
 end
 local function resume(ctx, thread, ...)
 	if (ctx and ctx.dead) or status(thread) ~= "suspended" then return end
-	local before = here
-	here = ctx
+	if not here then realm.serial += 1 end
+	local before, was, near, mute = here, side, only, muted
+	here, only, muted = ctx, nil, nil
+	if ctx then side = ctx.who end
+	local deep = realm.deep
+	realm.deep = 0
 	local ok, reason = resumeRaw(thread, ...)
-	here = before
+	realm.deep = deep
+	here, side, only, muted = before, was, near, mute
 	if not ok then report(ctx, explain(reason)) end
 end
 local function run(ctx, fn, ...)
@@ -79,11 +169,41 @@ local function run(ctx, fn, ...)
 	return thread
 end
 
--- Jobs wait in a binary heap, by time then by age.
-local function before(a, b) return a.when < b.when or (a.when == b.when and a.order < b.order) end
-local function at(when, ctx, thread, ...)
+-- The function of an image seldom waits: one thread then serves for all of them.
+-- It is `free` again when the function ends; one that waits keeps its thread.
+do
+	local free = nil
+	local function serve(fn, ...)
+		launch(fn, ...)
+		free = running()
+	end
+	function realm.draw(ctx, fn, ...)
+		local thread = free
+		free = nil
+		if not thread or status(thread) ~= "suspended" then
+			thread = create(function(...)
+				serve(...)
+				while true do serve(yield()) end
+			end)
+		else realm.turns[thread] = nil end
+		resume(ctx, thread, fn, ...)
+	end
+end
+
+-- Jobs wait in a binary heap, by time, by place in the image, then by age. The places
+-- of an image, in the order of https://create.roblox.com/docs/scripting/events/deferred#resumption-points :
+-- 0 what arrives, 1 PreRender, 2 wait and delay, 3 from PreAnimation to PostSimulation,
+-- 4 task.wait and task.delay, 5 Heartbeat.
+local at, wake, nextJob
+do
+local function before(a, b)
+	if a.when ~= b.when then return a.when < b.when end
+	if a.phase ~= b.phase then return a.phase < b.phase end
+	return a.order < b.order
+end
+local function plan(when, phase, ctx, thread, ...)
 	order += 1
-	local job = { when = when, order = order, ctx = ctx, thread = thread, args = select("#", ...) > 0 and table.pack(...) or nil }
+	local job = { when = when, phase = phase, order = order, ctx = ctx, side = (here or not realm.desk) and side or nil, thread = thread, args = select("#", ...) > 0 and table.pack(...) or nil }
 	local i = #heap + 1
 	while i > 1 and before(job, heap[i // 2]) do
 		heap[i] = heap[i // 2]
@@ -91,7 +211,14 @@ local function at(when, ctx, thread, ...)
 	end
 	heap[i] = job
 end
-local function nextJob()
+function at(when, ctx, thread, ...) plan(when, 0, ctx, thread, ...) end
+-- A script that waits only wakes on an image: the first one when its time is over,
+-- and never the one that runs.
+function wake(seconds, phase, ctx, thread, ...)
+	local rate = realm.gridOf(ctx and ctx.who).rate
+	plan(math.max(math.ceil((clock + seconds) * rate - 1e-6), floor(clock * rate + 1e-6) + 1) / rate, phase, ctx, thread, ...)
+end
+function nextJob()
 	local top, last = heap[1], table.remove(heap)
 	local n = #heap
 	if n > 0 then
@@ -107,50 +234,68 @@ local function nextJob()
 	end
 	return top
 end
+end
 local function later(seconds, fn, ...) at(clock + seconds, nil, create(launch), fn, ...) end
 
--- A loop that waits for the next frame starts at 30 turns per second. A loop
--- that never ends then slows down, so a long play stays within its time limit.
+-- A server and a player run 60 images per second:
+-- https://create.roblox.com/docs/performance-optimization/identify#server-compute
+-- A loop that waits for the next image makes one turn for each, as in the window: a race
+-- must last as long in `studio play` as in `studio replay`. A play has a number of turns:
+-- the longest of the games, two minutes and a half, asks for 254000. Past it, the loops that began
+-- long ago slow down and the play says so, or an hour of game would pass its time limit.
+realm.turnsMost = 300000
 local busy = 0
-local function pace(turns)
-	if live then return 1 / 30 end
+local function pace(turns, rate)
+	if live then return 1 / rate end
 	busy += 1
-	if busy > 60000 then return 2 end
-	if turns > 1600 or busy > 30000 then return 0.5 end
-	return turns > 600 and 0.1 or 1 / 30
+	local over = busy - realm.turnsMost
+	if over < 0 then return 1 / rate end
+	if over == 0 then log("warn: " .. realm.turnsMost .. " turns of loops and tweens: from " .. string.format("%.1f", clock) .. " s, those that never end run slower here than in Roblox") end
+	if over > rate * 1000 then return 2 end
+	if turns > rate * 10 + 1000 or over > rate * 500 then return 0.5 end
+	return turns > rate * 10 and 0.1 or 1 / rate
 end
 local turns = setmetatable({}, { __mode = "k" })
-local function pause(seconds)
+realm.turns = turns
+local function pause(seconds, phase)
 	local thread, from = running(), clock
 	seconds = rawType(seconds) == "number" and seconds or 0
-	if seconds < 0.5 and live then
-		seconds = math.max(seconds, 1 / 30)
-	elseif seconds < 0.5 then
+	if seconds < 0.5 and not live then
 		turns[thread] = (turns[thread] or 0) + 1
-		seconds = math.max(seconds, pace(turns[thread]))
+		seconds = math.max(seconds, pace(turns[thread], realm.gridOf(here and here.who).rate))
 	end
-	at(clock + seconds, here, thread)
+	wake(seconds, phase or 4, here, thread)
 	yield()
 	return clock - from
 end
 
+realm.phases = { PreRender = 1, RenderStepped = 1, PreAnimation = 3, Stepped = 3, PreSimulation = 3, Simulation = 3, PostSimulation = 3, Heartbeat = 5 }
 local linkMeta = { __metatable = "RBXScriptConnection" }
-linkMeta.__index = { Disconnect = function(link)
+function realm.unlink(link)
 	if not link.Connected then return end
 	link.Connected = false
 	local i = table.find(link.list, link)
 	if i then table.remove(link.list, i) end
+end
+-- `cut`: what was waiting for this link is dropped too. Destroy only unlinks.
+linkMeta.__index = { Disconnect = function(link)
+	link.cut = true
+	realm.unlink(link)
 end }
 linkMeta.__index.disconnect = linkMeta.__index.Disconnect
 local S = {}
 local signalMeta = { __metatable = "RBXScriptSignal", __index = function(_, key)
 	return S[key] or error(rawTostring(key) .. " is not a member of RBXScriptSignal")
 end }
-local function signal(frame) return setmetatable({ list = {}, waiting = {}, frame = frame or false, queue = false }, signalMeta) end
+local function signal(frame) return setmetatable({ list = {}, waiting = {}, frame = frame or false, queue = false, full = false }, signalMeta) end
 function S.Connect(self, fn)
 	if rawType(fn) ~= "function" then error("Connect needs a function, got " .. typeof(fn)) end
-	local link = setmetatable({ Connected = true, fn = fn, ctx = here, list = self.list, turns = 0, last = clock, next = 0 }, linkMeta)
+	-- Connected by a script that waited for this very place: called from the next image.
+	local grid = self.frame and realm.gridOf(here and here.who)
+	local next = grid and grid.before and realm.phases[self.frame] == grid.phase and clock + 1e-5 or 0
+	local link = setmetatable({ Connected = true, fn = fn, ctx = here, list = self.list, turns = 0, last = clock, next = next }, linkMeta)
 	table.insert(self.list, link)
+	if self.frame then realm.frame = nil end
 	if self.queue then self.flush(self) end
 	return link
 end
@@ -161,7 +306,7 @@ function S.Once(self, fn)
 end
 function S.Wait(self)
 	if self.frame then
-		local dt = pause()
+		local dt = pause(0, realm.phases[self.frame])
 		if self.frame == "Stepped" then return clock, dt end
 		return dt
 	end
@@ -170,29 +315,49 @@ function S.Wait(self)
 	return yield()
 end
 S.connect, S.wait, S.ConnectParallel = S.Connect, S.Wait, S.Connect
-local function fire(self, ...)
+-- Workspace.SignalBehavior = Deferred: a function connected to an event runs after
+-- the script that caused it, in order, and an event that causes itself stops
+-- after ten times. https://create.roblox.com/docs/scripting/events/deferred
+realm.deferred, realm.deep = false, 0
+local shout, deliver
+do
+local function handle(link, deep, ...)
+	if link.cut then return end
+	realm.deep = deep
+	link.fn(...)
+end
+local function tell(link, ...)
+	if not realm.deferred then return run(link.ctx, link.fn, ...) end
+	if realm.deep >= 10 then __lines = true return report(here, (where() or "?") .. ": this event causes itself again: Roblox stops after 10 times") end
+	at(clock, link.ctx, create(launch), handle, link, realm.deep + 1, ...)
+end
+-- Tell the scripts that see what happened: the server and every player, or only
+-- the player whose computer acts. `zone` is the player who alone receives the
+-- object, or "server".
+function shout(self, zone, ...)
 	if not self then return end
 	local waiting = self.waiting
 	if #self.list > 0 then
 		for _, link in table.clone(self.list) do
-			if link.Connected then
-				if link.ctx and link.ctx.dead then link:Disconnect() else run(link.ctx, link.fn, ...) end
+			if link.Connected and hears(link.ctx and link.ctx.who, zone) then
+				if link.ctx and link.ctx.dead then realm.unlink(link) else tell(link, ...) end
 			end
 		end
 	end
 	if #waiting > 0 then
-		self.waiting = {}
-		for _, w in waiting do resume(w[2], w[1], ...) end
+		local due, rest = {}, {}
+		for _, w in waiting do table.insert(hears(w[2] and w[2].who, zone) and due or rest, w) end
+		self.waiting = rest
+		for _, w in due do if realm.deferred then at(clock, w[2], w[1], ...) else resume(w[2], w[1], ...) end end
 	end
 end
-
 -- Reach the scripts of one side only: a player, or the server when `who` is nil.
-local function deliver(self, who, ...)
+function deliver(self, who, ...)
 	local found = false
 	for _, link in table.clone(self.list) do
 		if link.Connected and link.ctx and link.ctx.who == who and not link.ctx.dead then
 			found = true
-			run(link.ctx, link.fn, ...)
+			tell(link, ...)
 		end
 	end
 	local waiting = self.waiting
@@ -206,6 +371,8 @@ local function deliver(self, who, ...)
 	end
 	return found
 end
+end
+local function fire(self, ...) shout(self, nil, ...) end
 -- A remote call that nobody listens to yet is kept until a script connects.
 local function flush(self)
 	local queue = self.queue
@@ -222,7 +389,10 @@ end
 local function post(self, who, ...)
 	if deliver(self, who, ...) then return end
 	self.flush, self.queue = flush, self.queue or {}
-	if #self.queue < 256 then table.insert(self.queue, { who = who, args = table.pack(...) }) end
+	if #self.queue < 256 then return table.insert(self.queue, { who = who, args = table.pack(...) }) end
+	-- `self.full` would ask the signal for a member of that name, and stop the script of the game.
+	if not rawget(self, "full") then log("warn: Remote event invocation queue exhausted: nothing is connected to this event, the next messages are lost") end
+	self.full = true
 end
 
 local function threadOf(fn) return rawType(fn) == "thread" and fn or nil end
@@ -245,10 +415,9 @@ task = freeze({
 	end,
 	delay = function(seconds, fn, ...)
 		needFunction(fn, "task.delay")
-		local when = clock + math.max(seconds or 0, 1 / 30)
-		if threadOf(fn) then at(when, here, fn, ...) return fn end
+		if threadOf(fn) then wake(seconds or 0, 4, here, fn, ...) return fn end
 		local thread = create(launch)
-		at(when, here, thread, fn, ...)
+		wake(seconds or 0, 4, here, thread, fn, ...)
 		return thread
 	end,
 	cancel = function(thread)
@@ -257,13 +426,19 @@ task = freeze({
 	end,
 	synchronize = function() end, desynchronize = function() end,
 })
-wait = function(seconds) return pause(seconds), clock end
+-- The older wait never comes back before a thirtieth of a second.
+wait = function(seconds) return pause(math.max(rawType(seconds) == "number" and seconds or 0, 1 / 30), 2), clock end
 spawn = function(fn) return task.defer(fn) end
-delay = function(seconds, fn) return task.delay(seconds, fn) end
+delay = function(seconds, fn)
+	needFunction(fn, "delay")
+	wake(seconds or 0, 2, here, create(launch), fn)
+end
 Wait, Spawn, Delay = wait, spawn, delay
 elapsedTime, time = function() return clock end, function() return clock end
-local BEGIN = 1700000000 -- 14 November 2023, the date of every play
-tick = function() return BEGIN + clock end
+local BEGIN = 1700000000 -- 14 November 2023, the date of a play without a line `date`
+-- What `date` added. In `realm`: a local that changes would take a place among the 200.
+realm.shift = 0
+tick = function() return BEGIN + realm.shift + clock end
 local function calendar(t)
 	local days, left = floor(t / 86400), floor(t % 86400)
 	local z = days + 719468
@@ -288,12 +463,25 @@ local function epoch(d)
 	local days = era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
 	return days * 86400 + (d.hour or 12) * 3600 + (d.min or 0) * 60 + (d.sec or 0)
 end
+-- The date of the play goes forward at once: `+8h`, or `2027-10-31 20:00` in UTC. What
+-- waits still waits as long: only the date moves, not the clock of the scripts.
+function realm.date(words)
+	local now, fresh = BEGIN + realm.shift + clock, nil
+	local many, unit = match(words, "^%+(%d+)([smhd])$")
+	if many then fresh = now + tonumber(many) * ({ s = 1, m = 60, h = 3600, d = 86400 })[unit]
+	else
+		local y, m, d, h, n = match(words, "^(%d+)-(%d+)-(%d+) (%d+):(%d+)$")
+		fresh = epoch({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = tonumber(h), min = tonumber(n) })
+	end
+	if fresh < now then error("the date of a play only goes forward: it is already " .. os.date("%Y-%m-%d %H:%M")) end
+	realm.shift = fresh - clock - BEGIN
+end
 os = freeze({
 	clock = function() return clock end,
-	time = function(d) return d and epoch(d) or BEGIN + floor(clock) end,
+	time = function(d) return d and epoch(d) or BEGIN + floor(realm.shift + clock) end,
 	difftime = function(a, b) return a - (b or 0) end,
 	date = function(form, t)
-		local d = calendar(t or BEGIN + clock)
+		local d = calendar(t or BEGIN + realm.shift + clock)
 		form = string.gsub(form or "%c", "^!", "")
 		if form == "*t" then return d end
 		local two = function(n) return string.format("%02d", n) end
@@ -308,8 +496,26 @@ os = freeze({
 	end,
 })
 debug = freeze({
-	traceback = function(a, b) return rawType(a) == "string" and a or rawType(b) == "string" and b or where() or "" end,
-	info = function() error("debug.info is not in the simulator") end,
+	traceback = function(a, b)
+		if rawType(a) == "string" then return a elseif rawType(b) == "string" then return b end
+		__lines = true
+		return where() or ""
+	end,
+	-- Only for a level of the stack: where its script is. The machine keeps no more.
+	info = function(level, options)
+		if rawType(level) ~= "number" then error("debug.info of a " .. typeof(level) .. " is not in the simulator, only of a level of the stack") end
+		if rawType(options) ~= "string" or find(options, "[^sl]") then error("debug.info only gives \"s\" and \"l\" in the simulator") end
+		__lines = true
+		local _, text = rawPcall(rawError, "", level + 2)
+		local line = tonumber(match(text, "^Main:(%d+):"))
+		local found = line and place(line)
+		if not found then return end
+		local path, own = match(found, "^(.*):(%d+)$")
+		path = string.gsub(string.gsub(path, "%[%d+%]", ""), "/", ".")
+		local out = {}
+		for i = 1, #options do out[i] = string.sub(options, i, i) == "s" and path or tonumber(own) end
+		return table.unpack(out)
+	end,
 	profilebegin = function() end, profileend = function() end, setmemorycategory = function() end, resetmemorycategory = function() end,
 })
 local function missing(name)
@@ -324,11 +530,31 @@ setfenv = missing("setfenv")
 settings = missing("settings")
 UserSettings = missing("UserSettings")
 PluginManager = missing("PluginManager")
-Axes = missing("Axes")
-Faces = missing("Faces")
 SharedTable = missing("SharedTable")
-Content = missing("Content")
-Region3int16 = missing("Region3int16")
+do
+	local contentMeta = kind("Content", {})
+	local function content(from, uri, thing) return freeze(setmetatable({ SourceType = Enum.ContentSourceType[from], Uri = uri, Object = thing }, contentMeta)) end
+	local byKey = contentMeta.__index
+	contentMeta.__index = function(v, key) if key == "Uri" or key == "Object" then return nil end return byKey(v, key) end
+	local none = content("None")
+	local function fromUri(uri)
+		if rawType(uri) ~= "string" then error("Content.fromUri needs text, got " .. typeof(uri)) end
+		return uri == "" and none or content("Uri", uri)
+	end
+	Content = freeze({ none = none, fromUri = fromUri,
+		fromAssetId = function(id)
+			if rawType(id) ~= "number" or id - id ~= 0 then error("Content.fromAssetId needs a finite number, got " .. describe(id, 1)) end
+			return id == 0 and none or fromUri("rbxassetid://" .. string.format("%.0f", id))
+		end,
+		fromObject = function(thing)
+			if thing == nil then error("Content.fromObject needs an object, got nil") end
+			return content("Object", nil, thing)
+		end })
+	local regionMeta = kind("Region3int16", {})
+	Region3int16 = freeze({ new = function(low, high)
+		return freeze(setmetatable({ Min = low or Vector3int16.new(), Max = high or Vector3int16.new() }, regionMeta))
+	end })
+end
 CatalogSearchParams = missing("CatalogSearchParams")
 FloatCurveKey = missing("FloatCurveKey")
 Path2DControlPoint = missing("Path2DControlPoint")

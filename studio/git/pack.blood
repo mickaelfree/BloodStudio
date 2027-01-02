@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Packs: many objects in one file, some written as the difference with another.
+namespace git
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Commit, Tree, Blob, Tag }
+
+pub fn Kind.word(k: Kind) -> str { match k { .Commit => "commit", .Tree => "tree", .Blob => "blob", .Tag => "tag" } }
+
+pub struct Thing { pub kind: Kind, pub body: Vec<u8> }
+
+priv fn kind_of(word: str) -> Option<Kind> {
+    match word { "commit" => .Some(.Commit), "tree" => .Some(.Tree), "blob" => .Some(.Blob), "tag" => .Some(.Tag), _ => .None }
+}
+
+priv fn kind_number(k: Kind) -> u64 { match k { .Commit => 1, .Tree => 2, .Blob => 3, .Tag => 4 } }
+
+/// The number Git gives to an object: its kind, its length and its bytes.
+pub fn id_of_thing(kind: Kind, body: [u8]) -> Id {
+    let h = std.crypto.Sha1.new()
+    h.update(std.bytes.of_str("${kind.word()} ${body.len()}"))
+    h.update([0u8])
+    h.update(body)
+    let sum = h.finish()
+    id_at(sum, 0)
+}
+
+priv fn broken(what: str) -> Stop { stop("broken", "Le dépôt Git est abîmé : $what.") }
+
+/// Exactly `size` bytes, added to `out`. Returns how many bytes of `raw` they took.
+priv fn puffed(raw: [u8], size: u64, mut out: Vec<u8>) -> u64 fails { Stop } {
+    if size > BIG { fail stop("not_covered", "Un objet de $size octets est trop gros.") }
+    let start = out.len()
+    let got = std.compress.deflate.inflate_zlib_consumed_into(raw, std.compress.deflate.Options { max_out: size, size_hint: size }, mut out) catch { _ => fail broken("un objet ne se décompresse pas") }
+    if out.len() - start != size { fail broken("un objet n’a pas la bonne taille") }
+    got.consumed
+}
+
+/// How an entry of a pack begins. `back` is how far its base is, for kind 6.
+@derive(Copy)
+priv struct Front { kind: u64, size: u64, data: u64, back: u64, base: Id }
+
+/// `at` is in `raw`. Every number is checked: a pack can come from anywhere.
+priv fn front_of(raw: [u8], at: u64) -> Front fails { Stop } {
+    let cut = broken("un paquet est coupé")
+    let i = at
+    if i >= raw.len() { fail cut }
+    let kind = (raw[i].to_u64() >> 4) & 7
+    let size = raw[i].to_u64() & 15
+    let shift: u64 = 4
+    while raw[i] >= 128 {
+        i += 1
+        if i >= raw.len() || shift > 50 { fail cut }
+        size = size | ((raw[i].to_u64() & 127) << shift)
+        shift += 7
+    }
+    i += 1
+    let f = Front { kind, size, data: i, back: 0, base: ZERO }
+    if kind == 6 {
+        if i >= raw.len() { fail cut }
+        let n = raw[i].to_u64() & 127
+        while raw[i] >= 128 {
+            i += 1
+            if i >= raw.len() || n > (1u64 << 50) { fail cut }
+            n = ((n + 1) << 7) | (raw[i].to_u64() & 127)
+        }
+        f.back = n
+        f.data = i + 1
+    } else if kind == 7 {
+        if i + 20 > raw.len() { fail cut }
+        f.base = id_at(raw, i)
+        f.data = i + 20
+    } else if kind == 0 || kind == 5 { fail broken("un objet de sorte inconnue") }
+    f
+}
+
+priv fn plain_kind(n: u64) -> Option<Kind> { match n { 1 => .Some(.Commit), 2 => .Some(.Tree), 3 => .Some(.Blob), 4 => .Some(.Tag), _ => .None } }
+
+priv fn delta_size(d: [u8], mut at: u64) -> u64 fails { Stop } {
+    let n: u64 = 0
+    let shift: u64 = 0
+    while true {
+        if at >= d.len() || shift > 56 { fail broken("une différence est coupée") }
+        let b = d[at].to_u64()
+        at += 1
+        n = n | ((b & 127) << shift)
+        if b < 128 { break }
+        shift += 7
+    }
+    n
+}
+
+/// `base` changed as `d` says.
+priv fn patched(base: [u8], d: [u8]) -> Vec<u8> fails { Stop } {
+    let wrong = broken("une différence ne va pas avec son objet")
+    let at: u64 = 0
+    if delta_size(d, mut at)? != base.len() { fail wrong }
+    let size = delta_size(d, mut at)?
+    if size > BIG { fail stop("not_covered", "Un objet de $size octets est trop gros.") }
+    let out = Vec.with_capacity<u8>(size)
+    while at < d.len() {
+        let op = d[at].to_u64()
+        at += 1
+        if op == 0 { fail wrong }
+        if op < 128 {
+            if at + op > d.len() || out.len() + op > size { fail wrong }
+            out.push_bytes(d[at..at + op])
+            at += op
+            continue
+        }
+        let (from, many) = (0u64, 0u64)
+        for i in 0..7 {
+            if (op >> i) & 1 == 0 { continue }
+            if at >= d.len() { fail wrong }
+            if i < 4 { from = from | (d[at].to_u64() << (8 * i)) } else { many = many | (d[at].to_u64() << (8 * (i - 4))) }
+            at += 1
+        }
+        if many == 0 { many = 65536 }
+        if from + many > base.len() || out.len() + many > size { fail wrong }
+        out.push_bytes(base[from..from + many])
+    }
+    if out.len() != size { fail wrong }
+    out
+}
+
+/// A pack on the disk, with its index in memory. `marks` holds where each
+/// object starts, sorted: an object ends at most where the next one starts.
+pub struct Pack { path: str, idx: Vec<u8>, count: u64, marks: Vec<u64> }
+
+priv const IDX_HEAD: u64 = 8 + 1024
+
+priv fn open_pack(path: str) -> Pack needs { std.sys.Fs } fails { Stop } {
+    let idx = bytes_of("$path.idx")?
+    if idx.len() < IDX_HEAD + 40 || be32(idx, 0) != 0xff744f63 || be32(idx, 4) != 2 { fail stop("not_covered", "$path.idx : cette sorte d’index de paquet n’est pas couverte.") }
+    let count = be32(idx, IDX_HEAD - 4).to_u64()
+    let least = IDX_HEAD + count * 28 + 40
+    if idx.len() < least || (idx.len() - least) % 8 != 0 { fail broken("$path.idx est coupé") }
+    let size = (look("$path.pack")? ?? fail broken("$path.pack manque")).len
+    if size < 32 { fail broken("$path.pack est coupé") }
+    let p = Pack { path: path.clone(), idx, count, marks: [] }
+    let marks = Vec.with_capacity<u64>(count + 1)
+    for i in 0..count {
+        let m = p.mark(i)?
+        if m < 12 || m >= size - 20 { fail broken("$path.idx ne va pas avec son paquet") }
+        marks.push(m)
+    }
+    marks.push(size - 20)
+    marks.sort()
+    p.marks = marks
+    p
+}
+
+fn Pack.mark(p: Pack, i: u64) -> u64 fails { Stop } {
+    let n = be32(p.idx, IDX_HEAD + p.count * 24 + i * 4).to_u64()
+    if n < (1u64 << 31) { return n }
+    let at = IDX_HEAD + p.count * 28 + (n - (1u64 << 31)) * 8
+    if at + 48 > p.idx.len() { fail broken("${p.path}.idx est coupé") }
+    be64(p.idx, at)
+}
+
+/// The place of an object in this pack.
+fn Pack.find(p: Pack, id: Id) -> Option<u64> {
+    let first = id.a >> 56
+    let lo: u64 = if first == 0 { 0 } else { be32(p.idx, 8 + (first - 1) * 4).to_u64() }
+    let hi = be32(p.idx, 8 + first * 4).to_u64()
+    if hi > p.count { return .None }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let here = id_at(p.idx, IDX_HEAD + mid * 20)
+        if here == id { return .Some(mid) }
+        if here < id { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+fn Pack.piece(p: Pack, mark: u64) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
+    let (lo, hi) = (0u64, p.marks.len())
+    while lo < hi { let mid = (lo + hi) / 2; if p.marks[mid] <= mark { lo = mid + 1 } else { hi = mid } }
+    if lo == 0 || lo >= p.marks.len() || p.marks[lo - 1] != mark { fail broken("${p.path}.pack : un objet de base manque") }
+    try {
+        let fd = std.sys.Fs.open("${p.path}.pack", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_exact_at(fd, mark, p.marks[lo] - mark)?
+    } catch { e => fail disk(e) }
+}
+
+priv fn put_front(mut out: std.bytes.Bytes, kind: u64, size: u64) {
+    let b = (kind << 4) | (size & 15)
+    let rest = size >> 4
+    while rest > 0 {
+        out.push_byte((b | 128).to_u8())
+        b = rest & 127
+        rest = rest >> 7
+    }
+    out.push_byte(b.to_u8())
+}
+
+/// What the index of a pack says of one object.
+@derive(Copy)
+priv struct Mark { id: Id, at: u64, crc: u32 }
+
+/// A pack being made, every object whole.
+priv struct Packing { raw: std.bytes.Bytes, marks: Vec<Mark> }
+
+priv fn new_packing() -> Packing {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("PACK")
+    raw.push_u32_be(2)
+    raw.push_u32_be(0)
+    Packing { raw, marks: [] }
+}
+
+fn Packing.add(mut p: Packing, id: Id, kind: Kind, body: [u8]) {
+    let at = p.raw.len()
+    put_front(mut p.raw, kind_number(kind), body.len())
+    p.raw.push_bytes(std.compress.deflate.deflate_zlib(body))
+    p.marks.push(Mark { id, at, crc: std.hash.crc32(p.raw.view_of()[at..p.raw.len()]) })
+}
+
+/// The pack is whole after this.
+fn Packing.end(mut p: Packing) {
+    let n = std.bytes.Bytes.new()
+    n.push_u32_be(p.marks.len().to_u32())
+    let place = p.raw.slice_mut(8, 12)
+    for i in 0..4 { place[i] = n.view_of()[i] }
+    let sum = sha(p.raw)
+    sum.put(mut p.raw)
+}
+
+/// The index that goes with a pack.
+priv fn index_of_pack(marks: Vec<Mark>, sum: Id) -> std.bytes.Bytes {
+    let all = marks.clone()
+    all.sort_by { (a: Mark, b: Mark) -> std.Ordering => a.id.cmp(b.id) }
+    let out = std.bytes.Bytes.with_capacity(IDX_HEAD + all.len() * 28 + 40)
+    out.push_u32_be(0xff744f63)
+    out.push_u32_be(2)
+    let n: u64 = 0
+    for first in 0..256 {
+        while n < all.len() && all[n].id.a >> 56 <= first { n += 1 }
+        out.push_u32_be(n.to_u32())
+    }
+    for m in all { m.id.put(mut out) }
+    for m in all { out.push_u32_be(m.crc) }
+    let far = std.bytes.Bytes.new()
+    for m in all {
+        if m.at < (1u64 << 31) { out.push_u32_be(m.at.to_u32()); continue }
+        out.push_u32_be(((1u64 << 31) + far.len() / 8).to_u32())
+        far.push_u64_be(m.at)
+    }
+    out.push_bytes(far)
+    sum.put(mut out)
+    let own = sha(out)
+    own.put(mut out)
+    out
+}
+
+priv struct Got { mark: Mark, front: Front, done: bool, kids: Vec<u64> }
+
+priv struct Opening { raw: Vec<u8>, all: Vec<Got>, by_id: Map<Id, Vec<u64>> }
+
+/// Everything a pack holds, each object rebuilt and numbered. A pack that leans
+/// on an object it does not hold is refused: this program never asks for one.
+priv fn open_received(move raw: Vec<u8>) -> (Vec<u8>, Vec<Mark>) fails { Stop } {
+    if raw.len() < 32 || be32(raw, 0) != 0x5041434b || (be32(raw, 4) != 2 && be32(raw, 4) != 3) { fail broken("le paquet reçu n’en est pas un") }
+    let body = raw.len() - 20
+    if sha(raw.view_of()[0..body]) != id_at(raw, body) { fail broken("le paquet reçu est coupé ou changé") }
+    let count = be32(raw, 8).to_u64()
+    let o = Opening { raw: [], all: [], by_id: Map.new<Id, Vec<u64>>() }
+    let places = Map.new<u64, u64>()
+    let at: u64 = 12
+    let scratch = Vec.new<u8>()
+    for n in 0..count {
+        let front = front_of(raw.view_of()[0..body], at)?
+        scratch.clear()
+        let end = front.data + puffed(raw.view_of()[front.data..body], front.size, mut scratch)?
+        if front.kind == 6 {
+            if front.back > at { fail broken("un objet reçu n’a pas de base") }
+            let base = places.lookup(at - front.back) ?? fail broken("un objet reçu n’a pas de base")
+            o.all[base].kids.push(n)
+        } else if front.kind == 7 {
+            let list = o.by_id.lookup(front.base) ?? []
+            list.push(n)
+            o.by_id.insert(front.base, list)
+        }
+        places.insert(at, n)
+        o.all.push(Got { mark: Mark { id: ZERO, at, crc: std.hash.crc32(raw.view_of()[at..end]) }, front, done: false, kids: [] })
+        at = end
+    }
+    if at != body { fail broken("le paquet reçu a des octets en trop") }
+    o.raw = raw
+    for n in 0..count {
+        let f = o.all[n].front
+        let .Some(kind) = plain_kind(f.kind) else { continue }
+        let bytes = Vec.new<u8>()
+        let _ = puffed(o.raw.view_of()[f.data..body], f.size, mut bytes)?
+        name_all(mut o, n, kind, bytes, 0)?
+    }
+    for g in o.all { if !g.done { fail broken("un objet reçu n’a pas de base") } }
+    let marks = [g.mark for g in o.all]
+    (o.raw.clone(), marks)
+}
+
+/// Number one object, then those written as a difference with it.
+priv fn name_all(mut o: Opening, n: u64, kind: Kind, body: [u8], depth: u64) fails { Stop } {
+    if depth > 4095 || o.all[n].done { fail broken("les différences reçues tournent en rond") }
+    let id = id_of_thing(kind, body)
+    o.all[n].mark.id = id
+    o.all[n].done = true
+    let kids = o.all[n].kids.clone()
+    for k in o.by_id.lookup(id) ?? [] { kids.push(k) }
+    for k in kids {
+        if o.all[k].done { continue }
+        let f = o.all[k].front
+        let d = Vec.new<u8>()
+        let _ = puffed(o.raw.view_of()[f.data..o.raw.len() - 20], f.size, mut d)?
+        let next = patched(body, d)?
+        name_all(mut o, k, kind, next, depth + 1)?
+    }
+}

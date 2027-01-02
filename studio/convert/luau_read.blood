@@ -3,8 +3,11 @@
 //! one difference: the first problem ends the reading.
 namespace convert
 
-priv const LUA_SIZE: u64 = 1048576
+// A whole game played by studio/vm is one text: 13 MB for the largest seen.
+priv const LUA_SIZE: u64 = 25165824
 priv const LUA_DEPTH: u64 = 200
+// The official limit, for the machine that runs the program.
+priv const LUA_DEPTH_ALL: u64 = 1000
 priv const LUA_TYPE_PARTS: u64 = 1000
 
 priv struct LuaReader {
@@ -21,6 +24,8 @@ priv struct LuaReader {
     // Loops open in this function, and whether it takes `...`.
     loops: u64
     varargs: bool
+    // Read what the common tree cannot say: attributes, `const`…
+    all: bool
 }
 
 /// What a list of types holds: how many, and if one has a name or is a pack.
@@ -29,7 +34,18 @@ priv struct LuaTypes { count: u64, named: bool, pack: bool }
 
 /// Read a whole Luau file.
 pub fn read_luau(source: str) -> Tree fails { Refused } {
+    lua_tree(lua_reader(source)?)?
+}
+
+/// Read a whole Luau file to run it, never to convert it: nothing of Luau is
+/// refused, and what only the official type checker uses is dropped.
+pub fn read_luau_to_run(source: str) -> Tree fails { Refused } {
     let p = lua_reader(source)?
+    p.all = true
+    lua_tree(move p)?
+}
+
+priv fn lua_tree(move p: LuaReader) -> Tree fails { Refused } {
     let root = p.block(0)?
     if p.kind() != .Eof { fail p.expected("an instruction") }
     let LuaReader { nodes, .. } = move p
@@ -45,10 +61,10 @@ pub fn luau_type(source: str) -> str fails { Refused } {
 }
 
 priv fn lua_reader(source: str) -> LuaReader fails { Refused } {
-    if source.len() > LUA_SIZE { fail Refused { line: 0, reason: "the script is larger than 1 MiB" } }
+    if source.len() > LUA_SIZE { fail Refused { line: 0, reason: "the script is larger than 24 MiB" } }
     let LuaWords { toks, remarks, why } = lua_words(source)
     let nodes = Vec.with_capacity<Node>(toks.len())
-    LuaReader { source, toks, remarks, why, at: 0, nodes, seen: 0, loose: [], depth: 0, loops: 0, varargs: true }
+    LuaReader { source, toks, remarks, why, at: 0, nodes, seen: 0, loose: [], depth: 0, loops: 0, varargs: true, all: false }
 }
 
 @inline
@@ -72,7 +88,7 @@ priv fn LuaReader.expected(p: LuaReader, what: str) -> Refused {
     match p.kind() {
         .Broken => p.refuse(line, p.why),
         .Eof => p.refuse(line, "expected $what, but the script ends"),
-        .At => p.refuse(line, "attributes such as @native have no place in the common tree"),
+        .At if !p.all => p.refuse(line, "attributes such as @native have no place in the common tree"),
         _ => {
             let text = p.text()
             let end = text.floor_char_boundary(std.num.min(text.len(), 40))
@@ -105,9 +121,12 @@ priv fn LuaReader.name(mut p: LuaReader, what: str) -> str fails { Refused } {
     name
 }
 
-priv fn LuaReader.enter(mut p: LuaReader) fails { Refused } {
+/// One level more, in a `part` of the program: block, expression…
+priv fn LuaReader.enter(mut p: LuaReader, part: str) fails { Refused } {
     p.depth += 1
-    if p.depth > LUA_DEPTH { fail p.refuse(p.line(), "more than $LUA_DEPTH levels inside each other") }
+    if p.depth <= LUA_DEPTH { return }
+    if !p.all { fail p.refuse(p.line(), "more than $LUA_DEPTH levels inside each other") }
+    if p.depth > LUA_DEPTH_ALL { fail p.refuse(p.line(), "more than $LUA_DEPTH_ALL levels inside each other in this $part") }
 }
 
 priv fn LuaReader.add(mut p: LuaReader, kind: Kind, move text: str, line: u64, move kids: Vec<u64>) -> u64 {
@@ -171,7 +190,7 @@ priv fn LuaReader.block(mut p: LuaReader, from: u64) -> u64 fails { Refused } {
         if ended || p.kind() is .Eof | .End | .Else | .Elseif | .Until { break }
         let held = p.loose.len()
         let depth = p.depth
-        p.enter()?
+        p.enter("block")?
         let id = p.instruction()?
         p.depth = depth
         ended = p.nodes[id].kind is .Return | .Break | .Continue
@@ -236,7 +255,8 @@ priv fn LuaReader.instruction(mut p: LuaReader) -> u64 fails { Refused } {
             p.add(.Repeat, "", line, [block, check])
         },
         .Function => p.function_instruction()?,
-        .Local => p.local_instruction()?,
+        .Local => { p.at += 1; p.local_instruction(line, "")? },
+        .At if p.all => p.attributed_instruction()?,
         .Return => {
             p.at += 1
             let values = if p.kind() is .Eof | .End | .Else | .Elseif | .Until | .Semi { p.add(.Exprs, "", line, []) } else { p.exprs()? }
@@ -259,7 +279,7 @@ priv fn LuaReader.if_instruction(mut p: LuaReader) -> u64 fails { Refused } {
     p.need(.Then, "`then`")?
     let kids: Vec<u64> = [check, p.block(p.behind())?]
     if p.kind() == .Elseif {
-        p.enter()?
+        p.enter("elseif")?
         kids.push(p.if_instruction()?)
         p.depth -= 1
     } else if p.accept(.Else) {
@@ -295,7 +315,7 @@ priv fn LuaReader.function_instruction(mut p: LuaReader) -> u64 fails { Refused 
     let depth = p.depth
     while p.accept(.Dot) {
         target = p.add(.Field, p.name("a field name")?, line, [target])
-        p.enter()?
+        p.enter("function name")?
     }
     p.depth = depth
     let method = p.accept(.Colon)
@@ -306,19 +326,23 @@ priv fn LuaReader.function_instruction(mut p: LuaReader) -> u64 fails { Refused 
     id
 }
 
-priv fn LuaReader.local_instruction(mut p: LuaReader) -> u64 fails { Refused } {
-    let line = p.line()
-    p.at += 1
+/// After `local`, or `const` which is then the `note` of the instruction.
+priv fn LuaReader.local_instruction(mut p: LuaReader, line: u64, note: str) -> u64 fails { Refused } {
     if p.accept(.Function) {
         let name = p.name("the name of the function")?
         let func = p.function_body(line)?
-        return p.add(.LocalFn, name, line, [func])
+        let id = p.add(.LocalFn, name, line, [func])
+        p.nodes[id].note = note.clone()
+        return id
     }
     let names: Vec<u64> = [p.binding()?]
     while p.accept(.Comma) { names.push(p.binding()?) }
     let left = p.add(.Names, "", line, names)
     let right = if p.accept(.Set) { p.exprs()? } else { p.add(.Exprs, "", line, []) }
-    p.add(.Local, "", line, [left, right])
+    if !note.is_empty() && !p.gives(right, p.nodes[left].kids.len()) { fail p.refuse(line, "a `const` needs its value") }
+    let id = p.add(.Local, "", line, [left, right])
+    p.nodes[id].note = note.clone()
+    id
 }
 
 /// An instruction that starts with an expression, or with a word that is a
@@ -355,11 +379,13 @@ priv fn LuaReader.open_instruction(mut p: LuaReader) -> u64 fails { Refused } {
         if word == "type" || word == "export" && p.says("type") {
             p.nodes.truncate(first)
             if word == "export" { p.at += 1 }
+            if p.kind() == .Function && p.all { return p.type_function(line)? }
             if p.kind() == .Function { fail p.refuse(line, "`type function` has no place in the common tree") }
             p.type_declaration()?
             let text = p.written(start)
             return p.add(.TypeDecl, text, line, [])
         }
+        if word == "const" && p.all { p.nodes.truncate(first); return p.local_instruction(line, "const")? }
         if word == "const" && p.kind() is .Name | .Function { fail p.refuse(line, "`const` has no place in the common tree: write `local`") }
     }
     if p.kind() is .Broken | .At { fail p.expected("`=` or a call") }
@@ -469,7 +495,7 @@ priv const LUA_UNARY: u64 = 8
 
 priv fn LuaReader.expr(mut p: LuaReader, limit: u64) -> u64 fails { Refused } {
     let depth = p.depth
-    p.enter()?
+    p.enter("expression")?
     let line = p.line()
     let unary = match p.kind() { .Not => "not", .Minus => "-", .Hash => "#", _ => "" }
     let left = if unary.is_empty() { p.cast()? } else {
@@ -483,7 +509,7 @@ priv fn LuaReader.expr(mut p: LuaReader, limit: u64) -> u64 fails { Refused } {
         p.at += 1
         let right = p.expr(after)?
         left = p.add(.Binary, op, line, [left, right])
-        p.enter()?
+        p.enter("expression")?
     }
     p.depth = depth
     left
@@ -502,6 +528,7 @@ priv fn LuaReader.cast(mut p: LuaReader) -> u64 fails { Refused } {
 priv fn LuaReader.simple(mut p: LuaReader) -> u64 fails { Refused } {
     let line = p.line()
     let word = match p.kind() {
+        .At if p.all => { p.attributes()?; p.need(.Function, "`function` after an attribute")?; return p.function_body(line)? },
         .Nil => Kind.Nil, .True => Kind.True, .False => Kind.False,
         .Dot3 => {
             if !p.varargs { fail p.refuse(line, "`...` is outside a function that takes it") }
@@ -575,7 +602,7 @@ priv fn LuaReader.if_value(mut p: LuaReader) -> u64 fails { Refused } {
     p.need(.Then, "`then`")?
     let yes = p.expr(0)?
     let no = if p.kind() == .Elseif {
-        p.enter()?
+        p.enter("expression")?
         let id = p.if_value()?
         p.depth -= 1
         id
@@ -640,6 +667,7 @@ priv fn LuaReader.suffixed(mut p: LuaReader) -> u64 fails { Refused } {
                 p.at += 1
                 let name = p.name("a method name")?
                 let kids: Vec<u64> = [left]
+                if p.all && p.kind() == .Lt && p.next() == .Lt { p.given_types()? }
                 p.arguments(mut kids)?
                 left = p.add(.Method, name, line, kids)
             },
@@ -650,11 +678,12 @@ priv fn LuaReader.suffixed(mut p: LuaReader) -> u64 fails { Refused } {
             },
             .Lt => {
                 if p.next() != .Lt { break }
+                if p.all { p.given_types()?; left = p.add(.Cast, "", p.behind(), [left]); p.enter("expression")?; continue }
                 fail p.refuse(at, "types given to a call, `f<<T>>()`, have no place in the common tree")
             },
             _ => break
         }
-        p.enter()?
+        p.enter("expression")?
     }
     p.depth = depth
     left
@@ -699,12 +728,15 @@ priv fn LuaReader.forget(mut p: LuaReader, nodes: u64, held: u64, seen: u64) {
 priv fn LuaReader.type_(mut p: LuaReader) fails { Refused } {
     let line = p.line()
     let first = !(p.kind() is .Pipe | .Amp)
+    let depth = p.depth
     if first { let _ = p.simple_type(false)? }
     p.type_suffix(line, if first { 1 } else { 0 })?
+    p.depth = depth
 }
 
 /// `| T`, `& T` and `?` after a type that starts at `line`.
 priv fn LuaReader.type_suffix(mut p: LuaReader, line: u64, first: u64) fails { Refused } {
+    if p.all { p.enter("type annotation")? }
     let parts = first
     let either = false
     let both = false
@@ -724,7 +756,7 @@ priv fn LuaReader.type_suffix(mut p: LuaReader, line: u64, first: u64) fails { R
 /// One type. True when it is a list in parentheses, allowed by `pack`.
 priv fn LuaReader.simple_type(mut p: LuaReader, pack: bool) -> bool fails { Refused } {
     let depth = p.depth
-    p.enter()?
+    p.enter("type annotation")?
     let listed = false
     match p.kind() {
         .Nil | .True | .False => p.at += 1,
@@ -760,6 +792,11 @@ priv fn LuaReader.named_type(mut p: LuaReader) fails { Refused } {
         p.close(.RParen, "`)`", "`(`", line)?
         return
     }
+    p.type_arguments()?
+}
+
+/// `<A, B>` after a name, if there is one.
+priv fn LuaReader.type_arguments(mut p: LuaReader) fails { Refused } {
     let line = p.line()
     if !p.accept(.Lt) { return }
     if p.accept(.Gt) { return }
@@ -783,6 +820,7 @@ priv fn LuaReader.type_pack(mut p: LuaReader) fails { Refused } {
 }
 
 priv fn LuaReader.table_type(mut p: LuaReader) fails { Refused } {
+    if p.all { p.enter("type annotation")? }
     let line = p.line()
     p.at += 1
     let empty = true
@@ -827,6 +865,7 @@ priv fn LuaReader.type_list(mut p: LuaReader) -> LuaTypes fails { Refused } {
 
 /// `(A, B) -> C`, or a type or a list in parentheses.
 priv fn LuaReader.function_type(mut p: LuaReader, pack: bool) -> bool fails { Refused } {
+    if p.all { p.enter("type annotation")? }
     let line = p.line()
     let generic = p.kind() == .Lt
     p.generics(false)?
@@ -838,6 +877,7 @@ priv fn LuaReader.function_type(mut p: LuaReader, pack: bool) -> bool fails { Re
         if pack || inputs.count == 1 && !inputs.pack { return pack }
         if inputs.count == 0 && !inputs.pack { fail p.refuse(line, "`()` is not a type: write nil, or () -> ()") }
     }
+    if p.all { p.enter("type annotation")? }
     p.need(.Arrow, "`->`")?
     p.return_type()?
     false
@@ -845,7 +885,7 @@ priv fn LuaReader.function_type(mut p: LuaReader, pack: bool) -> bool fails { Re
 
 priv fn LuaReader.return_type(mut p: LuaReader) fails { Refused } {
     let depth = p.depth
-    p.enter()?
+    p.enter("type annotation")?
     let line = p.line()
     if p.at_pack() { p.type_pack()? }
     else if !p.accept(.LParen) { p.type_()? }
@@ -881,6 +921,114 @@ priv fn LuaReader.generics(mut p: LuaReader, defaults: bool) fails { Refused } {
         if !p.accept(.Comma) { break }
     }
     p.close(.Gt, "`>`", "`<`", line)?
+}
+
+// ---- What Luau has and the common tree does not ----
+// Only `read_luau_to_run` comes here. The tree keeps what changes the run:
+// `const` is the `note` of a Local or a LocalFn; a `type function` is a TypeDecl
+// with the note `function` and its Func as child; given types leave a Cast
+// without text, at the line where they end, which has one value as in Luau.
+
+/// Attributes, then the function they are about.
+priv fn LuaReader.attributed_instruction(mut p: LuaReader) -> u64 fails { Refused } {
+    p.attributes()?
+    let line = p.line()
+    let note = if p.says("const") { "const" } else { "" }
+    if p.kind() == .Function { return p.function_instruction()? }
+    if !note.is_empty() || p.kind() == .Local {
+        p.at += 1
+        if p.kind() != .Function { fail p.expected("`function` after an attribute") }
+        return p.local_instruction(line, note)?
+    }
+    fail p.expected("a function after an attribute")
+}
+
+/// Is this word glued to the one before?
+priv fn LuaReader.glued(p: LuaReader) -> bool { p.at > 0 && p.toks[p.at].start == p.toks[p.at - 1].end }
+
+/// `@native`, `@[deprecated { use = "b" }, native]`… They change nothing here:
+/// they are for the official compiler and its warnings.
+priv fn LuaReader.attributes(mut p: LuaReader) fails { Refused } {
+    let seen: Vec<str> = []
+    while p.accept(.At) {
+        let line = p.toks[p.at - 1].line
+        if p.kind() != .LBrack || !p.glued() {
+            if !p.glued() || !(lua_is_word(p.kind()) && lua_letter(p.source.byte(p.toks[p.at].start))) { fail p.refuse(line, "an attribute without a name") }
+            p.attribute(mut seen)?
+            continue
+        }
+        p.at += 1
+        if p.kind() == .RBrack { fail p.refuse(line, "a list of attributes without any") }
+        loop {
+            if p.kind() != .Name { fail p.expected("the name of an attribute") }
+            let name = p.attribute(mut seen)?
+            if p.kind() is .LParen | .LBrace | .Quoted | .Raw {
+                let (at, nodes, held, remark) = (p.line(), p.nodes.len(), p.loose.len(), p.seen)
+                let kids: Vec<u64> = []
+                p.arguments(mut kids)?
+                for id in kids { if !p.plain(id) { fail p.refuse(at, "the arguments of an attribute must be plain values") } }
+                if name == "deprecated" { p.deprecated(kids, at)? }
+                p.forget(nodes, held, remark)
+            }
+            if !p.accept(.Comma) { break }
+        }
+        p.close(.RBrack, "`]`", "`@[`", line)?
+    }
+}
+
+priv fn LuaReader.attribute(mut p: LuaReader, mut seen: Vec<str>) -> str fails { Refused } {
+    let name = p.text().to_owned()
+    if name != "native" && name != "checked" && name != "deprecated" { fail p.refuse(p.line(), "the attribute `@$name` does not exist") }
+    for old in seen { if old == name { fail p.refuse(p.line(), "the attribute `@$name` is given twice") } }
+    seen.push(name.clone())
+    p.at += 1
+    name
+}
+
+/// A value without any computation, or a table of them.
+priv fn LuaReader.plain(p: LuaReader, id: u64) -> bool {
+    let node = p.nodes[id]
+    if node.kind is .Nil | .True | .False | .Number | .Str { return true }
+    if node.kind != .Table { return false }
+    for item in node.kids { if p.nodes[item].kind == .Keyed || !p.plain(p.nodes[item].kids[0]) { return false } }
+    true
+}
+
+priv fn LuaReader.deprecated(p: LuaReader, kids: Vec<u64>, line: u64) fails { Refused } {
+    let good = kids.len() == 0 || kids.len() == 1 && p.nodes[kids[0]].kind == .Table
+    if good && kids.len() == 1 {
+        for id in p.nodes[kids[0]].kids {
+            let item = p.nodes[id]
+            good = good && item.kind == .Named && (item.text == "use" || item.text == "reason") && p.nodes[item.kids[0]].kind == .Str
+        }
+    }
+    if !good { fail p.refuse(line, "`@deprecated` takes one table with the texts `use` and `reason`") }
+}
+
+/// Does this list give the `count` values a `const` needs?
+priv fn LuaReader.gives(p: LuaReader, list: u64, count: u64) -> bool {
+    let kids = p.nodes[list].kids
+    kids.len() == count || kids.len() > 0 && p.nodes[kids[kids.len() - 1]].kind is .Call | .Method | .Varargs
+}
+
+/// `type` is read. The function runs in the type checker, never in the game.
+priv fn LuaReader.type_function(mut p: LuaReader, line: u64) -> u64 fails { Refused } {
+    p.at += 1
+    let name = p.name("the name of the type function")?
+    let func = p.function_body(line)?
+    let id = p.add(.TypeDecl, name, line, [func])
+    p.nodes[id].note = "function"
+    id
+}
+
+/// `<<A, B>>`, the types given to a function.
+priv fn LuaReader.given_types(mut p: LuaReader) fails { Refused } {
+    let line = p.line()
+    let depth = p.depth
+    p.at += 1
+    p.type_arguments()?
+    p.close(.Gt, "`>`", "`<`", line)?
+    p.depth = depth
 }
 
 // ---- The normal writing of a type ----

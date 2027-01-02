@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The note of a game: games in the right order, each fault found on its own,
+// commands that really help, corrections that never break. Nothing is online.
+namespace proof
+
+/// The faults are looked for in this many groups, side by side.
+priv const FAULT_GROUPS: u64 = 4
+
+pub fn judge_parts() -> Vec<str> { ["order", "robot", "faults 1", "faults 2", "faults 3", "faults 4", "next", "fix written", "fix taken back", "other games", "cost"] }
+
+/// A program that stands in for the robot says what is in this file.
+pub const SAYS: str = "STUDIO_PROOF_SAYS"
+priv const ROBOT: str = "bloodstudio-robot"
+priv const ROBOT_SAYS: str = "{\"ok\":false,\"secondes\":2,\"actions\":40,\"defauts\":[{\"code\":\"achat.vide\",\"niveau\":\"grave\",\"quoi\":\"payé sans rien recevoir\",\"ou\":\"Boutique/Buy\",\"action\":\"donner l objet\"},{\"code\":\"jamais\",\"niveau\":\"à regarder\",\"quoi\":\"Grotte jamais atteinte\",\"ou\":\"Grotte\",\"action\":\"\"}],\"vu\":{\"objets\":[],\"ecrans\":[],\"jamais\":[]}}\n"
+
+/// The words that this program must say in place of the robot, or nothing when it is itself.
+pub fn robot_words(args: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(file) = std.sys.Env.var(SAYS) else { return .None }
+    let called = (std.sys.Env.arg0_bytes() ?? return .None).to_str() ?? ""
+    if last_word(called) != ROBOT { return .None }
+    // Another question than the awaited one gets no answer: the note then says that the robot is missing.
+    if args.len() != 3 || args[0] != "robot" || args[2] != "--json" { return .Some("") }
+    .Some(std.sys.Fs.read_text(file) ?? "")
+}
+
+// The same programs without the robot, so that these notes depend on `judge`
+// alone; or with one that always says the same.
+priv struct Judge { studio: str, games: str, cases: str, says: str }
+
+priv fn judge_at(dir: str, robot: bool) -> Judge needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let root = root_dir()?
+    let place = "$dir/studio"
+    place_for(root, place, "")?
+    let wanted = ["studio", "bloodstudio-api", "bloodstudio-tables", "bloodstudio-luau", "bloodstudio-ux", "bloodstudio-judge"]
+    for name in wanted { must(there("$place/build/$name"), "build/$name is missing: studio proof build")? }
+    if there("$place/build/$ROBOT") { remove("$place/build/$ROBOT")? }
+    let says = ""
+    if robot {
+        says = "$dir/robot.json"
+        write(says, ROBOT_SAYS)?
+        std.sys.Fs.rename("$place/build/bloodstudio-proof", "$place/build/$ROBOT") catch { std.sys.IoError { kind, .. } => fail Stop { why: "build/bloodstudio-proof: $kind" } }
+    }
+    folder("$dir/games")?
+    Judge { studio: "$place/build/studio", games: "$dir/games", cases: "$root/tests/judge", says }
+}
+
+priv fn Judge.ask(w: Judge, words: Vec<str>) -> Ran needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let all: Vec<str> = ["-u", "STUDIO_SESSION", "STUDIO_BAREME=1", "$SAYS=${w.says}", w.studio.clone()]
+    for x in words { all.push(x.clone()) }
+    working(all)
+}
+
+priv fn Judge.good(w: Judge, words: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let r = w.ask(words)
+    must(r.ok(), "studio ${std.text.join(words, " ")} stopped with ${r.code}: ${brief(r.out)}${brief(r.err)}")?
+    r.out
+}
+
+priv fn Judge.note(w: Judge, game: str) -> std.json.Value needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stop } { json(w.good(["note", game.clone(), "--json"])?)? }
+
+// A copy of one of the games of tests/judge.
+priv fn Judge.game(w: Judge, case: str, name: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let game = "${w.games}/$name"
+    copy_tree("${w.cases}/$case", game, ["build"])?
+    game
+}
+
+priv fn points(note: std.json.Value) -> u64 { field(note, "note").as_u64() ?? 9999 }
+
+priv fn lost(note: std.json.Value, code: str) -> bool {
+    for l in list(note, "pertes") { if text_of(l, "code") == code && (field(l, "points").as_u64() ?? 0) > 0 { return true } }
+    false
+}
+
+priv fn told_to_watch(note: std.json.Value, part: str) -> bool {
+    for l in list(note, "regarder") { if text_of(l, "quoi").contains(part) { return true } }
+    false
+}
+
+pub fn judge(part: str, dir: str, mut j: Journal) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let w = judge_at(dir, part == "robot")?
+    match part {
+        "order" => in_order(w, mut j)?,
+        "robot" => with_robot(w)?,
+        "next" => follow(w, "moyen", "Touche les 3 pièces", mut j)?,
+        "fix written" => corrected(w, mut j)?,
+        "fix taken back" => taken_back(w)?,
+        "other games" => other_games(w)?,
+        "cost" => costs(w)?,
+        _ => one_by_one(w, std.num.parse_u64(last_part(part)) ?? 0, mut j)?,
+    }
+}
+
+priv fn last_part(text: str) -> str { let w = text.split(" "); w[w.len() - 1].clone() }
+
+// The sum is the sum, and each lost point says why, where, and how to win it back.
+priv fn full_note(name: str, note: std.json.Value) fails { Stop } {
+    let (got, out_of, gone) = (0u64, 0u64, 0u64)
+    for s in list(note, "sujets") { got += field(s, "points").as_u64() ?? 0; out_of += field(s, "sur").as_u64() ?? 0 }
+    for l in list(note, "pertes") {
+        gone += field(l, "points").as_u64() ?? 0
+        for key in ["quoi", "ou", "action", "commande"] { must(!text_of(l, key).is_empty(), "$name: a lost point without « $key »: ${l.encode()}")? }
+    }
+    must(out_of == 100 && points(note) == got && points(note) + gone == 100, "$name: ${points(note)} is not the sum of its parts ($got of $out_of, $gone lost)")?
+    must(field(note, "robot").as_bool() == .Some(false) && told_to_watch(note, "robot manque") && told_to_watch(note, "vrais joueurs"), "$name: what was not measured is not said")?
+}
+
+// The games from the poorest to the best, twice the same note, and nothing written in them.
+priv fn in_order(w: Judge, mut j: Journal) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let names = ["vide", "moyen", "sans-son", "bon", "CoinRush", "MineRush"]
+    for n in 0..4 { let _ = w.game(names[n], names[n])? }
+    let root = root_dir()?
+    copy_tree("$root/games/CoinRush", "${w.games}/CoinRush", ["build"])?
+    copy_tree("$root/swarm/essais/MineRush", "${w.games}/MineRush", ["build"])?
+    let before = sums(w.games)?
+    let asked = [w.ask(["note", "${w.games}/${names[i % 6]}", "--json"]) for i in 0..12]
+    let notes = Vec.new<std.json.Value>()
+    for i in 0..6 {
+        must(asked[i].ok(), "note ${names[i]} stopped with ${asked[i].code}: ${brief(asked[i].out)}${brief(asked[i].err)}")?
+        must(asked[i].out == asked[i + 6].out, "${names[i]}: two notes differ")?
+        let note = json(asked[i].out)?
+        full_note(names[i], note)?
+        notes.push(note)
+    }
+    let other = differs(before, sums(w.games)?)
+    must(other.is_empty(), "a note wrote $other in a game")?
+    let order = std.text.join(["${names[i]} ${points(notes[i])}" for i in 0..6], ", ")
+    for i in 0..3 { must(points(notes[i]) < points(notes[i + 1]), "the order is wrong: $order")? }
+    must(points(notes[0]) <= 20 && points(notes[3]) >= 90, "the scale is wrong: $order")?
+    must(points(notes[5]) < points(notes[4]), "MineRush is not below CoinRush: $order")?
+    // What a person had written of this game in swarm/essais/README.md, found alone.
+    for code in ["beauté.carte", "sons.muet", "beauté.modèle", "boucle.but", "oubli.monnaie", "pouces.joystick"] { must(lost(notes[5], code), "MineRush: $code not found")? }
+    j.note(order)
+}
+
+// The robot counts when it answers.
+priv fn with_robot(w: Judge) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let note = w.note(w.game("bon", "bon")?)?
+    let first = list(note, "pertes")
+    must(is_true(note, "robot") && !first.is_empty() && text_of(first[0], "code") == "robot.achat.vide" && told_to_watch(note, "Grotte"), "what the robot says is not in the note: ${brief(note.encode())}")?
+    let cost = field(first[0], "points").as_u64() ?? 0
+    // The same game without what the robot found has the points of « order ».
+    must(cost == 6 && points(note) + cost == 100, "a serious fault of the robot costs $cost points, and the note is ${points(note)}")?
+}
+
+// One fault at a time in the good game: the code that must be found, and what is done.
+// Codes that start with « UX » stand for any loss of that subject.
+priv const SPOILED: [(str, str); 23] = [
+    ("sons.muet", "swap code/server/Main.blood|rbxasset://sounds/electronicpingshort.wav|;write sounds/Coin.sound|preset coin\n"),
+    ("sons.aucun", "swap code/server/Main.blood|rbxasset://sounds/electronicpingshort.wav|rbxassetid://0"),
+    ("sons.muet", "swap code/server/Main.blood|rbxasset://sounds/electronicpingshort.wav|;add sons"),
+    ("beauté.carte", "remove maps/Forest.place"),
+    ("beauté.carte", "drop maps/Forest.place|Rock;remove models/Rock.sculta"),
+    ("beauté.modèle", "copy models/Rock.sculta|models/Ore.sculta"),
+    ("boucle.but", "swap ui/Hud.ui|Touche les 3 pièces|Bon"),
+    ("boucle.but", "swap ui/Hud.ui|Touche les 3 pièces|ECRIRE ICI LE BUT"),
+    ("boucle.partie", "empty play;empty images"),
+    ("boucle.partie", "write play/Win.play|join Ana\nwait 2\n"),
+    ("boucle.échec", "append play/Win.play|expect-stat Ana Coins 99\n"),
+    ("construire", "append play/Win.play|dance Ana\n"),
+    ("boucle.erreur", "swap code/server/Main.blood|workspace.Ping.Play()|workspace.Pong.Play()"),
+    ("construire", "append code/server/Main.blood|pub fn broken( {\n"),
+    ("vitesse.blocs", "forest maps/Forest.place"),
+    ("oubli.image", "remove images/Icon.photo"),
+    ("oubli.partie", "write videos/Trailer.video|play Nowhere\n"),
+    ("oubli.texte", "swap ui/Hud.ui|Touche les 3 pièces|TextLabel"),
+    ("oubli.réglage", "add recolte;remove play/Recolte.play;empty maps/Recolte;swap code/shared/RecolteSettings.blood| Rock: Table| Emerald: Table"),
+    ("oubli.réglage", "add monnaie;swap code/shared/MonnaieSettings.blood|Pickups: Table {}|Pickups: Table { Ruby: 5 }"),
+    ("oubli.monnaie", "add monnaie;swap ui/Hud.ui|Touche les 3 pièces|Collect 30 coins"),
+    ("oubli.langue", "add boutique;write code/shared/AccueilReglages.blood|//! luau\nnamespace a\npub fn module() { return Table { A: \"Fermer la boutique\", B: \"Pas assez\" } }\n"),
+    ("UX", "swap ui/Hud.ui|Size 0 340 0 40|Size 0 60 0 12;swap ui/Hud.ui|TextSize 20|TextSize 8"),
+]
+
+priv fn spoil(w: Judge, game: str, work: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    for step in work.split(";") {
+        let at = step.find(" ") ?? fail Stop { why: "$step is no step" }
+        let p = step[at + 1..step.len()].clone().split("|")
+        let file = "$game/${p[0]}"
+        match step[0..at] {
+            "swap" => swap(file, p[1], p[2])?,
+            "append" => append(file, p[1])?,
+            "write" => { folder(std.path.parent(file) ?? game)?; write(file, p[1])? },
+            "remove" => remove(file)?,
+            "copy" => write("$game/${p[1]}", read(file)?)?,
+            "add" => { let _ = w.good(["add", game.clone(), p[0].clone()])? },
+            // Every line that starts with this word.
+            "drop" => {
+                let lines = [l.clone() for l in read(file)?.lines()]
+                let all = lines.len()
+                lines.retain(|l| !l.starts_with(p[1]))
+                must(lines.len() < all, "$file has no ${p[1]}")?
+                write(file, "${std.text.join(lines, "\n")}\n")?
+            },
+            // Every file whose path starts so.
+            "empty" => {
+                let n: u64 = 0
+                for f in files_under(game, ["build"]) { if f.starts_with(p[0]) { remove("$game/$f")?; n += 1 } }
+                must(n > 0, "$game has nothing in ${p[0]}")?
+            },
+            "forest" => { let more = ""; for x in 0u64..15 { for z in 0u64..9 { more.push("Tree ${x.to_i64() * 4 - 28} 0.5 ${z.to_i64() * 4 - 16}\n") } }; append(file, more)? },
+            _ => fail Stop { why: "$step is no step" },
+        }
+    }
+}
+
+priv fn one_by_one(w: Judge, group: u64, mut j: Journal) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    must(group >= 1 && group <= FAULT_GROUPS, "judge has no group of faults $group")?
+    let best = points(w.note(w.game("bon", "bon")?)?)
+    let count: u64 = 0
+    for i in 0..SPOILED.len() {
+        if i % FAULT_GROUPS != group - 1 { continue }
+        let (code, work) = SPOILED[i]
+        let game = w.game("bon", "Spoiled$i")?
+        spoil(w, game, work)?
+        let note = w.note(game)?
+        let found = false
+        for l in list(note, "pertes") { if (field(l, "points").as_u64() ?? 0) > 0 && !text_of(l, "commande").is_empty() && (text_of(l, "code") == code || code == "UX" && text_of(l, "sujet") == "UX") { found = true } }
+        must(found && points(note) < best, "not found: $code, after « $work »: ${brief(note.encode())}")?
+        count += 1
+    }
+    j.note("$count faults found one by one")
+}
+
+// Follow `next` to the letter: never the same command twice, never a lower note.
+priv fn follow(w: Judge, case: str, goal: str, mut j: Journal) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let game = w.game(case, "suite-$case")?
+    let first = points(w.note(game)?)
+    let last = first
+    let done = Vec.new<str>()
+    while true {
+        let said = json(w.good(["next", game.clone(), "--json"])?)?
+        must(points(said) >= last && points(said) <= 100, "the note went from $last to ${points(said)} after: ${std.text.join(done, "\n")}")?
+        last = points(said)
+        let command = text_of(said, "suite.commande")
+        // Only the files to send to Roblox are left: a person does it.
+        if command.is_empty() || command.starts_with("build/studio sons ") { break }
+        must(!done.contains(command), "the same command twice: $command")?
+        must(done.len() < 14, "fourteen commands are not enough: the note is $last")?
+        // Here the sentence of a person is written, as asked.
+        do_line(w, command.replace("ECRIRE ICI LE BUT", goal))?
+        done.push(command)
+    }
+    must(last >= 90, "$case stays at $last after: ${std.text.join(done, "\n")}")?
+    j.note("$case $first → $last in ${done.len()} commands")
+}
+
+/// The words of a line for a shell, and the signs between them. Only what
+/// `studio next` writes is known: a proof without a shell must not guess the rest.
+pub fn shell_words(line: str) -> Vec<(bool, str)> fails { Stop } {
+    let out = Vec.new<(bool, str)>()
+    let b = std.bytes.of_str(line)
+    let word = std.bytes.Bytes.new()
+    let (open, started) = (false, false)
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if open { if c == 39 { open = false } else { word.push_byte(c) }; continue }
+        if c == 39 { open = true; started = true; continue }
+        // How a quote is written between two quoted words.
+        if c == 92 && i < b.len() && b[i] == 39 { word.push_byte(39); started = true; i += 1; continue }
+        if c == 32 || c == 38 || c == 62 {
+            if started { out.push((false, std.text.from_utf8_lossy(word.view_of()))); word = std.bytes.Bytes.new(); started = false }
+            if c != 32 {
+                let sign: str = if c == 38 { "&" } else { ">" }
+                let n = out.len()
+                if i > 1 && b[i - 2] == c && n > 0 && out[n - 1].0 { out[n - 1] = (true, "$sign$sign") } else { out.push((true, sign)) }
+            }
+            continue
+        }
+        // $ ` " ; | < * ? ( ) # and \ mean something else outside quotes.
+        for bad in std.bytes.of_str("$$`\";|<*?()#\\") { must(c != bad, "this line needs a real shell: $line")? }
+        word.push_byte(c)
+        started = true
+    }
+    must(!open, "a quote stays open: $line")?
+    if started { out.push((false, std.text.from_utf8_lossy(word.view_of()))) }
+    out
+}
+
+// Do one line of `studio next`, as a shell would.
+priv fn do_line(w: Judge, line: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let words = Vec.new<str>()
+    let (into, target) = ("", "")
+    let all = shell_words(line)?
+    all.push((true, "&&"))
+    for (sign, text) in all {
+        if !sign { if into.is_empty() { words.push(text.clone()) } else { target = text.clone() }; continue }
+        if text == ">" || text == ">>" { into = text.clone(); continue }
+        must(text == "&&", "this line needs a real shell: $line")?
+        must(!words.is_empty() && (into.is_empty() || words[0] == "printf" && words.len() == 2 && !target.is_empty()), "this line is not understood: $line")?
+        match words[0] {
+            "mkdir" => { must(words.len() == 3 && words[1] == "-p", "this line is not understood: $line")?; folder(words[2])? },
+            "printf" => {
+                must(!into.is_empty() && !words[1].contains("%") && !words[1].replace("\\n", "").contains("\\"), "this line is not understood: $line")?
+                let text = words[1].replace("\\n", "\n")
+                if into == ">" { write(target, text)? } else { write(target, "${if there(target) { read(target)? } else { "" }}$text")? }
+            },
+            "build/studio" => { let _ = w.good(words[1..words.len()].to_vec())? },
+            "sed" => edit_line(words, line)?,
+            _ => fail Stop { why: "this line is not understood: $line" },
+        }
+        words.clear()
+        into = ""
+        target = ""
+    }
+}
+
+// sed -i '12s/"old"/"new"/' FILE, where nothing is a pattern.
+priv fn edit_line(words: Vec<str>, line: str) needs { std.sys.Fs } fails { Stop } {
+    let p = if words.len() == 4 && words[1] == "-i" { words[2].split("/") } else { Vec.new<str>() }
+    must(p.len() == 4 && p[0].ends_with("s") && p[3].is_empty(), "this line is not understood: $line")?
+    for sign in ["*", "[", "^", "$$", "\\", ".", "&"] { must(!p[1].contains(sign) && !p[2].contains(sign), "this line needs a real sed: $line")? }
+    let n = std.num.parse_u64(p[0][0..p[0].len() - 1]) ?? 0
+    let lines = [l.clone() for l in read(words[3])?.lines()]
+    must(n >= 1 && n <= lines.len() && lines[n - 1].contains(p[1]), "« ${p[1]} » is not at line $n of ${words[3]}")?
+    lines[n - 1] = lines[n - 1].replace(p[1], p[2])
+    write(words[3], "${std.text.join(lines, "\n")}\n")?
+}
+
+// Three screens that want the same place, and a video of a play that does not exist.
+priv fn corrected(w: Judge, mut j: Journal) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let game = "${w.games}/kits"
+    let _ = w.good(["new", game.clone()])?
+    for kit in ["boutique", "pets", "quotidien"] { let _ = w.good(["add", game.clone(), kit.clone()])? }
+    for name in ["Boutique", "Pets", "Quotidien"] { write("$game/ui/$name.ui", read("${root_dir()?}/tests/ux/menus/ui/$name.ui")?)? }
+    folder("$game/videos")?
+    write("$game/videos/Trailer.video", "play Nowhere\n")?
+    let before = sums(game)?
+    must(w.good(["fix", game.clone()])?.contains("Rien n'est écrit"), "fix does not say that nothing is written")?
+    unchanged(before, game, "fix without --write")?
+    let done = json(w.good(["fix", game.clone(), "--write", "--json"])?)?
+    let (was, now) = (field(done, "avant").as_u64() ?? 999, field(done, "apres").as_u64() ?? 0)
+    must(is_true(done, "ecrit") && now > was && texts(done, "fichiers").contains("videos/Trailer.video"), "fix --write: ${brief(done.encode())}")?
+    let after = w.note(game)?
+    must(points(after) == now, "the written game has ${points(after)}, the one that was tried had $now")?
+    for l in list(after, "pertes") { for code in ["doigt.dessus", "boucle.échec", "oubli.partie"] { must(text_of(l, "code") != code, "$code is still there after fix")? } }
+    let _ = w.good(["play", game])?
+    j.note("$was → $now")
+}
+
+// A larger text would leave its box: the correction is tried, then taken back.
+priv fn taken_back(w: Judge) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let game = w.game("bon", "serre")?
+    swap("$game/ui/Hud.ui", "Size 0 340 0 40", "Size 0 150 0 24")?
+    swap("$game/ui/Hud.ui", "TextSize 20", "TextSize 14")?
+    let before = sums(game)?
+    let done = json(w.good(["fix", game.clone(), "--write", "--json"])?)?
+    must(list(done, "annule").len() == 1 && field(done, "ecrit").as_bool() == .Some(false) && field(done, "fichiers").is_array() && list(done, "fichiers").is_empty() && field(done, "avant").as_u64() == field(done, "apres").as_u64(), "a harmful correction was kept: ${brief(done.encode())}")?
+    unchanged(before, game, "a correction taken back")?
+}
+
+// A game that came from Roblox, and one whose goal is only said by a kit.
+priv fn other_games(w: Judge) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let source = w.game("bon", "bon")?
+    let _ = w.good(["build", source.clone()])?
+    let old = "${w.games}/ancien"
+    let _ = w.good(["import", "$source/build/Bon.rbxl", old.clone()])?
+    let note = w.note(old)?
+    must(is_true(note, "construit") && points(note) > 70 && points(note) <= 100 && !lost(note, "boucle.but") && !lost(note, "sons.aucun"), "an existing game: ${brief(note.encode())}")?
+    let zones = "${w.games}/zones"
+    let _ = w.good(["new", zones.clone()])?
+    let _ = w.good(["add", zones.clone(), "zones"])?
+    must(!lost(w.note(zones)?, "boucle.but"), "the goal of the kit zones was not seen")?
+    let none = w.ask(["note", "${w.games}/nowhere"])
+    must(none.code == 2 && field(json(none.out)?, "ok").as_bool() == .Some(false), "a missing game is not refused: ${none.code} ${brief(none.out)}")?
+}
+
+// The cost: read, or said to be missing. Never a number from nowhere.
+priv fn costs(w: Judge) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let game = w.game("bon", "bon")?
+    let silent = json(w.good(["cost", game.clone(), "--json"])?)?
+    must(field(silent, "connu").as_bool() == .Some(false) && field(silent, "tokens") == .Null && field(silent, "appels") == .Null, "a cost without a journal: ${brief(silent.encode())}")?
+    let known = json(w.good(["cost", game.clone(), "--session", "${w.cases}/journal.jsonl", "--json"])?)?
+    must(is_true(known, "connu") && field(known, "appels").as_u64() == .Some(3) && field(known, "reponses").as_u64() == .Some(2), "the cost of a journal: ${brief(known.encode())}")?
+    for (key, n) in [("entree", 110u64), ("cache_ecrit", 2000), ("cache_lu", 2100), ("sortie", 120), ("total", 4330)] { must(field(known, "tokens.$key").as_u64() == .Some(n), "the journal has $n $key: ${brief(known.encode())}")? }
+    write("${w.games}/empty.jsonl", "hello\n")?
+    must(field(json(w.good(["cost", game.clone(), "--session", "${w.games}/empty.jsonl", "--json"])?)?, "connu").as_bool() == .Some(false), "an empty journal has a cost")?
+    let lost_one = w.ask(["cost", game, "--session", "${w.games}/nowhere.jsonl"])
+    must(lost_one.code == 2 && lost_one.out.contains("introuvable"), "a missing journal is not refused: ${lost_one.code} ${brief(lost_one.out)}")?
+}

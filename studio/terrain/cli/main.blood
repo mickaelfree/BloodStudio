@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio terrain: the smooth ground of Roblox, from a word, a sheet or a picture. See ../README.md.
+namespace terrain_cli
+
+priv const HELP: str = "studio terrain ile                   essaie un terrain depuis un mot, le mesure ; n'écrit rien
+studio terrain ile ILE.rbxl          l'écrit dans une place neuve ; .rbxlx aussi si elle existe déjà
+studio terrain FICHE.terrain [PLACE] depuis une fiche ; une place déjà là garde tout le reste
+  --image CARTE.png                  la carte vue d'en haut
+  --hauteurs SOL.png                 le relief en gris de 16 bits, à retoucher puis relire
+  --plantes SORTIE.place             où poser les modèles des lignes « plante »
+  --fiche SORTIE.terrain             la fiche du mot, à changer
+  --graine N  --taille N             sans toucher à la fiche
+  --memoire N                        refuse de dépasser N Mio (400 sans ce mot)
+studio terrain lire PLACE            mesure le terrain d'une place ; --image et --hauteurs aussi
+studio terrain geste PLACE 'creuser 10 20 30 12' …      change la place, et seulement ce coin
+studio terrain peindre FICHE PLACE 'gonfler 0 10 0 40' …  le même geste, gardé dans la fiche
+studio terrain jouer PLACE PARTIE.sol  marche, nage et creuse dans ce terrain ; « - » : la partie suit en arguments
+studio terrain cout FICHE            ce que coûte chaque choix : sans lui, le fichier et les triangles
+studio terrain mots | gestes | formes | parties  chaque mot, avec une ligne juste
+
+Un exemple :
+  terrain Crique
+  forme ile
+  taille 1024
+  relief 140
+  rivieres 2
+  depart 0 300
+  lieu Phare 220 -180 16
+  chemin Depart Phare
+  plante Sapin 10 pente 0 30 haut 6 110 eau 8 999
+"
+
+priv struct Refused { why: str }
+fn q(text: str) -> str { std.json.encode(text) }
+fn list(all: Vec<str>) -> str { "[${std.text.join(all, ",")}]" }
+fn short(v: f64) -> str { let t = "${(v * 100.0).round() / 100.0}"; if t.ends_with(".0") { t[0..t.len() - 2].clone() } else { t } }
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+priv fn whole(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Refused } { std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Refused { why: "$path ne se lit pas" } } }
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { Refused } { std.text.from_utf8(whole(path)?) catch { _ => fail Refused { why: "$path n'est pas un texte" } } }
+priv fn beside(path: str) -> str { let d = std.path.parent(path) ?? ""; if d.is_empty() { "." } else { d } }
+
+priv struct Asked { words: Vec<str>, image: str, heights: str, plants: str, sheet: str, seed: Option<u64>, side: Option<u64>, memory: u64 }
+priv fn listen(args: Vec<str>) -> Asked fails { Refused } {
+    let a = Asked { words: [], image: "", heights: "", plants: "", sheet: "", seed: .None, side: .None, memory: 400 }
+    let i: u64 = 0
+    while i < args.len() {
+        let w = args[i].clone()
+        if !w.starts_with("--") { a.words.push(w); i += 1; continue }
+        if i + 1 >= args.len() { fail Refused { why: "$w veut un mot après lui" } }
+        let v = args[i + 1].clone()
+        let n = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        match w {
+            "--image" => { a.image = move v }, "--hauteurs" => { a.heights = move v }, "--plantes" => { a.plants = move v }, "--fiche" => { a.sheet = move v },
+            "--graine" => { a.seed = .Some(n) }, "--taille" => { a.side = .Some(n) },
+            "--memoire" => { if n < 16 { fail Refused { why: "--memoire : des Mio, 16 au moins" } }; a.memory = n },
+            _ => fail Refused { why: "« $w » n'est pas connu : studio terrain dit tout" },
+        }
+        i += 2
+    }
+    a
+}
+
+// A word, or a sheet; with what the command changes in it.
+priv fn words_in(a: Asked, from: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let text = ""
+    if from.ends_with(".terrain") { text = text_of(from)? } else {
+        for l in terrain.looks() { if l.word == from { text = terrain.sheet_of(from) } }
+        if text.is_empty() { fail Refused { why: "« $from » n'est ni une forme ni une fiche .terrain : ${std.text.join([l.word.clone() for l in terrain.looks()], " ")}" } }
+    }
+    for (word, value) in [("graine", a.seed), ("taille", a.side)] { if value is .Some(n) { text = "${std.text.join([l.clone() for l in text.lines() if !l.trim().starts_with("$word ")], "\n")}\n$word $n\n" } }
+    text
+}
+
+// What a ground of this side takes at most: its heights and what is drawn beside them, in MiB.
+priv fn megabytes(side: u64) -> u64 { let n = side / 4; n * n * 30 / 1048576 + 20 }
+
+priv fn faults(s: terrain.Sheet, path: str) -> str { "{\"ok\":false,\"erreurs\":${list(["{\"fichier\":${q(path)},\"ligne\":${f.line},\"message\":${q(f.message)},\"exemple\":${q(f.example)}}" for f in s.faults])}}\n" }
+
+priv fn picture(name: str, sheet: str) -> Option<terrain.Picture> needs { std.sys.Fs } fails { Refused } {
+    if name.is_empty() { return .None }
+    let path = "${beside(sheet)}/$name"
+    let data = whole(path)?
+    .Some(terrain.read_png(data) catch { terrain.Bad { why } => fail Refused { why: "$path : $why" } })
+}
+
+priv struct Made { sheet: terrain.Sheet, land: terrain.Land, grid: terrain.Grid }
+priv fn make(s: terrain.Sheet, path: str) -> Made needs { std.sys.Fs } fails { Refused } {
+    let seen = terrain.Pictures { heights: picture(s.heights, path)?, drawing: picture(s.drawing, path)? }
+    let land = terrain.raise(s, seen)
+    let grid = land.grid(s) catch { terrain.Bad { why } => fail Refused { why } }
+    Made { sheet: s.clone(), land: move land, grid: move grid }
+}
+
+priv fn stuffs(w: terrain.Weight) -> str {
+    let out = Vec.new<str>()
+    for m in 1u64..terrain.MATTERS.len() { if w.kinds[m] > 0 { out.push("${q(terrain.MATTERS[m])}:${w.kinds[m]}") } }
+    "{${std.text.join(out, ",")}}"
+}
+// Ours, not measured on a telephone: what the other tools of the studio keep to.
+priv const PHONE: u64 = 500000
+priv const STREAM: f64 = 512.0
+priv fn weights(w: terrain.Weight) -> str {
+    let (near, x, z) = w.around(STREAM)
+    let (low, high) = if w.full == 0 { (0.0f64, 0.0f64) } else { (w.low, w.high.max(w.low)) }
+    "\"blocs\":${w.blocks},\"cubes\":${w.full},\"octets\":${w.bytes},\"haut\":[${short(low)},${short(high)}],\"matieres\":${stuffs(w)},\"triangles\":${w.triangles},\"triangles_eau\":${w.water_triangles},\"telephone\":{\"rayon\":${short(STREAM)},\"triangles\":$near,\"ou\":[${short(x)},${short(z)}],\"repere\":$PHONE,\"ok\":${near <= PHONE},\"StreamingEnabled\":${w.triangles + w.water_triangles > near * 5 / 4}}"
+}
+
+priv fn keep_bytes(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$path.neuf", data)?
+    std.sys.Fs.rename("$path.neuf", path)?
+}
+
+priv fn grey(s: terrain.Skin) -> (Vec<u8>, f64, f64) {
+    let (low, high) = (1000000.0f32, -1000000.0f32)
+    for h in s.high { if h > terrain.NOTHING { low = low.min(h); high = high.max(h) } }
+    if high <= low { high = low + 1.0 }
+    let px = [if h <= terrain.NOTHING { 0u16 } else { ((h - low) / (high - low) * 65535.0).round().to_u16() } for h in s.high]
+    (terrain.grey_png(s.n, px), low.to_f64(), high.to_f64())
+}
+
+priv fn pictures(a: Asked, s: terrain.Skin, marks: Vec<(f64, f64, u32)>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    if !a.image.is_empty() { keep_bytes(a.image, s.picture(std.num.max(1u64, (s.n + 1023) / 1024), marks))?; out.push(",\"image\":${q(a.image)}") }
+    if !a.heights.is_empty() {
+        let (data, low, high) = grey(s)
+        keep_bytes(a.heights, data)?
+        out.push(",\"hauteurs\":{\"fichier\":${q(a.heights)},\"noir\":${short(low)},\"blanc\":${short(high)},\"lignes\":${q("relief ${short(high)}\nhauteurs ${a.heights.split("/")[a.heights.split("/").len() - 1]} ${short(low)}")}}")
+    }
+    out
+}
+
+// The ground of a sheet, proved on the cubes that are written.
+priv fn one(a: Asked) -> (u8, str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let from = a.words[0].clone()
+    let text = words_in(a, from)?
+    let s = terrain.read_sheet(text)
+    if !s.faults.is_empty() { return (2, faults(s, from)) }
+    if megabytes(s.side) > a.memory { fail Refused { why: "${s.side} studs de côté demandent ${megabytes(s.side)} Mio, --memoire en laisse ${a.memory} : réduire la taille, ou écrire --memoire ${megabytes(s.side)}" } }
+    let m = make(s, from)?
+    let (w, skin) = m.grid.weigh(s.side)
+    let (wrong, far) = (m.land.stand(m.grid, skin), "")
+    let start = m.land.places[m.land.stop("Depart")].clone()
+    let seen = skin.reach(skin.column(start.x, start.z))
+    // Before the strokes of the sheet, which may dig to nothing, each column has its ground.
+    let holes: u64 = 0
+    if s.strokes.is_empty() { for h in skin.high { if h <= terrain.NOTHING { holes += 1 } } }
+    if holes > 0 { wrong.push("$holes colonnes de la carte sont vides : c'est une faute du studio, rien n'est écrit") }
+    let (all, foot, swim) = skin.land(seen)
+    // A stroke may shut the arrival in a pit, or put it on a rock.
+    if wrong.is_empty() && !s.strokes.is_empty() && (foot + swim) * 10 < all { wrong.push("on ne sort pas de « Depart » : ${share(foot + swim, all)} % de la terre seulement ; un geste l'enferme") }
+    let (ok, places) = (wrong.is_empty(), Vec.new<str>())
+    for p in m.land.places {
+        let how = seen[skin.column(p.x, p.z)]
+        let word = match how { 1 => "a pied", 2 => "a la nage", _ => "jamais" }
+        // A place that a way goes to is reached on foot; the others may be on an island.
+        let way = false
+        for r in m.land.roads { if r.to == p.name || r.from == p.name { way = true } }
+        if how == 0 || way && how != 1 { ok = false; if far.is_empty() { far = "« ${p.name} » n'est pas atteint à pied : rien n'est écrit dans la place" } }
+        places.push("{\"nom\":${q(p.name)},\"x\":${short(p.x)},\"y\":${short(p.y)},\"z\":${short(p.z)},\"atteint\":${q(word)}}")
+    }
+    let out = "{\"ok\":$ok,\"terrain\":${q(s.name)},\"forme\":${q(s.look.word)},\"graine\":${s.seed},\"taille\":${s.side},${weights(w)},\"lieux\":${list(places)}"
+    let ways = Vec.new<str>()
+    for r in m.land.roads { ways.push("{\"de\":${q(r.from)},\"a\":${q(r.to)},\"studs\":${r.long.round().to_u64()},\"pente\":${short(r.steep)}}") }
+    let rivers = Vec.new<str>()
+    for r in m.land.rivers { let (b, e) = (r.points[0], r.points[r.points.len() - 1]); rivers.push("{\"source\":[${short(b.x)},${short(b.y)},${short(b.z)}],\"bouche\":[${short(e.x)},${short(e.y)},${short(e.z)}],\"studs\":${r.points.len() * (s.side / std.num.min(s.side / 4, terrain.COARSE))}}") }
+    out.push(",\"chemins\":${list(ways)},\"rivieres\":${list(rivers)},\"grottes\":${list(["[${short(p.x)},${short(p.y)},${short(p.z)}]" for p in m.land.caves])}")
+    out.push(",\"terre\":{\"colonnes\":$all,\"a_pied\":${share(foot, all)},\"a_la_nage\":${share(swim, all)}}")
+    let plants = skin.plant(m.land, s)
+    if !s.plants.is_empty() {
+        let (count, names) = (Map.new<str, u64>(), Vec.new<str>())
+        for p in s.plants { count.insert(p.model.clone(), 0) }
+        for p in plants { count.insert(p.model.clone(), (count.lookup(p.model) ?? 0) + 1) }
+        for k in count.keys() { names.push("${q(k)}:${count.lookup(k) ?? 0}") }
+        out.push(",\"plantes\":{${std.text.join(names, ",")}}")
+    }
+    if !m.land.notes.is_empty() { out.push(",\"notes\":${list([q(n) for n in m.land.notes])}") }
+    let marks = Vec.new<(f64, f64, u32)>()
+    for p in m.land.places { marks.push((p.x, p.z, if p.name == "Depart" { 0x20A0FF } else { 0xE03030 })) }
+    for c in m.land.caves { marks.push((c.x, c.z, 0x202020)) }
+    out.push(pictures(a, skin, marks)?)
+    if !a.plants.is_empty() { keep_bytes(a.plants, std.bytes.of_str(terrain.plant_lines(plants)))?; out.push(",\"place\":${q(a.plants)}") }
+    if !a.sheet.is_empty() { if there(a.sheet) { fail Refused { why: "${a.sheet} existe déjà" } }; std.sys.write_text(a.sheet, text)?; out.push(",\"fiche\":${q(a.sheet)}") }
+    if !ok { return (2, "$out,\"error\":${q(if !wrong.is_empty() { wrong[0].clone() } else { for n in m.land.notes { if n.contains("monte trop") { far = "$far ; $n" } }; far.clone() })}}\n") }
+    if a.words.len() > 1 {
+        let to = a.words[1].clone()
+        let told = Vec.new<str>()
+        let data = try {
+            if there(to) { let h = terrain.open_place(whole(to)?)?; let was = h.grid()?; h.follow(was, m.grid)?; told = h.unsettled(was, m.grid); h.keep(m.grid)?; h.save()? }
+            else if !to.ends_with(".rbxl") { fail Refused { why: "$to : une place neuve est un .rbxl" } }
+            else { terrain.place_for(m.grid, terrain.p3(start.x, start.y, start.z), s.side, plants)? }
+        } catch { terrain.Bad { why } => fail Refused { why: "$to : $why" }, Refused { why } => fail Refused { why } }
+        keep_bytes(to, data)?
+        out.push(",\"ecrit\":${q(to)}")
+        if !told.is_empty() { out.push(",\"arrivees\":${list([q(t) for t in told])}") }
+    }
+    (0, "$out}\n")
+}
+fn share(n: u64, all: u64) -> str { short(n.to_f64() * 100.0 / std.num.max(all, 1).to_f64()) }
+
+priv fn opened(path: str) -> (terrain.Home, terrain.Grid) needs { std.sys.Fs } fails { Refused } {
+    let data = whole(path)?
+    try { let h = terrain.open_place(data)?; let g = h.grid()?; (move h, move g) } catch { terrain.Bad { why } => fail Refused { why: "$path : $why" } }
+}
+
+priv fn look_at(a: Asked) -> (u8, str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let (_h, g) = opened(a.words[1])?
+    let (w, skin) = g.weigh(0)
+    (0, "{\"ok\":true,\"place\":${q(a.words[1])},${weights(w)}${pictures(a, skin, [])?}}\n")
+}
+
+// Strokes on a place: only the blocks that they touch are written anew.
+priv fn touch(path: str, lines: Vec<str>) -> (str, Vec<[i64; 3]>) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let (h, g) = opened(path)?
+    let was = h.grid() catch { terrain.Bad { why } => fail Refused { why: "$path : $why" } }
+    let blocks = Vec.new<[i64; 3]>()
+    for line in lines {
+        let more = g.stroke(line) catch { terrain.Bad { why } => fail Refused { why: "« $line » : $why" } }
+        for k in more { if !blocks.contains(k) { blocks.push(k) } }
+    }
+    let told = if blocks.is_empty() { Vec.new<str>() } else { h.unsettled(was, g) }
+    if !blocks.is_empty() {
+        let data = try { h.keep(g)?; h.save()? } catch { terrain.Bad { why } => fail Refused { why: "$path : $why" } }
+        keep_bytes(path, data)?
+    }
+    let (low, high) = ([1000000i64, 1000000, 1000000], [-1000000i64, -1000000, -1000000])
+    for k in blocks { for a in 0u64..3 { low[a] = std.num.min(low[a], k[a] * 128); high[a] = std.num.max(high[a], k[a] * 128 + 128) } }
+    let zone = if blocks.is_empty() { "null" } else { "[${low[0]},${low[1]},${low[2]},${high[0]},${high[1]},${high[2]}]" }
+    ("\"blocs_changes\":${blocks.len()},\"blocs\":${g.keys().len()},\"zone\":$zone${if told.is_empty() { "" } else { ",\"notes\":${list([q(t) for t in told])}" }}", blocks)
+}
+
+priv fn paint(a: Asked) -> (u8, str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let (sheet, path) = (a.words[1].clone(), a.words[2].clone())
+    let lines = a.words.slice(3, a.words.len())
+    let was = text_of(sheet)?
+    let next = "$was${if was.is_empty() || was.ends_with("\n") { "" } else { "\n" }}${std.text.join(lines, "\n")}\n"
+    let (old, s) = (terrain.read_sheet(was), terrain.read_sheet(next))
+    if !s.faults.is_empty() { return (2, faults(s, sheet)) }
+    if s.strokes.len() != old.strokes.len() + lines.len() { fail Refused { why: "peindre ne prend que des gestes (studio terrain gestes) ; le reste s'écrit dans la fiche, puis studio terrain $sheet $path" } }
+    let (told, _k) = touch(path, lines)?
+    std.sys.write_text(sheet, next)?
+    (0, "{\"ok\":true,$told,\"fiche\":${q(sheet)}}\n")
+}
+
+// The same sheet without each of its choices.
+priv fn cost(a: Asked) -> (u8, str) needs { std.sys.Fs } fails { Refused } {
+    let text = words_in(a, a.words[1])?
+    let s = terrain.read_sheet(text)
+    if !s.faults.is_empty() { return (2, faults(s, a.words[1])) }
+    let out = Vec.new<str>()
+    let all = [("tel quel", ""), ("sans grottes", "grottes 0"), ("sans rivieres", "rivieres 0"), ("sans erosion", "erosion eau 0"), ("sans falaises", "falaises 0"), ("relief de moitié", "relief ${short(s.look.high / 2.0)}"), ("sans mer", "mer non"), ("taille de moitié", "taille ${std.num.max(256u64, s.side / 256 * 128)}")]
+    for (name, line) in all {
+        let other = terrain.read_sheet("$text\n$line\n")
+        // Half the map may leave a place outside: that line is then left out.
+        if !other.faults.is_empty() { continue }
+        let m = make(other, a.words[1])?
+        let (w, _s) = m.grid.weigh(other.side)
+        let (near, _x, _z) = w.around(STREAM)
+        out.push("{\"choix\":${q(name)},\"octets\":${w.bytes},\"triangles\":${w.triangles + w.water_triangles},\"autour_du_joueur\":$near}")
+    }
+    (0, "{\"ok\":true,\"terrain\":${q(s.name)},\"choix\":${list(out)}}\n")
+}
+
+// A body in the ground of a place. Nothing is written: what it digs is thrown away.
+priv fn play(a: Asked) -> (u8, str) needs { std.sys.Fs } fails { Refused } {
+    let (_h, g) = opened(a.words[1])?
+    let text = if a.words[2] == "-" { std.text.join(a.words.slice(3, a.words.len()), "\n") } else { text_of(a.words[2])? }
+    let p = g.play(text)
+    (if p.ok { 0 } else { 2 }, "{\"ok\":${p.ok},\"secondes\":${short(p.time)},\"fin\":[${short(p.at.x)},${short(p.at.y)},${short(p.at.z)}],\"fait\":${q(p.doing)},\"blocs_changes\":${p.changed.len()},\"lignes\":${list([q(x) for x in p.lines])}${if p.ok { "" } else { ",\"error\":${q(p.fault)}" }}}\n")
+}
+
+priv fn work(args: Vec<str>) -> (u8, str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    // `studio terrain ile` hands its own word over too.
+    let a = listen(if !args.is_empty() && args[0] == "terrain" { args.slice(1, args.len()) } else { args.clone() })?
+    if a.words.is_empty() { return (0, HELP.clone()) }
+    let n = a.words.len()
+    match a.words[0] {
+        "mots" => { let out = ""; for (_w, like, about) in terrain.WORDS { out.push("$like\n    $about\n") }; return (0, out) },
+        "gestes" => { let out = ""; for (_w, like, about) in terrain.STROKES { out.push("$like\n    $about\n") }; return (0, out) },
+        "formes" => { let out = ""; for l in terrain.looks() { out.push("${l.word} : ${l.about}\n") }; return (0, out) },
+        "lire" => { if n != 2 { fail Refused { why: "studio terrain lire PLACE.rbxl" } }; return look_at(a)? },
+        "geste" => { if n < 3 { fail Refused { why: "studio terrain geste PLACE.rbxl 'creuser 10 20 30 12'" } }; let (told, _k) = touch(a.words[1], a.words.slice(2, n))?; return (0, "{\"ok\":true,$told}\n") },
+        "peindre" => { if n < 4 { fail Refused { why: "studio terrain peindre FICHE.terrain PLACE.rbxl 'creuser 10 20 30 12'" } }; return paint(a)? },
+        "jouer" => { if n < 3 || n > 3 && a.words[2] != "-" { fail Refused { why: "studio terrain jouer PLACE.rbxl PARTIE.sol, ou - 'depart 0 0' 'aller 40 0' 'attend marche'" } }; return play(a)? },
+        "parties" => { let out = ""; for (like, about) in terrain.PLAYS { out.push("$like\n    $about\n") }; return (0, out) },
+        "cout" => { if n != 2 { fail Refused { why: "studio terrain cout FICHE.terrain" } }; return cost(a)? },
+        _ => {},
+    }
+    if n > 2 { fail Refused { why: "trop de mots : studio terrain FICHE.terrain PLACE.rbxl" } }
+    one(a)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let (code, out) = try { work(std.os.args())? } catch {
+        Refused { why } => (2u8, "{\"ok\":false,\"error\":${q(why)}}\n"),
+        std.sys.IoError { path, kind } => (1u8, "{\"ok\":false,\"error\":${q("fichier $path : $kind")}}\n"),
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    code
+}

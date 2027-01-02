@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the machine gives, and the programs that are running on it.
+namespace plan
+
+/// A program at work, started by the factory.
+pub struct Child { child: std.sys.IoChild, game: u64, step: u64, since: u64, until: u64, held: u64, peak: u64 }
+
+@derive(Copy) priv struct Proc { pid: u64, parent: u64, group: u64, pages: u64 }
+
+priv fn number_at(text: str, at: u64) -> u64 {
+    let words = std.text.split_whitespace(text)
+    if at < words.len() { std.num.parse_u64(words[at]) ?? 0 } else { 0 }
+}
+
+// /proc/N/stat after the name of the program, which may hold spaces.
+priv fn after_name(stat: str) -> str {
+    let at = 0u64
+    loop (from: u64 = 0) { let i = stat.find_from(") ", from) ?? break; at = i + 2; continue(i + 2) }
+    stat[at..stat.len()].clone()
+}
+
+priv fn all_procs() -> Vec<Proc> needs { std.sys.Fs } {
+    let out = Vec.new<Proc>()
+    for name in names_in("/proc") {
+        let pid = std.num.parse_u64(name) ?? 0
+        if pid == 0 { continue }
+        let rest = after_name(text_of("/proc/$name/stat"))
+        if !rest.is_empty() { out.push(Proc { pid, parent: number_at(rest, 1), group: number_at(rest, 2), pages: number_at(rest, 21) }) }
+    }
+    out
+}
+
+// The process and everything it started.
+priv fn family(all: Vec<Proc>, pid: u64) -> Vec<u64> {
+    let out: Vec<u64> = [pid]
+    loop (i: u64 = 0) {
+        if i >= out.len() { break }
+        for p in all { if p.parent == out[i] && !out.contains(p.pid) { out.push(p.pid) } }
+        continue(i + 1)
+    }
+    out
+}
+
+/// Look at the memory of each child, its own children included. In megabytes, all together.
+fn weigh(mut all: Vec<Child>) -> u64 needs { std.sys.Fs } {
+    if all.is_empty() { return 0 }
+    let procs = all_procs()
+    let total: u64 = 0
+    for c in mut all {
+        let pages: u64 = 0
+        let mine = family(procs, c.child.pid().to_u64())
+        for p in procs { if mine.contains(p.pid) { pages += p.pages } }
+        let now = (pages * 4096 + 1048575) / 1048576
+        c.peak = std.num.max(c.peak, now)
+        total += now
+    }
+    total
+}
+
+/// Stop a child and everything it started. Nothing else on the machine. `start` gave it a
+/// group of its own: one that lost its parent is found by it. A program may be starting
+/// another one while it is stopped: look again until nobody is left.
+fn stop_child(move c: std.sys.IoChild) needs { std.sys.Fs, std.sys.Process } {
+    let first = c.pid().to_u64()
+    for _again in 0u64..20 {
+        let all = all_procs()
+        let mine = family(all, first)
+        for p in all { if p.group == first && !mine.contains(p.pid) { mine.push(p.pid) } }
+        // The first one stays in the list, already dead, until `abort` reads its end.
+        let alive = false
+        for p in all { if p.pid != first && p.pages > 0 && mine.contains(p.pid) { alive = true } }
+        // One that already ended is what we want.
+        for pid in mine { let _gone = try { std.sys.Process.kill(pid, 9)?; true } }
+        if !alive { break }
+    }
+    std.sys.IoChild.abort(move c)
+}
+
+/// The processor time of every child that ended, theirs included, in milliseconds.
+fn spent_ms() -> u64 needs { std.sys.Fs } {
+    let rest = after_name(text_of("/proc/self/stat"))
+    (number_at(rest, 13) + number_at(rest, 14)) * 10
+}
+
+/// Processors that this program may use.
+fn cores() -> u64 needs { std.sys.Fs } {
+    for line in text_of("/proc/self/status").lines() { if line.starts_with("Cpus_allowed_list:") { return std.num.max(listed(line[18..line.len()].trim()), 1) } }
+    1
+}
+
+// `0-3,8` is five.
+priv fn listed(text: str) -> u64 {
+    let n: u64 = 0
+    for part in text.split(",") {
+        let ends = part.trim().split("-")
+        let .Some(first): Option<u64> = try std.num.parse_u64(ends[0]) else { continue }
+        let last = if ends.len() > 1 { std.num.parse_u64(ends[1]) ?? first } else { first }
+        if last >= first { n += last - first + 1 }
+    }
+    n
+}
+
+test "processors are counted" { assert listed("0-3,8") == 5 && listed("0") == 1 && listed("") == 0 }
+
+/// Free memory, in megabytes.
+fn free_memory() -> u64 needs { std.sys.Fs } {
+    for line in text_of("/proc/meminfo").lines() { if line.starts_with("MemAvailable:") { return number_at(line, 1) / 1024 } }
+    1024
+}
+
+// No window, no sound server, no key: what a child does not need to know. The key that
+// the person keeps on this computer is closed to it too: see FORBIDS in studio/compte.
+priv const HIDDEN: [str; 6] = ["STUDIO_SANS_CLE", "DISPLAY", "WAYLAND_DISPLAY", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS", "ROBLOX_API_KEY"]
+
+/// Start a program in the folder `dir`. Its words go to `out`, its complaints to `out`.err.
+fn start(words: Vec<str>, dir: str, out: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(words)
+    let env = Vec.new<str>()
+    for (key, value) in std.sys.Env.vars() { if !HIDDEN.to_vec().contains(key) { env.push("$key=$value") } }
+    env.push("STUDIO_SANS_CLE=1")
+    cmd.env = .Some(env)
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: out.clone() }, stderr: .File { path: "$out.err" }, own_group: true, reset_sigpipe: true })?
+}

@@ -16,20 +16,69 @@ class("ServiceProvider", { methods = {
 	getService = function(_, name) return service(name) end, service = function(_, name) return service(name) end,
 } })
 class("DataModel", { props = { PlaceId = 1, GameId = 1, JobId = "simulator", PlaceVersion = 1, CreatorId = 1, PrivateServerId = "", PrivateServerOwnerId = 0, CreatorType = Enum.CreatorType.User },
-	get = { Workspace = function() return workspaceItem end }, events = "Loaded Close GraphicsQualityChangeRequest",
+	get = { Workspace = function() return workspaceItem end }, events = "Loaded Close GraphicsQualityChangeRequest ServerRestartScheduled",
 	methods = { IsLoaded = function() return true end, BindToClose = function(self, fn)
 		if rawType(fn) ~= "function" then error("BindToClose needs a function, got " .. typeof(fn)) end
 		self[1].closers = self[1].closers or {}
 		table.insert(self[1].closers, { fn = fn, ctx = here })
 	end, GetObjects = function() error("GetObjects is not in the simulator") end } })
 
+-- Properties that a class of another part lacks here, read and written without any effect.
+-- The kits use them, or the lines below do. A class gives them to those made from it.
+do
+local more = {
+	Workspace = { AuthorityMode = Enum.AuthorityMode.Automatic, UseFixedSimulation = Enum.RolloutState.Default },
+	ParticleEmitter = { FlipbookFramerate = NumberRange.new(1), FlipbookLayout = Enum.ParticleFlipbookLayout.None, FlipbookMode = Enum.ParticleFlipbookMode.Loop, FlipbookStartRandom = false },
+	Beam = { TextureMode = Enum.TextureMode.Stretch }, Trail = { TextureMode = Enum.TextureMode.Stretch },
+	Decal = { ResampleMode = Enum.ResamplerMode.Default }, ImageLabel = { ResampleMode = Enum.ResamplerMode.Default }, ImageButton = { ResampleMode = Enum.ResamplerMode.Default },
+	ProximityPrompt = { GamepadKeyCode = Enum.KeyCode.ButtonX }, GuiService = { TouchControlsEnabled = true },
+	LinearVelocity = { VectorVelocity = zero, MaxForce = 0 }, PrismaticConstraint = { LimitsEnabled = false, LowerLimit = 0, UpperLimit = 5 }, CylindricalConstraint = { LimitsEnabled = false, LowerLimit = 0, UpperLimit = 5 },
+}
+local whole = info
+function info(name)
+	local known = infos[name]
+	if known then return known end
+	local out = whole(name)
+	for key, value in more[name] or {} do if out.props[key] == nil then out.props[key] = value end end
+	if name == "Workspace" then out.set.CurrentCamera = realm.lookThrough end
+	return out
+end
+end
 class("RunService", { events = "Heartbeat Stepped RenderStepped PreRender PreAnimation PreSimulation PostSimulation", methods = {
 	IsServer = function() return not (here and here.who) end, IsClient = function() return (here and here.who) ~= nil end,
 	IsStudio = function() return true end, IsRunning = function() return true end, IsRunMode = function() return false end, IsEdit = function() return false end,
-	BindToRenderStep = function(self, name, _, fn)
+	-- "Called at a fixed frequency which is independent of the frame rate", for the server
+	-- and for the players: https://create.roblox.com/docs/reference/engine/classes/RunService#BindToSimulation
+	-- Nobody mispredicts here: a step is never played again.
+	BindToSimulation = function(_, fn, often, priority)
+		needFunction(fn, "BindToSimulation")
+		if not realm.fixed then error("BindToSimulation needs Workspace.UseFixedSimulation, or Workspace.AuthorityMode = Server") end
+		if often ~= nil and (typeof(often) ~= "EnumItem" or often.EnumType ~= Enum.StepFrequency) then error("BindToSimulation needs an Enum.StepFrequency, got " .. describe(often, 1)) end
+		local steps = realm.steps
+		local link = steps:Connect(fn)
+		link.grid, link.every, link.priority = realm.grids[1], 60 // tonumber(string.sub((often or Enum.StepFrequency.Hz60).Name, 3)), priority or 2000
+		-- The lowest priority first, then the oldest.
+		table.remove(steps.list)
+		local i = #steps.list + 1
+		while i > 1 and steps.list[i - 1].priority > link.priority do i -= 1 end
+		table.insert(steps.list, i, link)
+		return link
+	end, IsResimulating = function() return false end,
+	-- The lowest priority is called first, then the oldest: https://create.roblox.com/docs/reference/engine/classes/RunService#BindToRenderStep
+	-- Only among the bound functions of this player: what is connected to RenderStepped keeps its place.
+	BindToRenderStep = function(self, name, priority, fn)
 		self:UnbindFromRenderStep(name)
 		here.steps = here.steps or {}
-		here.steps[name] = self.RenderStepped:Connect(fn)
+		local link = self.RenderStepped:Connect(fn)
+		here.steps[name], link.priority = link, tonumber(priority) or 2000
+		local list = link.list
+		for i, other in list do
+			if other.priority and other.ctx and other.ctx.who == here.who and other.priority > link.priority then
+				table.remove(list)
+				table.insert(list, i, link)
+				break
+			end
+		end
 	end,
 	UnbindFromRenderStep = function(_, name)
 		local link = here.steps and here.steps[name]
@@ -37,20 +86,64 @@ class("RunService", { events = "Heartbeat Stepped RenderStepped PreRender PreAni
 	end,
 } })
 frames = {}
+realm.steps = signal("Simulation") -- what BindToSimulation received
+local function onGrid(link, grid) return not realm.grids[2] or (link.grid or realm.gridOf(link.ctx and link.ctx.who)) == grid end
+-- When the next place of an image that matters to a script comes, and which one.
+function realm.nextImage()
+	local first, place = math.huge, 0
+	for _, grid in realm.grids do
+		local best, phase, rate = math.huge, 0, grid.rate
+		for _, stage in frames do
+			local soon = math.huge
+			if stage.phase == 1 then for _, data in realm.moving do if data.next < soon and realm.gridOf(data.side) == grid then soon = data.next end end end
+			for _, sig in stage.signals do for _, link in sig.list do if link.next < soon and onGrid(link, grid) then soon = link.next end end end
+			if soon == math.huge then continue end
+			local n = math.ceil(math.max(soon, clock) * rate - 1e-6)
+			local past = stage.phase < grid.phase or (stage.phase == grid.phase and not grid.before)
+			if n < grid.image or (n == grid.image and past) then n = grid.image + 1 end
+			if n < best then best, phase = n, stage.phase end
+		end
+		-- The server moves the free parts, between PreSimulation and PostSimulation. At the
+		-- first image, no time has passed yet.
+		if grid == realm.grids[1] and realm.restless() then
+			local n = math.max(math.ceil(clock * rate - 1e-6), 1)
+			if n < grid.image or (n == grid.image and grid.phase >= 3) then n = grid.image + 1 end
+			if n < best or (n == best and phase > 3) then best, phase = n, 3 end
+		end
+		-- At the same instant, the place that comes first in an image.
+		if best / rate < first or (best / rate == first and phase < place) then
+			first, place = best / rate, phase
+			realm.due, realm.place, realm.grid = best, phase, grid
+		end
+	end
+	return first, place
+end
 function pulse()
-	for _, sig in frames do
-		for _, link in table.clone(sig.list) do
-			if link.ctx and link.ctx.dead then link:Disconnect() end
-			if link.Connected and clock + 1e-9 >= link.next then
-				link.turns += 1
-				local dt = math.max(clock - link.last, 1 / 30)
-				link.last, link.next = clock, clock + pace(link.turns) - 1 / 60
-				if sig.frame == "Stepped" then run(link.ctx, link.fn, clock, dt) else run(link.ctx, link.fn, dt) end
+	local grid = realm.grid
+	grid.image, grid.phase, grid.before, realm.frame = realm.due, realm.place, false, nil
+	local half = 0.5 / grid.rate
+	if grid.phase == 1 then realm.glide(grid) end
+	for _, stage in frames do
+		if stage.phase ~= grid.phase then continue end
+		for _, sig in stage.signals do
+			if sig.frame == "PostSimulation" and grid == realm.grids[1] then realm.step() end
+			if #sig.list == 0 then continue end
+			for _, link in #sig.list == 1 and { sig.list[1] } or table.clone(sig.list) do
+				if link.ctx and link.ctx.dead then realm.unlink(link) end
+				if link.Connected and clock + 1e-9 >= link.next and onGrid(link, grid) then
+					link.turns += 1
+					local every = link.every or 1
+					local dt = math.max(clock - link.last, half * 2 * every)
+					link.last, link.next = clock, clock + math.min(math.max(pace(link.turns, grid.rate), every / grid.rate), math.max(0.5, every / grid.rate)) - half
+					if sig.frame == "Stepped" then realm.draw(link.ctx, link.fn, clock, dt) else realm.draw(link.ctx, link.fn, dt) end
+				end
 			end
 		end
 	end
+	if realm.drawn and grid.phase == 1 then realm.drawn() end
 end
 
+do
 local function lerp(a, b, t)
 	local form = typeof(a)
 	if form == "number" then return a + (b - a) * t end
@@ -58,45 +151,125 @@ local function lerp(a, b, t)
 	if form == "UDim" then return udim(a.Scale + (b.Scale - a.Scale) * t, a.Offset + (b.Offset - a.Offset) * t) end
 	return t < 1 and a or b
 end
+-- Tweens. The docs do not say where in an image they move: here at its beginning, so
+-- that the image shows them. `held`: which tween moves a property, for each computer.
+realm.moving = {}
+local held = setmetatable({}, { __mode = "k" })
+local function holders(item)
+	local own = held[item]
+	if not own then
+		own = {}
+		held[item] = own
+	end
+	own[side or 0] = own[side or 0] or {}
+	return own[side or 0]
+end
+-- It no longer moves: after its end, a pause, or another tween of the same property.
+local function rest(data, state)
+	data.take += 1
+	local i, mine = table.find(realm.moving, data), holders(data.item)
+	if i then table.remove(realm.moving, i) end
+	for key in data.goal do if mine[key] == data then mine[key] = nil end end
+	if state then put(data.tween, data, "PlaybackState", state) end
+end
+local function cancel(data)
+	rest(data, Enum.PlaybackState.Cancelled)
+	emit(data.tween, "Completed", Enum.PlaybackState.Cancelled)
+end
+-- "If two tweens attempt to modify the same property, the initial tween will be
+-- cancelled and overwritten by the most recent tween." A tween that still waits for
+-- its DelayTime modifies nothing yet: the docs do not say more.
+local function start(data, gone)
+	local item, mine, lost = data.item, holders(data.item), {}
+	data.begun, data.turns, data.next, data.side = clock - gone, 0, clock + 0.5 / realm.gridOf(side).rate, side
+	put(data.tween, data, "PlaybackState", Enum.PlaybackState.Playing)
+	for key in data.goal do
+		if mine[key] and not table.find(lost, mine[key]) then table.insert(lost, mine[key]) end
+	end
+	-- Two lost at once are told in the order in which they began.
+	table.sort(lost, function(a, b) return table.find(realm.moving, a) < table.find(realm.moving, b) end)
+	if gone == 0 then
+		data.from = {}
+		for key in data.goal do data.from[key] = item[key] end
+	end
+	table.insert(realm.moving, data)
+	realm.frame = nil
+	for _, other in lost do rest(other) end
+	for key in data.goal do mine[key] = data end
+	for _, other in lost do
+		put(other.tween, other, "PlaybackState", Enum.PlaybackState.Cancelled)
+		emit(other.tween, "Completed", Enum.PlaybackState.Cancelled)
+	end
+end
+-- Every image, as the loops of the scripts, and counted with them.
+local function stride(data)
+	data.turns += 1
+	return pace(data.turns, realm.gridOf(data.side).rate)
+end
+local function move(data)
+	local item, about, take = data.item, data.about, data.take
+	if item[1].locked then return rest(data) end
+	local long, count, gone = about.Time, about.RepeatCount, clock - data.begun
+	local turn = about.Reverses and long * 2 or long
+	local whole = count < 0 and math.huge or turn * (count + 1)
+	if turn <= 0 then whole = 0 end
+	local over, t = gone >= whole - 1e-6, nil
+	if over then t = about.Reverses and 0 or 1
+	else
+		local now = gone % turn
+		t = ease((now > long and now - long or now) / long, about.EasingStyle, about.EasingDirection)
+		if now > long then t = 1 - t end
+	end
+	for key, goal in data.goal do
+		item[key] = t == 1 and goal or t == 0 and data.from[key] or lerp(data.from[key], goal, t)
+		if data.take ~= take then return end -- a script that saw it stopped this tween
+	end
+	if over then
+		rest(data, Enum.PlaybackState.Completed)
+		return emit(data.tween, "Completed", Enum.PlaybackState.Completed)
+	end
+	data.next = clock + math.min(stride(data), whole - gone) - 0.5 / realm.gridOf(data.side).rate
+end
+function realm.glide(grid)
+	for _, data in table.clone(realm.moving) do
+		if realm.gridOf(data.side) ~= grid or clock + 1e-9 < data.next or not table.find(realm.moving, data) then continue end
+		side = data.side
+		if side and core(side).locked then rest(data)
+		else
+			realm.far = not side
+			local ok, reason = rawXpcall(move, explain, data)
+			realm.far = false
+			if not ok then rest(data) report(nil, reason) end
+		end
+		side = nil
+	end
+end
 class("Tween", { props = { PlaybackState = enumValue("PlaybackState", 0) }, open = "Instance TweenInfo", events = "Completed", methods = {
 	Play = function(tween)
+		if realm.orders() then return as(nil, tween.Play, tween) end
 		local data = tween[1]
+		local state = tween.PlaybackState
+		if state == Enum.PlaybackState.Playing or state == Enum.PlaybackState.Delayed then return end
 		data.take = (data.take or 0) + 1
-		local take, item, about = data.take, tween.Instance, tween.TweenInfo
-		local from = {}
-		for key in data.goal do from[key] = item[key] end
-		put(tween, data, "PlaybackState", Enum.PlaybackState.Playing)
-		-- Eight steps for the first way, then only the ends. A tween that never
-		-- stops rests after twenty turns.
-		local count = about.RepeatCount
-		local function leg(turn, back)
-			local steps = turn == 0 and not back and about.Time > 0 and 8 or 1
-			local function step(i)
-				if data.take ~= take or item[1].locked then return end
-				local t = ease(i / steps, about.EasingStyle, about.EasingDirection)
-				if back then t = 1 - t end
-				for key, goal in data.goal do item[key] = i == steps and (back and from[key] or goal) or lerp(from[key], goal, t) end
-				if i < steps then return later(about.Time / steps, step, i + 1) end
-				if about.Reverses and not back then return leg(turn, true) end
-				if count < 0 and turn >= 20 then return end
-				if count < 0 or turn < count then return leg(turn + 1, false) end
-				put(tween, data, "PlaybackState", Enum.PlaybackState.Completed)
-				emit(tween, "Completed", Enum.PlaybackState.Completed)
-			end
-			later(about.Time / steps, step, 1)
-		end
-		later(about.DelayTime, function() if data.take == take then leg(0, false) end end)
+		data.tween, data.item, data.about = tween, tween.Instance, tween.TweenInfo
+		if state == Enum.PlaybackState.Paused then return start(data, data.gone) end
+		if data.about.DelayTime <= 0 then return start(data, 0) end
+		local take = data.take
+		put(tween, data, "PlaybackState", Enum.PlaybackState.Delayed)
+		later(data.about.DelayTime, function() if data.take == take and not data.item[1].locked then start(data, 0) end end)
 	end,
 	Cancel = function(tween)
+		if realm.orders() then return as(nil, tween.Cancel, tween) end
+		local state = tween.PlaybackState
+		if state == Enum.PlaybackState.Playing or state == Enum.PlaybackState.Delayed or state == Enum.PlaybackState.Paused then cancel(tween[1]) end
+	end,
+	-- "You can only pause tweens that are Playing."
+	Pause = function(tween)
+		if realm.orders() then return as(nil, tween.Pause, tween) end
 		local data = tween[1]
 		if tween.PlaybackState ~= Enum.PlaybackState.Playing then return end
-		data.take += 1
-		put(tween, data, "PlaybackState", Enum.PlaybackState.Cancelled)
-		emit(tween, "Completed", Enum.PlaybackState.Cancelled)
-	end,
-	Pause = function(tween)
-		tween[1].take = (tween[1].take or 0) + 1
-		put(tween, tween[1], "PlaybackState", Enum.PlaybackState.Paused)
+		data.gone = clock - data.begun
+		rest(data, Enum.PlaybackState.Paused)
 	end,
 } })
 class("TweenService", { methods = {
@@ -112,25 +285,57 @@ class("TweenService", { methods = {
 		return tween
 	end,
 	GetValue = function(_, t, style, direction) return ease(t, style, direction) end,
+	-- "A critically damped spring." The page gives no formula: this is the usual one,
+	-- of Game Programming Gems 4, which takes the same values and never goes too far.
+	SmoothDamp = function(_, from, to, speed, smooth, most, dt)
+		local form = typeof(from)
+		if form == "CFrame" then error("TweenService:SmoothDamp of a CFrame is not in the simulator") end
+		if form ~= "number" and form ~= "Vector2" and form ~= "Vector3" then error("TweenService:SmoothDamp cannot move a " .. form) end
+		if typeof(to) ~= form or typeof(speed) ~= form then error("TweenService:SmoothDamp needs three values of one type, got " .. form .. ", " .. typeof(to) .. " and " .. typeof(speed)) end
+		if rawType(smooth) ~= "number" then error("TweenService:SmoothDamp needs a number for smoothTime, got " .. typeof(smooth)) end
+		dt, smooth = dt or 1 / realm.gridOf(side).rate, math.max(smooth, 0.0001)
+		if dt <= 0 then return from, speed end
+		local function size(v) return form == "number" and math.abs(v) or v.Magnitude end
+		local omega = 2 / smooth
+		local x = omega * dt
+		local rest = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+		local gap = from - to
+		local far, limit = size(gap), (most or math.huge) * smooth
+		if far > limit then gap *= limit / far end
+		local push = (speed + gap * omega) * dt
+		local now = from - gap + (gap + push) * rest
+		local past = form == "number" and (to - from) * (now - to) or form ~= "number" and (to - from):Dot(now - to)
+		if past > 0 then return to, to * 0 end
+		return now, (speed - push * omega) * rest
+	end,
 } })
-function tweenGui(item, goal, direction, style, seconds, done)
+end
+-- "It will not play if another tween is acting on the GuiObject and the override
+-- parameter is false."
+function tweenGui(item, goal, direction, style, seconds, over, done)
+	if not over then for _, other in realm.moving do if other.item == item and other.side == side then return false end end end
 	if typeof(style) == "string" then style = Enum.EasingStyle[style] end
 	if typeof(direction) == "string" then direction = Enum.EasingDirection[direction] end
 	local tween = service("TweenService"):Create(item, TweenInfo.new(seconds or 1, style, direction), goal)
-	if done then tween.Completed:Connect(done) end
+	if done then tween.Completed:Connect(function(state) done(state == Enum.PlaybackState.Completed and Enum.TweenStatus.Completed or Enum.TweenStatus.Canceled) end) end
 	tween:Play()
+	return true
 end
 class("Debris", { methods = { AddItem = function(_, item, seconds)
 	if not isInstance(item) then error("Debris:AddItem needs an Instance, got " .. typeof(item)) end
-	later(seconds or 10, destroy, item)
+	later(seconds or 10, function()
+		realm.far = not side
+		destroy(item)
+		realm.far = false
+	end)
 end } })
 class("CollectionService", { methods = {
 	AddTag = function(_, item, tag) base.AddTag(item, tag) end, RemoveTag = function(_, item, tag) base.RemoveTag(item, tag) end,
 	HasTag = function(_, item, tag) return base.HasTag(item, tag) end, GetTags = function(_, item) return base.GetTags(item) end,
-	GetTagged = function(_, tag) return table.clone(tagOf(tag).list) end,
+	GetTagged = function(_, tag) return realm.tagList(tag) end,
 	GetAllTags = function()
 		local out = {}
-		for tag, t in tagged do if #t.list > 0 then table.insert(out, tag) end end
+		for tag in tagged do if #realm.tagList(tag) > 0 then table.insert(out, tag) end end
 		table.sort(out)
 		return out
 	end,
@@ -175,35 +380,111 @@ class("BadgeService", { methods = {
 	GetBadgeInfoAsync = function(_, id) return { Name = "Badge " .. id, Description = "", IconImageId = 0, IsEnabled = true } end,
 } })
 
--- Data stores live in memory for one play. Values are copied, as online.
+-- Data stores live in memory for one play. Values are copied, as online. The
+-- limits are those of https://create.roblox.com/docs/cloud-services/data-stores/error-codes-and-limits
+local written = 0 -- length as JSON of what `stored` read last
 local function stored(v, path)
 	local form = typeof(v)
-	if form == "string" or form == "number" or form == "boolean" or form == "nil" then return v end
+	if form == "string" then
+		if find(v, "[\128-\255]") and not utf8.len(v) then error("a data store keeps UTF-8 text only (" .. path .. ")") end
+		written += #v + 2
+		if find(v, "[%c\"\\]") then written += select(2, string.gsub(v, "[%c\"\\]", "")) end
+		return v
+	end
+	if form == "number" then written += #rawTostring(v) return v end
+	if form == "boolean" or form == "nil" then written += 5 return v end
 	if form ~= "table" then error("a data store cannot keep a " .. form .. " (" .. path .. ")") end
 	local out, count = {}, 0
+	-- "Numeric keys are translated into strings if the length of the table is 0":
+	-- https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#serialization
+	local bare = #v == 0
 	for key, item in v do
 		if rawType(key) ~= "string" and rawType(key) ~= "number" then error("a data store cannot keep a table with a " .. typeof(key) .. " key (" .. path .. ")") end
 		count += 1
-		out[key] = stored(item, path .. "." .. key)
+		written += rawType(key) == "string" and #key + 4 or 1
+		out[bare and rawTostring(key) or key] = stored(item, path .. "." .. key)
 	end
 	if #v > 0 and #v ~= count then error("a data store cannot keep a table that mixes a list and names (" .. path .. ")") end
 	return out
 end
-local stores = {}
+realm.down = __cluster and __cluster.down or {}
+-- The same for the memory stores and the trips: a copy, and its length as JSON.
+function realm.stored(v, path)
+	written = 0
+	local out = stored(v, path)
+	return out, written
+end
+local stores = __cluster and __cluster.stores or {}
+realm.stores = stores -- for `past` in existing_live.blood, and `save` in existing_play.blood
 -- Each call goes through here: the play can make the next ones slow or failing.
 local function reach()
-	local data = service("DataStoreService")[1]
+	local data = realm.down
 	if data.slow and data.slow > 0 then pause(data.slow) end
 	if data.fail and data.fail > 0 then
 		data.fail -= 1
 		error("502: the data store does not answer (asked by the play)")
 	end
 end
+-- Requests per minute of one server, for each kind: a start, then more per player.
+local budgets = { StandardRead = { 60, 40 }, StandardWrite = { 60, 40 }, StandardRemove = { 60, 40 }, StandardList = { 5, 2 },
+	OrderedRead = { 60, 40 }, OrderedWrite = { 30, 5 }, OrderedRemove = { 30, 5 }, OrderedList = { 5, 2 } }
+local olderKinds = { GetAsync = "StandardRead", SetIncrementAsync = "StandardWrite", UpdateAsync = "StandardWrite", GetSortedAsync = "OrderedList", SetIncrementSortedAsync = "OrderedWrite", ListAsync = "StandardList" }
+-- What is left of a kind now. It comes back little by little, up to one minute of it.
+local function left(name)
+	local b = budgets[name]
+	local most = b[1] + b[2] * #players:GetPlayers()
+	b.left = math.min(most, (b.left or most) + (clock - (b.at or clock)) * most / 60)
+	b.at = clock
+	return b, most
+end
+-- One request. Above the limit it waits its turn; the one after 30 that wait is refused.
+local function spend(name)
+	local b, most = left(name)
+	if b.left <= -30 then error(name .. "GameServerThrottled: " .. name .. " request was throttled by game server limits or the request queue was full.") end
+	b.left -= 1
+	if b.left < 0 then
+		if not b.told then
+			b.told = true
+			log("warn: more than " .. most .. " " .. name .. " requests to the data stores in a minute: the next ones wait")
+		end
+		pause(-b.left * 60 / most)
+	end
+end
+-- Kilobytes of one key in the last minute: 4 MB written, 25 MB read.
+local function through(use, size, most)
+	while use[1] and use[1][1] <= clock - 60 do table.remove(use, 1) end
+	local sum = math.ceil(size / 1024)
+	for _, one in use do sum += one[2] end
+	if sum > most then error("KeyThrottled: The request rate exceeds the allowed maximum for the key.") end
+	table.insert(use, { clock, math.ceil(size / 1024) })
+end
 local function store(kindName, name, scope)
+	if side then error("a player cannot reach the data stores: only a script of the server can") end
 	if rawType(name) ~= "string" or name == "" then error("a data store needs a name") end
 	local id = kindName .. "/" .. name .. "/" .. (scope or "global")
-	local data = stores[id] or {}
-	stores[id] = data
+	if #name > 50 then error("a data store name has 1 to 50 characters") end
+	if scope and #scope > 50 then error("the scope of a data store has 50 characters at most") end
+	stores[id] = stores[id] or { data = {}, size = {}, puts = {}, gets = {} }
+	local data, size, puts, gets = stores[id].data, stores[id].size, stores[id].puts, stores[id].gets
+	local group = kindName == "ordered" and "Ordered" or "Standard"
+	local function took(k)
+		if not size[k] then return end
+		gets[k] = gets[k] or {}
+		through(gets[k], size[k], 25 * 1024)
+	end
+	-- Ready to be kept, or an error.
+	local function ready(k, v)
+		written = 0
+		v = stored(v, k)
+		if written > 4194304 then error("105: Serialized value exceeds 4194304 limit. (" .. k .. ": " .. written .. " characters)") end
+		if kindName == "ordered" and (rawType(v) ~= "number" or v % 1 ~= 0) then error("an OrderedDataStore keeps whole numbers only, got " .. describe(v, 1)) end
+		return v, written
+	end
+	local function keep(k, v, n)
+		puts[k] = puts[k] or {}
+		through(puts[k], n, 4 * 1024)
+		data[k], size[k] = v, n
+	end
 	local function key(v)
 		if rawType(v) ~= "string" and rawType(v) ~= "number" then error("a data store key must be text, got " .. typeof(v)) end
 		if #rawTostring(v) == 0 or #rawTostring(v) > 50 then error("a data store key has 1 to 50 characters") end
@@ -212,39 +493,48 @@ local function store(kindName, name, scope)
 	local about = object("DataStoreKeyInfo", { Version = "1", CreatedTime = BEGIN, UpdatedTime = BEGIN, GetUserIds = function() return {} end, GetMetadata = function() return {} end })
 	local self = {
 		Name = name,
-		GetAsync = function(_, k) k = key(k) reach() local v = data[k] return stored(v, "value"), v ~= nil and about or nil end,
+		GetAsync = function(_, k) k = key(k) spend(group .. "Read") reach() took(k) local v = data[k] return stored(v, "value"), v ~= nil and about or nil end,
 		SetAsync = function(_, k, v)
 			if v == nil then error("SetAsync needs a value") end
 			k = key(k)
-			v = stored(v, k)
+			local n
+			v, n = ready(k, v)
+			spend(group .. "Write")
 			reach()
-			data[k] = v
+			keep(k, v, n)
 			return "1"
 		end,
 		UpdateAsync = function(_, k, fn)
 			k = key(k)
+			spend(group .. "Read")
+			spend(group .. "Write")
 			reach()
+			took(k)
 			local v = fn(stored(data[k], k), data[k] ~= nil and about or nil)
 			if v == nil then return nil end
-			data[k] = stored(v, k)
+			keep(k, ready(k, v))
 			return stored(v, k), about
 		end,
 		IncrementAsync = function(_, k, n)
 			k = key(k)
+			spend(group .. "Write")
 			reach()
-			data[k] = (data[k] or 0) + (n or 1)
+			keep(k, ready(k, (data[k] or 0) + (n or 1)))
 			return data[k], about
 		end,
 		RemoveAsync = function(_, k)
 			k = key(k)
+			spend(group .. "Remove")
 			reach()
 			local old = data[k]
-			data[k] = nil
+			data[k], size[k] = nil, nil
 			return old, about
 		end,
 	}
 	if kindName == "ordered" then
 		self.GetSortedAsync = function(_, up, size, low, high)
+			if rawType(size) ~= "number" or size < 1 or size > 100 then error("GetSortedAsync gives pages of 1 to 100 entries") end
+			spend("OrderedList")
 			reach()
 			local rows = {}
 			for k, v in data do if (not low or v >= low) and (not high or v <= high) then table.insert(rows, { key = k, value = v }) end end
@@ -255,7 +545,7 @@ local function store(kindName, name, scope)
 			local from = 1
 			return object("DataStorePages", {
 				GetCurrentPage = function() return table.move(rows, from, math.min(#rows, from + size - 1), 1, {}) end,
-				AdvanceToNextPageAsync = function(pages) reach() from += size pages.IsFinished = from + size > #rows end,
+				AdvanceToNextPageAsync = function(pages) spend("OrderedList") reach() from += size pages.IsFinished = from + size > #rows end,
 				IsFinished = size >= #rows,
 			})
 		end
@@ -264,7 +554,11 @@ local function store(kindName, name, scope)
 end
 class("DataStoreService", { methods = {
 	GetDataStore = function(_, name, scope) return store("plain", name, scope) end, GetOrderedDataStore = function(_, name, scope) return store("ordered", name, scope) end,
-	GetGlobalDataStore = function() return store("plain", "GlobalDataStore") end, GetRequestBudgetForRequestType = function() return 100 end,
+	GetGlobalDataStore = function() return store("plain", "GlobalDataStore") end, GetRequestBudgetForRequestType = function(_, form)
+		if typeof(form) ~= "EnumItem" then error("GetRequestBudgetForRequestType needs an Enum.DataStoreRequestType, got " .. typeof(form)) end
+		local name = budgets[form.Name] and form.Name or olderKinds[form.Name]
+		return name and math.max(0, floor((left(name)).left)) or 0
+	end,
 } })
 
 local escapes = { ["\""] = "\\\"", ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t", ["\b"] = "\\b", ["\f"] = "\\f" }
@@ -375,7 +669,7 @@ class("HttpService", { props = { HttpEnabled = false }, methods = {
 		return parseJson(v)
 	end,
 	GenerateGUID = function(_, wrap)
-		serial += 1
+		if __cluster then __cluster.serial += 1 serial = __cluster.serial else serial += 1 end
 		local id = string.format("00000000-0000-4000-8000-%012X", serial)
 		return wrap == false and id or "{" .. id .. "}"
 	end,
@@ -396,7 +690,7 @@ class("UserInputService", { props = { KeyboardEnabled = true, MouseEnabled = tru
 		IsKeyDown = function(_, key) return keysOf(here and here.who or 0)[typeof(key) == "EnumItem" and key.Name or key] or false end,
 		IsMouseButtonPressed = function(_, button) return keysOf(here and here.who or 0)[button.Name] or false end,
 		GetMouseLocation = function()
-			local at = here and here.who and here.who[1].mouseAt
+			local at = here and here.who and core(here.who).mouseAt
 			return at and vec2(at[1], at[2]) or vec2(640, 360)
 		end, GetMouseDelta = function() return vec2() end, GetLastInputType = function() return Enum.UserInputType.Keyboard end, GetFocusedTextBox = function() return nil end,
 		GetKeysPressed = function() return {} end, GetMouseButtonsPressed = function() return {} end, GetConnectedGamepads = function() return {} end, GetGamepadConnected = function() return false end, IsGamepadButtonDown = function() return false end,
@@ -443,6 +737,9 @@ function press(who, name, begun)
 	end
 	deliver(event(service("UserInputService")[1], begun and "InputBegan" or "InputEnded"), who, input, taken)
 	if begun and name == "Space" then deliver(event(service("UserInputService")[1], "JumpRequest"), who) end
+	-- The scripts that Roblox gives to a player jump on this key, unless the game took it.
+	local human = begun and name == "Space" and not taken and who.Character and who.Character:FindFirstChildOfClass("Humanoid")
+	if human then as(nil, realm.jumps, human) end
 	local mouse = who:GetMouse()
 	if isButton then emit(mouse, "Button" .. string.sub(name, 12) .. (begun and "Down" or "Up")) else emit(mouse, begun and "KeyDown" or "KeyUp", string.lower(name)) end
 end
@@ -450,8 +747,8 @@ end
 class("SoundService", { props = { AmbientReverb = Enum.ReverbType.NoReverb, DistanceFactor = 3.33, DopplerScale = 1, RolloffScale = 1, RespectFilteringEnabled = true },
 	methods = { PlayLocalSound = function(_, sound) sound:Play() end, SetListener = noop, GetListener = function() return nil end } })
 local function clockText(h) return string.format("%02d:%02d:%02d", floor(h), floor(h * 60 % 60), floor(h * 3600 % 60 + 0.5) % 60) end
-class("Lighting", { props = { ClockTime = 14, Brightness = 2, Ambient = rgb(0.27, 0.27, 0.27), OutdoorAmbient = rgb(0.5, 0.5, 0.5), FogColor = rgb(0.75, 0.75, 0.75), FogStart = 0, FogEnd = 100000, GlobalShadows = true, ExposureCompensation = 0,
-	ColorShift_Top = rgb(), ColorShift_Bottom = rgb(), EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1, GeographicLatitude = 41.733, ShadowSoftness = 0.2 },
+class("Lighting", { props = { ClockTime = 14, Brightness = 1.9812492, Ambient = rgb(0.5, 0.5, 0.5), OutdoorAmbient = rgb(0.5, 0.5, 0.5), FogColor = rgb(0.75, 0.75, 0.75), FogStart = 0, FogEnd = 100000, GlobalShadows = false, ExposureCompensation = 0,
+	ColorShift_Top = rgb(), ColorShift_Bottom = rgb(), EnvironmentDiffuseScale = 0, EnvironmentSpecularScale = 0, GeographicLatitude = 41.7333, ShadowSoftness = 0.5 },
 	get = { TimeOfDay = function(item) return clockText(item.ClockTime) end },
 	set = {
 		ClockTime = function(item, data, v) put(item, data, "ClockTime", coerce(item, "ClockTime", v, 0) % 24) changed(item, data, "TimeOfDay") emit(item, "LightingChanged", true) end,
@@ -490,7 +787,18 @@ class("PathfindingService", { methods = { CreatePath = function() return make("P
 	path:ComputeAsync(from, to)
 	return path
 end } })
-class("PhysicsService", { methods = { RegisterCollisionGroup = noop, CreateCollisionGroup = function() return 1 end, UnregisterCollisionGroup = noop, CollisionGroupSetCollidable = noop, CollisionGroupsAreCollidable = function() return true end,
+-- "Creating, deleting, and modifying collision relationships between collision groups is
+-- limited to server-side Scripts": https://create.roblox.com/docs/reference/engine/classes/PhysicsService
+function realm.ofServer(name) if side then error(name .. " can only be called from the server") end end
+class("PhysicsService", { methods = { RegisterCollisionGroup = function() realm.ofServer("RegisterCollisionGroup") end, CreateCollisionGroup = function() realm.ofServer("CreateCollisionGroup") return 1 end, UnregisterCollisionGroup = function() realm.ofServer("UnregisterCollisionGroup") end,
+	CollisionGroupSetCollidable = function(_, a, b, meet)
+		realm.ofServer("CollisionGroupSetCollidable")
+		for _, way in { { a, b }, { b, a } } do
+			realm.parted[way[1]] = realm.parted[way[1]] or {}
+			realm.parted[way[1]][way[2]] = not meet or nil
+		end
+	end,
+	CollisionGroupsAreCollidable = function(_, a, b) return not (realm.parted[a] and realm.parted[a][b]) end,
 	SetPartCollisionGroup = function(_, item, name) item.CollisionGroup = name end, IsCollisionGroupRegistered = function() return true end, GetRegisteredCollisionGroups = function() return {} end } })
 class("StarterGui", { props = { ShowDevelopmentGui = true, ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor }, methods = {
 	SetCore = function(_, name, v) if name == "SendNotification" or name == "ChatMakeSystemMessage" then log("notice " .. rawTostring(v.Title or "") .. " " .. rawTostring(v.Text or "")) end end,
@@ -500,7 +808,7 @@ class("StarterPlayer", { props = { CharacterWalkSpeed = 16, CharacterJumpPower =
 class("ContentProvider", { props = { RequestQueueSize = 0, BaseUrl = "" }, methods = { PreloadAsync = function(_, list, fn)
 	if fn then for _, item in list do fn(rawTostring(item), Enum.AssetFetchStatus.Success) end end
 end } })
-class("GuiService", { props = { MenuIsOpen = false, AutoSelectGuiEnabled = true, GuiNavigationEnabled = true }, open = "SelectedObject", events = "MenuOpened MenuClosed", methods = {
+class("GuiService", { props = { MenuIsOpen = false, ReducedMotionEnabled = false, PreferredTransparency = 1, PreferredTextSize = Enum.PreferredTextSize.Medium, AutoSelectGuiEnabled = true, GuiNavigationEnabled = true }, open = "SelectedObject", events = "MenuOpened MenuClosed", methods = {
 	GetGuiInset = function() return vec2(0, 58), vec2() end, IsTenFootInterface = function() return false end, OpenBrowserWindow = noop } })
 class("TextService", { methods = {
 	GetTextSize = function(_, value, size, _, frame) return vec2(math.min(#value * size * 0.5, frame.X), size * math.max(1, math.ceil(#value * size * 0.5 / math.max(frame.X, 1)))) end,
@@ -513,11 +821,8 @@ class("Chat", { props = { LoadDefaultChat = true, BubbleChatEnabled = false }, e
 	Chat = function(_, _, value) log("chat " .. rawTostring(value)) end, FilterStringForBroadcast = function(_, value) return value end, FilterStringAsync = function(_, value) return value end,
 	CanUserChatAsync = function() return true end } })
 class("TextChatService", { props = { ChatVersion = Enum.ChatVersion.TextChatService, CreateDefaultTextChannels = true, CreateDefaultCommands = true }, events = "MessageReceived SendingMessage" })
+class("TextChatCommand", { props = { PrimaryAlias = "", SecondaryAlias = "", Enabled = true, DeliverMessage = false, AutocompleteVisible = true }, events = "Triggered" })
 class("TextChannel", { events = "MessageReceived ShouldDeliverCallback", methods = { DisplaySystemMessage = function(_, value) log("chat " .. rawTostring(value)) end, SendAsync = function(_, value) log("chat " .. rawTostring(value)) end } })
-class("TeleportService", { events = "TeleportInitFailed LocalPlayerArrivedFromTeleport", methods = {
-	Teleport = function(_, id, who) log("teleport " .. (who and who.Name or here and here.who and here.who.Name or "") .. " " .. id) end,
-	TeleportAsync = function(_, id, list) for _, who in list do log("teleport " .. who.Name .. " " .. id) end end,
-	TeleportToPlaceInstance = function(_, id, _, who) log("teleport " .. who.Name .. " " .. id) end, GetLocalPlayerTeleportData = function() return nil end, SetTeleportGui = noop, GetArrivingTeleportGui = function() return nil end } })
 class("GroupService", { methods = { GetGroupsAsync = function() return {} end } })
 class("PolicyService", { methods = { GetPolicyInfoForPlayerAsync = function(self, who)
 	needPlayer(who, "GetPolicyInfoForPlayerAsync")
@@ -525,11 +830,98 @@ class("PolicyService", { methods = { GetPolicyInfoForPlayerAsync = function(self
 	for rule, value in self[1].rules and self[1].rules[who.Name] or {} do info[rule] = value end
 	return info
 end } })
-class("LocalizationService", { props = { RobloxLocaleId = "en-us", SystemLocaleId = "en-us" }, methods = { GetCountryRegionForPlayerAsync = function() return "US" end } })
+class("SocialService", { events = "GameInvitePromptClosed", methods = {
+	CanSendGameInviteAsync = function(_, who) needPlayer(who, "CanSendGameInviteAsync") return true end,
+	PromptGameInvite = function(_, who) needPlayer(who, "PromptGameInvite") log("invite " .. who.Name) end } })
+-- No table of translations here: a translator has the language of the account it was asked for, and gives each text back.
+class("Translator", { props = { LocaleId = "en-us" }, methods = {
+	Translate = function(_, _, value) return value end, FormatByKey = function(_, key) error("FormatByKey: no LocalizationTable has the key " .. describe(key, 1)) end } })
+local function translator(_, who)
+	local locale = if typeof(who) == "string" then who else nil
+	if who ~= nil and not locale then needPlayer(who, "a translator") locale = who.LocaleId end
+	local item = make("Translator")
+	if locale then item[1].props.LocaleId = locale end
+	return item
+end
+class("LocalizationService", { props = { RobloxLocaleId = "en-us", SystemLocaleId = "en-us" }, methods = { GetCountryRegionForPlayerAsync = function() return "US" end,
+	GetTranslatorForPlayerAsync = translator, GetTranslatorForLocaleAsync = translator, GetTranslatorForPlayer = translator } })
+-- Nobody feels it here.
+official.makes.HapticEffect = true
+class("HapticEffect", { props = { Type = Enum.HapticEffectType.UINotification, Looped = false, Position = zero, Radius = 3 }, events = "Ended", methods = { Play = noop, Stop = noop, SetWaveformKeys = noop } })
 local topics = {}
+function realm.message(name, v, sent) if topics[name] then later(0, fire, topics[name], { Data = stored(v, "message"), Sent = sent }) end end
 class("MessagingService", { methods = {
 	SubscribeAsync = function(_, name, fn) topics[name] = topics[name] or signal() return topics[name]:Connect(fn) end,
-	PublishAsync = function(_, name, v) if topics[name] then later(0, fire, topics[name], { Data = stored(v, "message"), Sent = BEGIN + clock }) end end } })
+	PublishAsync = function(_, name, v)
+		if __cluster then __cluster.publish(name, stored(v, "message"), BEGIN + realm.shift + clock) else realm.message(name, v, BEGIN + realm.shift + clock) end
+	end } })
+-- The values that the owner changes online: `config` of a play writes them. A snapshot
+-- stays as it is until Refresh. Without an answer, the last values known, or an error.
+-- https://create.roblox.com/docs/production/configs
+;(function() -- its own function: this block is at the 200 locals of Luau
+local configs = { now = {}, known = nil, trial = {}, off = false, shots = setmetatable({}, { __mode = "k" }), order = 0 }
+local function configOf() local out = table.clone(configs.known or {}) for key, v in configs.trial do out[key] = v end return out end
+local function configTell()
+	if not configs.off and configs.known then configs.known = table.clone(configs.now) end
+	local all = {}
+	for shot in configs.shots do table.insert(all, shot) end
+	table.sort(all, function(a, b) return configs.shots[a] < configs.shots[b] end)
+	for _, shot in all do
+		local fresh, old, other = configOf(), shot[1].config, false
+		for key, v in fresh do if encode(v, 0) ~= encode(old[key], 0) then other = true end end
+		for key in old do if fresh[key] == nil then other = true end end
+		shot[1].props.Outdated = other
+		if other then later(0, emit, shot, "UpdateAvailable") end
+	end
+end
+function realm.config(key, v, how)
+	if how == "off" then configs.off = true return end
+	if how == "on" then configs.off = false else configs.now[key] = v end
+	configTell()
+end
+local function configShot(name)
+	realm.ofServer(name)
+	-- It waits on Roblox too: what the play wrote at the start is there.
+	task.wait(0.1)
+	if not configs.known then
+		if configs.off then error(name .. ": the configuration failed to load") end
+		configs.known = table.clone(configs.now)
+	end
+	local shot = make("ConfigSnapshot")
+	configs.order += 1
+	configs.shots[shot] = configs.order
+	shot[1].config, shot[1].changes = configOf(), {}
+	return shot
+end
+local function configKey(key, name) if rawType(key) ~= "string" then error(name .. " needs the name of a config, got " .. typeof(key)) end end
+class("ConfigService", { methods = {
+	GetConfigAsync = function() return configShot("GetConfigAsync") end,
+	GetConfigForPlayerAsync = function(_, who) needPlayer(who, "GetConfigForPlayerAsync") return configShot("GetConfigForPlayerAsync") end,
+	SetTestingValue = function(_, key, v) realm.ofServer("SetTestingValue") configKey(key, "SetTestingValue") configs.trial[key] = v configTell() end,
+	ClearTestingValue = function(_, key) realm.ofServer("ClearTestingValue") configKey(key, "ClearTestingValue") configs.trial[key] = nil configTell() end,
+} })
+class("ConfigSnapshot", { props = { Outdated = false, Error = Enum.ConfigSnapshotErrorState.None }, events = "UpdateAvailable", methods = {
+	GetValue = function(shot, key)
+		configKey(key, "GetValue")
+		local v = shot[1].config[key]
+		return rawType(v) == "table" and table.clone(v) or v
+	end,
+	GetValueChangedSignal = function(shot, key)
+		configKey(key, "GetValueChangedSignal")
+		shot[1].changes[key] = shot[1].changes[key] or signal()
+		return shot[1].changes[key]
+	end,
+	Refresh = function(shot)
+		local old = shot[1].config
+		shot[1].config = configOf()
+		shot[1].props.Outdated = false
+		for key, event in shot[1].changes do
+			local v = shot[1].config[key]
+			if encode(v, 0) ~= encode(old[key], 0) then later(0, fire, event, v) end
+		end
+	end,
+} })
+end)()
 class("ProximityPromptService", { props = { Enabled = true, MaxPromptsVisible = 16 }, events = "PromptTriggered PromptTriggerEnded PromptShown PromptHidden PromptButtonHoldBegan PromptButtonHoldEnded" })
 class("LogService", { events = "MessageOut", methods = { GetLogHistory = function() return {} end } })
 class("ScriptContext", { events = "Error" })
@@ -540,7 +932,7 @@ local dateMeta = kind("DateTime", {
 	ToUniversalTime = function(d) local c = calendar(d.UnixTimestamp) return { Year = c.year, Month = c.month, Day = c.day, Hour = c.hour, Minute = c.min, Second = c.sec, Millisecond = 0 } end,
 })
 local function dateOf(t) return freeze(setmetatable({ UnixTimestamp = floor(t), UnixTimestampMillis = floor(t * 1000) }, dateMeta)) end
-DateTime = freeze({ now = function() return dateOf(BEGIN + clock) end, fromUnixTimestamp = dateOf, fromUnixTimestampMillis = function(t) return dateOf(t / 1000) end,
+DateTime = freeze({ now = function() return dateOf(BEGIN + realm.shift + clock) end, fromUnixTimestamp = dateOf, fromUnixTimestampMillis = function(t) return dateOf(t / 1000) end,
 	fromUniversalTime = function(y, m, d, h, min, s) return dateOf(epoch({ year = y or 1970, month = m or 1, day = d or 1, hour = h or 0, min = min, sec = s })) end })
 -- Once the tree of the game is read: the services and objects it does not hold.
 function __furnish()
@@ -555,7 +947,23 @@ function __furnish()
 	end
 	if not workspaceItem:FindFirstChildOfClass("Terrain") then make("Terrain", nil, workspaceItem) end
 	workspaceItem.CurrentCamera = workspaceItem:FindFirstChildOfClass("Camera") or make("Camera", "Camera", workspaceItem)
-	for _, name in { "PreRender", "RenderStepped", "PreAnimation", "Stepped", "PreSimulation", "Heartbeat", "PostSimulation" } do table.insert(frames, services.RunService[name]) end
+	realm.eye0 = workspaceItem.CurrentCamera
+	realm.eyeAt0 = table.clone(dataOf(realm.eye0).props)
+	-- "Setting this automatically sets the following five", SignalBehavior and UseFixedSimulation
+	-- among them: https://create.roblox.com/docs/projects/server-authority#setup
+	local space = dataOf(workspaceItem)
+	if workspaceItem.AuthorityMode == Enum.AuthorityMode.Server then
+		space.props.SignalBehavior, space.props.UseFixedSimulation = Enum.SignalBehavior.Deferred, Enum.RolloutState.Enabled
+		log("warn: AuthorityMode = Server: the events are deferred, as in Roblox. The simulator does not play the prediction of the players")
+	end
+	realm.fixed = workspaceItem.UseFixedSimulation == Enum.RolloutState.Enabled
+	realm.deferred = workspaceItem.SignalBehavior == Enum.SignalBehavior.Deferred
+	for phase, names in { { "PreRender", "RenderStepped" }, false, { "PreAnimation", "Stepped", "PreSimulation", "Simulation", "PostSimulation" }, false, { "Heartbeat" } } do
+		if not names then continue end
+		local signals = {}
+		for i, name in names do signals[i] = name == "Simulation" and realm.steps or services.RunService[name] end
+		table.insert(frames, { phase = phase, signals = signals })
+	end
 end
 end
 "##

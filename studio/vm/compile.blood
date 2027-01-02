@@ -1,0 +1,1323 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Tree to instructions. It follows the official compiler (Compiler.cpp) where a
+//! program can see the difference: the order of the work, the moment when a
+//! variable is read, the lines of the errors, the shape of the tables.
+namespace vm
+
+/// The function being compiled.
+priv struct Body {
+    code: Vec<Ins>, lines: Vec<u32>, line: u32
+    top: u64, size: u64, locals: Vec<u32>, ups: Vec<u32>
+    breaks: Vec<u64>, nexts: Vec<u64>, loops: Vec<LoopAt>
+    depth: u32, named: Vec<Named>
+}
+
+/// Where the jumps of a loop start, in `breaks` and `nexts`. `first` is the
+/// line of its first `continue`.
+@derive(Copy)
+priv struct LoopAt { breaks: u64, nexts: u64, first: u64 }
+
+priv struct Comp {
+    r: Resolver, p: Prog, b: Body
+    known: Vec<u8>, value: Vec<V>
+    numbers: Map<u64, u32>, strings: Map<u32, u32>, others: Map<u64, u32>
+    // The functions already compiled: their prototype, and what they keep.
+    proto: Vec<u32>, keeps: Vec<Vec<u32>>
+}
+
+/// A value to read: a register, or the cell that it holds.
+@derive(Copy)
+priv struct Opnd { reg: u64, cell: bool }
+
+@derive(Copy)
+priv enum Place { Reg { reg: u64, cell: bool }, Held { up: u64 }, Global { k: i32 }, Named { o: Opnd, k: i32 }, Numbered { o: Opnd, n: u64 }, Keyed { o: Opnd, key: Opnd } }
+
+@derive(Copy)
+priv struct Target { at: Place, line: u32 }
+
+priv fn new_body(depth: u32) -> Body { Body { code: [], lines: [], line: 0, top: 0, size: 0, locals: [], ups: [], breaks: [], nexts: [], loops: [], depth, named: [] } }
+
+priv fn compile(mut vm: Vm, t: convert.Tree) -> Prog needs { Libm } fails { Stop } {
+    let r = resolve(mut vm, t)
+    if r.broken is .Some(stop) { fail Stop { line: stop.line, why: stop.why.clone() } }
+    let n = t.nodes.len()
+    let c = Comp { r: move r, p: Prog { code: [], lines: [], ks: [], protos: [] }, b: new_body(0), known: Vec.filled<u8>(n, 0u8), value: Vec.filled<V>(n, V.Nil), numbers: Map.new<u64, u32>(), strings: Map.new<u32, u32>(), others: Map.new<u64, u32>(), proto: Vec.filled<u32>(n, NONE), keeps: [] }
+    c.p.protos.push(Proto { start: 0, kb: 0, params: 0, size: 0, vararg: true, caps: [] })
+    c.keeps.push([])
+    c.b.line = 1
+    if vm.meter.on || vm.halts.on { vm.meter.open.push(0); vm.meter.known.push(Known { label: "", line: 0, around: NONE }) }
+    compile_block_body(mut c, mut vm, t, t.root)?
+    end_body(mut c, mut vm, t, 0, t.root)
+    let Comp { p, .. } = move c
+    vm.shared = Vec.filled<u32>(p.protos.len(), NONE)
+    p
+}
+
+priv fn end_body(mut c: Comp, mut vm: Vm, t: convert.Tree, proto: u32, block: u64) {
+    if !ends_early(t, block) { emit(mut c, .Return, 0, 1, 0, 0) }
+    if vm.meter.on { with_tallies(mut vm.meter, proto, mut c.b.code, mut c.b.lines); vm.meter.open.truncate(vm.meter.open.len() - 1) }
+    if vm.halts.on { keep_names(mut c, mut vm, proto); vm.meter.open.truncate(vm.meter.open.len() - 1) }
+    let at = proto.to_u64()
+    c.p.protos[at].start = c.p.code.len().to_u32()
+    c.p.protos[at].size = std.num.max(c.b.size, 1).to_u32()
+    for i in c.b.code { c.p.code.push(i) }
+    for l in c.b.lines { c.p.lines.push(l) }
+}
+
+// ---- Small tools ----
+
+priv fn emit(mut c: Comp, op: Op, a: u64, b: u64, d: u64, jump: i32) {
+    c.b.code.push(Ins { op, a: a.to_u8(), b: b.to_u8(), c: d.to_u8(), d: jump })
+    c.b.lines.push(c.b.line)
+}
+
+/// The instruction just written, to give its jump later.
+priv fn here_now(c: Comp) -> u64 { c.b.code.len() }
+priv fn last(c: Comp) -> u64 { c.b.code.len() - 1 }
+priv fn patch(mut c: Comp, at: u64, to: u64) { c.b.code[at].d = (to.to_i64() - at.to_i64() - 1).to_i32() }
+priv fn patch_all(mut c: Comp, jumps: Vec<u64>, to: u64) { for at in jumps { patch(mut c, at, to) } }
+
+priv fn take(mut c: Comp, count: u64) -> u64 fails { Stop } {
+    let at = c.b.top
+    if at + count > 255 { fail Stop { line: c.b.line.to_u64(), why: "Out of registers when trying to allocate $count registers: exceeded limit 255" } }
+    c.b.top += count
+    if c.b.top > c.b.size { c.b.size = c.b.top }
+    at
+}
+
+priv fn k_value(mut c: Comp, v: V) -> i32 {
+    let next = c.p.ks.len().to_u32()
+    match v {
+        .Num(n) => { if c.numbers.lookup(n.to_bits()) is .Some(k) { return k.to_i32() }; c.numbers.insert(n.to_bits(), next) },
+        .Str { id, .. } => { if c.strings.lookup(id) is .Some(k) { return k.to_i32() }; c.strings.insert(id, next) },
+        _ => {
+            let key: u64 = match v { .Nil => 0, .Bool(b) => if b { 1 } else { 2 }, .Fun(id) => 4294967296 + id.to_u64(), .Tab(id) => 8589934592 + id.to_u64(), _ => 3 }
+            if c.others.lookup(key) is .Some(k) { return k.to_i32() }
+            c.others.insert(key, next)
+        }
+    }
+    c.p.ks.push(v)
+    next.to_i32()
+}
+
+priv fn begin_line(t: convert.Tree, id: u64) -> u32 {
+    let at = id
+    // A Cast without text is `f<<T>>`: its line is where it ends.
+    while t.nodes[at].kind is .Field | .Index | .Method | .Call || t.nodes[at].kind == .Cast && t.nodes[at].text.is_empty() { at = t.nodes[at].kids[0] }
+    t.nodes[at].line.to_u32()
+}
+
+/// The line where an expression ends, as far as the tree says.
+priv fn end_line(t: convert.Tree, id: u64) -> u32 {
+    let node = t.nodes[id]
+    let most = node.line.to_u32()
+    if node.kind == .Func || node.kind == .Name || node.kind == .Field { return most }
+    if node.kind is .Call | .Method | .Paren && !node.note.is_empty() { return std.num.parse_u32(node.note) ?? most }
+    for kid in node.kids { most = std.num.max(most, end_line(t, kid)) }
+    most
+}
+
+priv fn unwrap(t: convert.Tree, id: u64) -> u64 {
+    let at = id
+    while t.nodes[at].kind is .Paren | .Cast { at = t.nodes[at].kids[0] }
+    at
+}
+
+priv fn many(t: convert.Tree, id: u64) -> bool { t.nodes[id].kind is .Call | .Method | .Varargs }
+
+// ---- Constants ----
+
+/// The value of an expression that never changes.
+priv fn constant(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> Option<V> needs { Libm } {
+    if c.known[id] == 0 {
+        let v = fold(mut c, mut vm, t, id)
+        c.known[id] = if v.is_some() { 1 } else { 2 }
+        if v is .Some(x) { c.value[id] = x }
+    }
+    if c.known[id] == 1 { .Some(c.value[id]) } else { .None }
+}
+
+priv fn fold(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> Option<V> needs { Libm } {
+    let node = t.nodes[id]
+    match node.kind {
+        .Nil => .Some(V.Nil),
+        .True => .Some(V.Bool(true)),
+        .False => .Some(V.Bool(false)),
+        .Number => .Some(V.Num(literal(node.text))),
+        .Str => .Some(letters(mut vm, node.text)),
+        .Name => {
+            let v = c.r.of[id]
+            if v == NO_VAR { return .None }
+            if c.r.vars[v.to_u64()].constant { .Some(c.r.vars[v.to_u64()].value) } else { .None }
+        },
+        .Paren | .Cast => constant(mut c, mut vm, t, node.kids[0]),
+        .Unary => {
+            let .Some(x) = constant(mut c, mut vm, t, node.kids[0]) else { return .None }
+            if node.text == "not" { return .Some(V.Bool(is_false(x))) }
+            if node.text == "-" { return if x is .Num(n) { .Some(V.Num(-n)) } else { .None } }
+            if x is .Str { id: s, .. } { .Some(V.Num(bytes_of(vm, s).len().to_f64())) } else { .None }
+        },
+        .Binary => {
+            let a = constant(mut c, mut vm, t, node.kids[0])
+            let b = constant(mut c, mut vm, t, node.kids[1])
+            let .Some(x) = a else { return .None }
+            if node.text == "and" { return if is_false(x) { a } else { b } }
+            if node.text == "or" { return if is_false(x) { b } else { a } }
+            let .Some(y) = b else { return .None }
+            if node.text == "==" { return .Some(V.Bool(same(x, y))) }
+            if node.text == "~=" { return .Some(V.Bool(!same(x, y))) }
+            if x is .Num(m) { if y is .Num(n) { return match node.text {
+                "+" => .Some(V.Num(m + n)), "-" => .Some(V.Num(m - n)), "*" => .Some(V.Num(m * n)), "/" => .Some(V.Num(m / n)),
+                "//" => .Some(V.Num(std.f64.floor(m / n))), "%" => .Some(V.Num(modulo(m, n))), "^" => .Some(V.Num(Libm.pow(m, n))),
+                "<" => .Some(V.Bool(m < n)), "<=" => .Some(V.Bool(m <= n)), ">" => .Some(V.Bool(m > n)), ">=" => .Some(V.Bool(m >= n)),
+                _ => .None
+            } } }
+            if node.text == ".." { if x is .Str { id: p, .. } { if y is .Str { id: q, .. } {
+                let out = bytes_of(vm, p).to_vec()
+                out.push_bytes(bytes_of(vm, q))
+                if out.len() > 4096 { return .None }
+                return .Some(intern_vec(mut vm, move out))
+            } } }
+            .None
+        },
+        .IfExpr => {
+            let .Some(x) = constant(mut c, mut vm, t, node.kids[0]) else { return .None }
+            constant(mut c, mut vm, t, node.kids[if is_false(x) { 2 } else { 1 }])
+        },
+        _ => .None
+    }
+}
+
+/// A library value that the program cannot change: `math`, `math.floor`, or a
+/// variable that only ever held one.
+priv fn library(c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> V {
+    let node = t.nodes[id]
+    if node.kind == .Name {
+        let v = c.r.of[id]
+        if v == NO_VAR {
+            let name = intern(mut vm, node.text)
+            let sym = string_id(name)
+            if sym < c.r.assigned.len() { if c.r.assigned[sym] { return V.Nil } }
+            let found = get_str(vm.tabs[vm.globals.to_u64()], name)
+            return if found is .Fun(_) | .Tab(_) { found } else { V.Nil }
+        }
+        let held = c.r.vars[v.to_u64()]
+        if held.written || held.init == NOWHERE { return V.Nil }
+        if !(t.nodes[held.init].kind is .Name | .Field) { return V.Nil }
+        let found = library(c, mut vm, t, held.init)
+        return if found is .Fun(_) { found } else { V.Nil }
+    }
+    if node.kind == .Field {
+        let o = library(c, mut vm, t, node.kids[0])
+        if o is .Tab(tab) {
+            let found = get_str(vm.tabs[tab.to_u64()], intern(mut vm, node.text))
+            if found is .Fun(_) | .Num(_) { return found }
+        }
+    }
+    V.Nil
+}
+
+priv fn library_id(c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> u32 {
+    if library(c, mut vm, t, id) is .Fun(f) { vm.funs[f.to_u64()].fid } else { NONE }
+}
+
+// ---- Reading values ----
+
+/// The register of a variable of this function, if the expression is one.
+priv fn local_of(c: Comp, t: convert.Tree, id: u64) -> Option<Opnd> {
+    let at = unwrap(t, id)
+    if t.nodes[at].kind != .Name { return .None }
+    let v = c.r.of[at]
+    if v == NO_VAR { return .None }
+    let x = c.r.vars[v.to_u64()]
+    if x.depth != c.b.depth || x.reg == NO_REG { return .None }
+    .Some(Opnd { reg: x.reg.to_u64(), cell: x.held && x.written })
+}
+
+/// An operand: a variable is read when the operation runs, not before.
+priv fn operand(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> Opnd needs { Libm } fails { Stop } {
+    if local_of(c, t, id) is .Some(o) { return o }
+    let reg = take(mut c, 1)?
+    value_to(mut c, mut vm, t, id, reg, true)?
+    Opnd { reg, cell: false }
+}
+
+/// The register to read now.
+priv fn settle(mut c: Comp, o: Opnd) -> u64 fails { Stop } {
+    if !o.cell { return o.reg }
+    let reg = take(mut c, 1)?
+    emit(mut c, .GetCell, reg, o.reg, 0, 0)
+    reg
+}
+
+priv fn upvalue(mut c: Comp, v: u32) -> u64 fails { Stop } {
+    for i in 0..c.b.ups.len() { if c.b.ups[i] == v { return i } }
+    if c.b.ups.len() >= 200 { fail Stop { line: c.b.line.to_u64(), why: "Out of upvalue registers: exceeded limit 200" } }
+    c.b.ups.push(v)
+    c.b.ups.len() - 1
+}
+
+priv fn load(mut c: Comp, v: V, reg: u64) {
+    match v {
+        .Nil => emit(mut c, .Nil, reg, reg, 0, 0),
+        .Bool(b) => emit(mut c, .Bool, reg, if b { 1 } else { 0 }, 0, 0),
+        _ => { let k = k_value(mut c, v); emit(mut c, .Const, reg, 0, 0, k) }
+    }
+}
+
+/// The value with its own register, above everything else.
+priv fn value_top(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, reg: u64) needs { Libm } fails { Stop } {
+    let top = c.b.top
+    if reg + 1 > top { let _ = take(mut c, reg + 1 - top)? } else { c.b.top = reg + 1 }
+    value_to(mut c, mut vm, t, id, reg, true)?
+    c.b.top = top
+}
+
+/// Put a value in `reg`. `free`: nothing reads `reg` meanwhile.
+priv fn value_to(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, reg: u64, free: bool) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    c.b.line = begin_line(t, id)
+    if constant(mut c, mut vm, t, id) is .Some(v) { load(mut c, v, reg); return }
+    let top = c.b.top
+    match node.kind {
+        .Paren | .Cast => value_to(mut c, mut vm, t, node.kids[0], reg, free)?,
+        .Name => {
+            let v = c.r.of[id]
+            if v == NO_VAR {
+                let found = library(c, mut vm, t, id)
+                let k = k_value(mut c, if found is .Nil { intern(mut vm, node.text) } else { found })
+                emit(mut c, if found is .Nil { .Global } else { .Const }, reg, 0, 0, k)
+            } else if local_of(c, t, id) is .Some(o) {
+                if o.cell { emit(mut c, .GetCell, reg, o.reg, 0, 0) } else if o.reg != reg { emit(mut c, .Move, reg, o.reg, 0, 0) }
+            } else {
+                let up = upvalue(mut c, v)?
+                emit(mut c, if c.r.vars[v.to_u64()].written { .UpCell } else { .Up }, reg, up, 0, 0)
+            }
+        },
+        .Varargs => emit(mut c, .Extra, reg, 2, 0, 0),
+        .Call | .Method => if free && reg + 1 == c.b.top { call_to(mut c, mut vm, t, id, reg, 1, true, false)? } else { call_to(mut c, mut vm, t, id, reg, 1, false, false)? },
+        .Field => {
+            let found = library(c, mut vm, t, id)
+            if !(found is .Nil) { load(mut c, found, reg) }
+            else {
+                let o = Opnd { reg, cell: false }
+                if local_of(c, t, node.kids[0]) is .Some(x) { o = x }
+                else if free { value_to(mut c, mut vm, t, node.kids[0], reg, true)? }
+                else { o = operand(mut c, mut vm, t, node.kids[0])? }
+                let r = settle(mut c, o)?
+                c.b.line = node.line.to_u32()
+                let k = k_value(mut c, intern(mut vm, node.text))
+                emit(mut c, .Field, reg, r, 0, k)
+            }
+        },
+        .Index => {
+            let key = constant(mut c, mut vm, t, node.kids[1])
+            let o = operand(mut c, mut vm, t, node.kids[0])?
+            if key is .Some(v) {
+                if small_index(v) is .Some(n) { let r = settle(mut c, o)?; c.b.line = begin_line(t, node.kids[1]); emit(mut c, .Item, reg, r, n - 1, 0); c.b.top = top; return }
+                if v is .Str { .. } { let r = settle(mut c, o)?; c.b.line = begin_line(t, node.kids[1]); let k = k_value(mut c, v); emit(mut c, .Field, reg, r, 0, k); c.b.top = top; return }
+            }
+            let i = operand(mut c, mut vm, t, node.kids[1])?
+            let r = settle(mut c, o)?
+            let j = settle(mut c, i)?
+            emit(mut c, .Index, reg, r, j, 0)
+        },
+        .Func => closure_to(mut c, mut vm, t, id, reg, false)?,
+        .Table => table_to(mut c, mut vm, t, id, reg, free)?,
+        .Unary => {
+            let r = settle(mut c, operand(mut c, mut vm, t, node.kids[0])?)?
+            emit(mut c, if node.text == "not" { .Not } else if node.text == "-" { .Minus } else { .Size }, reg, r, 0, 0)
+        },
+        .Binary => binary_to(mut c, mut vm, t, id, reg, free)?,
+        .IfExpr => {
+            if constant(mut c, mut vm, t, node.kids[0]) is .Some(v) { value_to(mut c, mut vm, t, node.kids[if is_false(v) { 2 } else { 1 }], reg, free)? }
+            else {
+                let other: Vec<u64> = []
+                condition(mut c, mut vm, t, node.kids[0], .None, mut other, false)?
+                value_to(mut c, mut vm, t, node.kids[1], reg, free)?
+                emit(mut c, .Jump, 0, 0, 0, 0)
+                let out = last(c)
+                let to = here_now(c)
+                patch_all(mut c, other, to)
+                value_to(mut c, mut vm, t, node.kids[2], reg, free)?
+                let end = here_now(c)
+                patch(mut c, out, end)
+            }
+        },
+        .Interp => interp_to(mut c, mut vm, t, id, reg, free)?,
+        _ => fail Stop { line: node.line, why: "unexpected ${node.kind}" }
+    }
+    c.b.top = top
+}
+
+priv fn small_index(v: V) -> Option<u64> {
+    if v is .Num(n) { if n >= 1.0 && n <= 256.0 && n.to_u64().to_f64() == n { return .Some(n.to_u64()) } }
+    .None
+}
+
+priv fn arith_code(op: str) -> u8 {
+    match op { "+" => ADD, "-" => SUB, "*" => MUL, "/" => DIV, "//" => IDIV, "%" => MOD, "^" => POW, _ => 255 }
+}
+
+priv fn number_of(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> Option<V> needs { Libm } {
+    if constant(mut c, mut vm, t, id) is .Some(v) { if v is .Num(_) { return .Some(v) } }
+    .None
+}
+
+priv fn emit_arith(mut c: Comp, op: u8, reg: u64, a: u64, b: u64) {
+    match op {
+        0 => emit(mut c, .Add, reg, a, b, 0), 1 => emit(mut c, .Sub, reg, a, b, 0),
+        2 => emit(mut c, .Mul, reg, a, b, 0), 3 => emit(mut c, .Div, reg, a, b, 0), 5 => emit(mut c, .Mod, reg, a, b, 0),
+        _ => emit(mut c, .Arith, reg, a, op.to_u64(), b.to_i32())
+    }
+}
+
+priv fn emit_arith_k(mut c: Comp, op: u8, reg: u64, a: u64, k: i32) {
+    match op {
+        0 => emit(mut c, .AddK, reg, a, 0, k), 1 => emit(mut c, .SubK, reg, a, 0, k), 2 => emit(mut c, .MulK, reg, a, 0, k), 5 => emit(mut c, .ModK, reg, a, 0, k),
+        _ => emit(mut c, .ArithK, reg, a, op.to_u64(), k)
+    }
+}
+
+/// `a .. (b .. c)` is one operation.
+priv fn unroll(t: convert.Tree, mut parts: Vec<u64>) {
+    loop {
+        let end = parts[parts.len() - 1]
+        if t.nodes[end].kind != .Binary || t.nodes[end].text != ".." { return }
+        parts[parts.len() - 1] = t.nodes[end].kids[0]
+        parts.push(t.nodes[end].kids[1])
+    }
+}
+
+priv fn binary_to(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, reg: u64, free: bool) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let a = node.kids[0]
+    let b = node.kids[1]
+    let op = arith_code(node.text)
+    if op != 255 {
+        if number_of(mut c, mut vm, t, b) is .Some(v) {
+            let r = settle(mut c, operand(mut c, mut vm, t, a)?)?
+            let k = k_value(mut c, v)
+            emit_arith_k(mut c, op, reg, r, k)
+            return
+        }
+        if op == SUB || op == DIV { if number_of(mut c, mut vm, t, a) is .Some(v) {
+            let r = settle(mut c, operand(mut c, mut vm, t, b)?)?
+            let k = k_value(mut c, v)
+            emit(mut c, .FromK, reg, r, op.to_u64(), k)
+            return
+        } }
+        let x = operand(mut c, mut vm, t, a)?
+        let y = operand(mut c, mut vm, t, b)?
+        let m = settle(mut c, x)?
+        let n = settle(mut c, y)?
+        emit_arith(mut c, op, reg, m, n)
+        return
+    }
+    if node.text == ".." {
+        let parts: Vec<u64> = [a, b]
+        unroll(t, mut parts)
+        let from = take(mut c, parts.len())?
+        for i in 0..parts.len() { value_to(mut c, mut vm, t, parts[i], from + i, true)? }
+        emit(mut c, .Concat, reg, from, from + parts.len() - 1, 0)
+        return
+    }
+    if node.text == "and" || node.text == "or" {
+        let both = node.text == "and"
+        if constant(mut c, mut vm, t, a) is .Some(v) {
+            value_to(mut c, mut vm, t, if both == !is_false(v) { b } else { a }, reg, free)?
+            return
+        }
+        if !quick_condition(mut c, mut vm, t, a) {
+            if local_of(c, t, b) is .Some(y) {
+                let m = settle(mut c, operand(mut c, mut vm, t, a)?)?
+                let n = settle(mut c, y)?
+                emit(mut c, if both { .And } else { .Or }, reg, m, n, 0)
+                return
+            }
+            if constant(mut c, mut vm, t, b) is .Some(v) {
+                let m = settle(mut c, operand(mut c, mut vm, t, a)?)?
+                let k = k_value(mut c, v)
+                emit(mut c, if both { .AndK } else { .OrK }, reg, m, 0, k)
+                return
+            }
+        }
+        let to = if free { reg } else { take(mut c, 1)? }
+        let skip: Vec<u64> = []
+        condition(mut c, mut vm, t, a, .Some(to), mut skip, !both)?
+        value_to(mut c, mut vm, t, b, to, true)?
+        let end = here_now(c)
+        patch_all(mut c, skip, end)
+        if to != reg { emit(mut c, .Move, reg, to, 0, 0) }
+        return
+    }
+    // A comparison as a value.
+    let at = compare(mut c, mut vm, t, id, false)?
+    emit(mut c, .Bool, reg, 0, 1, 0)
+    let yes = here_now(c)
+    emit(mut c, .Bool, reg, 1, 0, 0)
+    patch(mut c, at, yes)
+}
+
+priv fn is_compare(op: str) -> bool { op == "==" || op == "~=" || op == "<" || op == "<=" || op == ">" || op == ">=" }
+
+/// Does this condition compile to jumps?
+priv fn quick_condition(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> bool needs { Libm } {
+    if constant(mut c, mut vm, t, id).is_some() { return true }
+    let node = t.nodes[id]
+    if node.kind == .Paren { return quick_condition(mut c, mut vm, t, node.kids[0]) }
+    node.kind == .Binary && (node.text == "and" || node.text == "or" || is_compare(node.text))
+}
+
+/// Compare and jump when it is true, or when it is false with `not`. Gives the
+/// place of the jump.
+priv fn compare(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, not: bool) -> u64 needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let top = c.b.top
+    let a = node.kids[0]
+    let b = node.kids[1]
+    if node.text == "==" || node.text == "~=" {
+        if constant(mut c, mut vm, t, b).is_none() && constant(mut c, mut vm, t, a).is_some() { a = node.kids[1]; b = node.kids[0] }
+        let yes = (node.text == "==") != not
+        let x = operand(mut c, mut vm, t, a)?
+        if constant(mut c, mut vm, t, b) is .Some(v) {
+            let m = settle(mut c, x)?
+            let k = k_value(mut c, v)
+            emit(mut c, if yes { .IfEqK } else { .IfNotEqK }, m, 0, 0, k)
+            emit(mut c, .Aux, 0, 0, 0, 0)
+        } else {
+            let y = operand(mut c, mut vm, t, b)?
+            let m = settle(mut c, x)?
+            let n = settle(mut c, y)?
+            emit(mut c, if yes { .IfEq } else { .IfNotEq }, m, n, 0, 0)
+        }
+        c.b.top = top
+        return last(c)
+    }
+    let order: u64 = match node.text { "<" => 0, "<=" => 1, ">" => 2, _ => 3 }
+    let when: u64 = if not { 0 } else { 1 }
+    if number_of(mut c, mut vm, t, b) is .Some(v) {
+        let m = settle(mut c, operand(mut c, mut vm, t, a)?)?
+        c.b.line = begin_line(t, b)
+        let k = k_value(mut c, v)
+        emit(mut c, .IfOrderK, m, order, when, k)
+        emit(mut c, .Aux, 0, 0, 0, 0)
+        c.b.top = top
+        return last(c)
+    }
+    if number_of(mut c, mut vm, t, a) is .Some(v) {
+        let m = settle(mut c, operand(mut c, mut vm, t, b)?)?
+        let k = k_value(mut c, v)
+        emit(mut c, .IfOrderK, m, (order + 2) % 4, when, k)
+        emit(mut c, .Aux, 0, 0, 0, 0)
+        c.b.top = top
+        return last(c)
+    }
+    let x = operand(mut c, mut vm, t, a)?
+    let y = operand(mut c, mut vm, t, b)?
+    let m = settle(mut c, x)?
+    let n = settle(mut c, y)?
+    if order >= 2 { let s = m; m = n; n = s }
+    emit(mut c, if order % 2 == 0 { if not { .IfNotLt } else { .IfLt } } else if not { .IfNotLe } else { .IfLe }, m, n, 0, 0)
+    c.b.top = top
+    last(c)
+}
+
+/// Jump (added to `skip`) when the value is true, or false without `truth`. With
+/// `target`, the value is there when it jumps.
+priv fn condition(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, target: Option<u64>, mut skip: Vec<u64>, truth: bool) needs { Libm } fails { Stop } {
+    if constant(mut c, mut vm, t, id) is .Some(v) {
+        if is_false(v) != truth {
+            if target is .Some(reg) { value_to(mut c, mut vm, t, id, reg, true)? }
+            emit(mut c, .Jump, 0, 0, 0, 0)
+            skip.push(last(c))
+        }
+        return
+    }
+    let node = t.nodes[id]
+    if node.kind == .Binary {
+        if node.text == "and" || node.text == "or" {
+            if truth == (node.text == "and") {
+                let other: Vec<u64> = []
+                condition(mut c, mut vm, t, node.kids[0], .None, mut other, !truth)?
+                condition(mut c, mut vm, t, node.kids[1], target, mut skip, truth)?
+                let to = here_now(c)
+                patch_all(mut c, other, to)
+            } else {
+                condition(mut c, mut vm, t, node.kids[0], target, mut skip, truth)?
+                condition(mut c, mut vm, t, node.kids[1], target, mut skip, truth)?
+            }
+            return
+        }
+        if is_compare(node.text) {
+            if target is .Some(reg) { emit(mut c, .Bool, reg, if truth { 1 } else { 0 }, 0, 0) }
+            let at = compare(mut c, mut vm, t, id, !truth)?
+            skip.push(at)
+            return
+        }
+    }
+    if node.kind == .Unary && node.text == "not" && target.is_none() {
+        condition(mut c, mut vm, t, node.kids[0], .None, mut skip, !truth)?
+        return
+    }
+    if node.kind == .Paren { condition(mut c, mut vm, t, node.kids[0], target, mut skip, truth)?; return }
+    let top = c.b.top
+    let reg: u64 = 0
+    if target is .Some(r) { value_to(mut c, mut vm, t, id, r, true)?; reg = r }
+    else { reg = settle(mut c, operand(mut c, mut vm, t, id)?)? }
+    emit(mut c, if truth { .If } else { .IfNot }, reg, 0, 0, 0)
+    skip.push(last(c))
+    c.b.top = top
+}
+
+// ---- Calls, functions, tables ----
+
+/// The last value of a list: all its values if it can have several.
+priv fn value_many(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, reg: u64) -> bool needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    if node.kind is .Call | .Method {
+        let top = c.b.top
+        c.b.top = reg
+        call_to(mut c, mut vm, t, id, reg, 0, true, true)?
+        c.b.top = top
+        return true
+    }
+    if node.kind == .Varargs { c.b.line = node.line.to_u32(); emit(mut c, .Extra, reg, 0, 0, 0); return true }
+    value_to(mut c, mut vm, t, id, reg, true)?
+    false
+}
+
+/// Call, and put `count` results from `reg`, or all of them with `multi`. With
+/// `on_top`, `reg` is the top of the registers.
+priv fn call_to(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, reg: u64, count: u64, on_top: bool, multi: bool) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    c.b.line = begin_line(t, id)
+    let top = c.b.top
+    let method = node.kind == .Method
+    let args = node.kids.len() - 1
+    let own: u64 = if method { 1 } else { 0 }
+    let want = std.num.max(1 + own + args, count)
+    let at: u64 = 0
+    if on_top { at = take(mut c, want - count)? - count } else { at = take(mut c, want)? }
+    let fid = if method { NONE } else { library_id(c, mut vm, t, node.kids[0]) }
+    // These change the calls themselves: the machine runs them.
+    if fid == F_PCALL || fid == F_XPCALL || fid == F_YIELD || fid == F_WRAPPED { fid = NONE }
+    if fid == F_SELECT && args == 2 && !multi && count == 1 && t.nodes[node.kids[2]].kind == .Varargs {
+        let how = constant(mut c, mut vm, t, node.kids[1])
+        if how is .Some(v) { if v is .Str { id: s, .. } { if peek(bytes_of(vm, s), 0) == 35 { emit(mut c, .CountExtra, at, 0, 0, 0); if !on_top && at != reg { emit(mut c, .Move, reg, at, 0, 0) }; c.b.top = top; return } } }
+        let r = settle(mut c, operand(mut c, mut vm, t, node.kids[1])?)?
+        c.b.line = end_line(t, node.kids[0])
+        emit(mut c, .PickExtra, at, r, 0, 0)
+        if !on_top { emit(mut c, .Move, reg, at, 0, 0) }
+        c.b.top = top
+        return
+    }
+    let self_ = Opnd { reg: at, cell: false }
+    if method {
+        if local_of(c, t, node.kids[0]) is .Some(o) { self_ = o } else { value_top(mut c, mut vm, t, node.kids[0], at)? }
+    } else if fid == NONE { value_top(mut c, mut vm, t, node.kids[0], at)? }
+    let all_ = false
+    for i in 1..args + 1 {
+        let to = at + own + i
+        if i == args { all_ = value_many(mut c, mut vm, t, node.kids[i], to)? } else { value_top(mut c, mut vm, t, node.kids[i], to)? }
+    }
+    c.b.line = end_line(t, node.kids[0])
+    if method {
+        c.b.line = node.line.to_u32()
+        let k = k_value(mut c, intern(mut vm, node.text))
+        if self_.cell { emit(mut c, .GetCell, at, self_.reg, 0, 0); self_.reg = at }
+        emit(mut c, .Method, at, self_.reg, if all_ { 1 } else { 0 }, k)
+    }
+    let given: u64 = if all_ { 0 } else { own + args + 1 }
+    let back: u64 = if multi { 0 } else { count + 1 }
+    if fid != NONE { emit(mut c, .Library, at, given, back, fid.to_i32()) } else { emit(mut c, .Call, at, given, back, 0) }
+    if !on_top { for i in 0..count { emit(mut c, .Move, reg + i, at + i, 0, 0) } }
+    c.b.top = top
+}
+
+priv fn interp_to(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, reg: u64, free: bool) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let form: Vec<u8> = []
+    let parts: Vec<u64> = []
+    for kid in node.kids {
+        let v = constant(mut c, mut vm, t, kid)
+        if v is .Some(x) { if x is .Str { id: s, .. } {
+            for b in bytes_of(vm, s) { form.push(b); if b == 37 { form.push(37) } }
+            continue
+        } }
+        form.push(37)
+        form.push(42)
+        parts.push(kid)
+    }
+    let want = 2 + parts.len()
+    let on_top = free && reg + 1 == c.b.top
+    let at = if on_top { take(mut c, want - 1)? - 1 } else { take(mut c, want)? }
+    let k = k_value(mut c, intern_vec(mut vm, move form))
+    emit(mut c, .Const, at + 1, 0, 0, k)
+    for i in 0..parts.len() { value_top(mut c, mut vm, t, parts[i], at + 2 + i)? }
+    emit(mut c, .Library, at, want, 2, (F_STRING + 3).to_i32())
+    if at != reg { emit(mut c, .Move, reg, at, 0, 0) }
+}
+
+/// Can one object be used each time this function is made?
+priv fn can_share(c: Comp, t: convert.Tree, id: u64) -> bool {
+    let p = c.proto[id]
+    if p == NONE { return false }
+    for v in c.keeps[p.to_u64()] {
+        let x = c.r.vars[v.to_u64()]
+        if x.written { return false }
+        if x.depth != 0 || x.loops != 0 {
+            if x.init == NOWHERE { return false }
+            if t.nodes[x.init].kind != .Func { return false }
+            if x.init != id && !can_share(c, t, x.init) { return false }
+        }
+    }
+    true
+}
+
+priv fn closure_to(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, reg: u64, method: bool) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let params = t.nodes[node.kids[0]]
+    let proto = c.p.protos.len().to_u32()
+    let vararg = false
+    let names: Vec<u32> = []
+    if method { names.push(c.r.of[id]) }
+    for n in params.kids { if t.nodes[n].kind == .Varargs { vararg = true } else { names.push(c.r.of[n]) } }
+    c.p.protos.push(Proto { start: 0, kb: 0, params: names.len().to_u32(), size: 0, vararg, caps: [] })
+    c.keeps.push([])
+    if vm.meter.on || vm.halts.on { meet_function(mut vm.meter, id, node.line) }
+    let inner = new_body(c.b.depth + 1)
+    let outer = std.mem.replace(mut c.b, move inner)
+    c.b.line = node.line.to_u32()
+    let from = take(mut c, names.len())?
+    for i in 0..names.len() { add_local(mut c, vm, names[i], from + i)?; wrap(mut c, names[i]) }
+    compile_block_body(mut c, mut vm, t, node.kids[1])?
+    end_body(mut c, mut vm, t, proto, node.kids[1])
+    let done = std.mem.replace(mut c.b, move outer)
+    let caps: Vec<Capture> = []
+    for v in done.ups {
+        let x = c.r.vars[v.to_u64()]
+        if x.depth == c.b.depth { caps.push(Capture { up: false, at: x.reg.to_u8() }) }
+        else { let up = upvalue(mut c, v)?; caps.push(Capture { up: true, at: up.to_u8() }) }
+    }
+    c.p.protos[proto.to_u64()].caps = move caps
+    c.keeps[proto.to_u64()] = done.ups.clone()
+    c.proto[id] = proto
+    emit(mut c, if can_share(c, t, id) { .Shared } else { .Closure }, reg, 0, 0, proto.to_i32())
+}
+
+priv fn hash_code(n: u64) -> u64 { if n == 0 { 0 } else { ceil_log2(n).to_u64() + 1 } }
+
+priv fn table_to(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, target: u64, free: bool) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    if node.kids.len() == 0 { emit(mut c, .Table, target, hash_code(c.r.hash[id].to_u64()), 0, c.r.array[id].to_i32()); return }
+    let array: u64 = 0
+    let hash: u64 = 0
+    let record: u64 = 0
+    let index: u64 = 0
+    // `["a"] = 1` is a field for the official parser only when written `a = 1`.
+    for kid in node.kids {
+        let kind = t.nodes[kid].kind
+        if kind == .Item { array += 1 } else { hash += 1 }
+        if kind == .Named { record += 1 }
+    }
+    if array == 0 {
+        for kid in node.kids {
+            if t.nodes[kid].kind != .Keyed { continue }
+            if constant(mut c, mut vm, t, t.nodes[kid].kids[0]) is .Some(v) { if v is .Num(n) { if n == (index + 1).to_f64() { index += 1 } } }
+        }
+        if hash == record + index { hash = record } else { index = 0 }
+    }
+    let reg = if free { target } else { take(mut c, 1)? }
+    let shape = array == 0 && index == 0 && hash == record && record >= 1 && record <= 32
+    // Fields whose last value is a constant are in the template.
+    let keys: Vec<V> = []
+    let ready: Vec<Option<V>> = []
+    if shape {
+        for kid in node.kids {
+            let key = letters(mut vm, t.nodes[kid].text)
+            let v = constant(mut c, mut vm, t, t.nodes[kid].kids[0])
+            let at = position(keys, key)
+            if at < keys.len() { if ready[at].is_some() { ready[at] = v } }
+            else { keys.push(key); ready.push(v) }
+        }
+        let tab = new_table(mut vm, 0, keys.len())
+        for i in 0..keys.len() { put(mut vm, tab, keys[i], if ready[i] is .Some(v) { if v is .Nil { V.Num(0.0) } else { v } } else { V.Num(0.0) }) }
+        for i in 0..keys.len() { if ready[i] is .Some(v) { if v is .Nil { put(mut vm, tab, keys[i], V.Nil) } } }
+        vm.tabs[tab.to_u64()].tm = 255
+        vm.tabs[tab.to_u64()].tm = 0
+        emit(mut c, .Copy, reg, 0, 0, vm.templates.len().to_i32())
+        vm.templates.push(tab)
+    } else {
+        let size = array + index
+        let end = t.nodes[node.kids[node.kids.len() - 1]]
+        if end.kind == .Item { if t.nodes[end.kids[0]].kind == .Varargs { size -= 1 } }
+        emit(mut c, .Table, reg, hash_code(hash), 0, size.to_i32())
+    }
+    let chunk = std.num.min(16, array)
+    let from = take(mut c, chunk)?
+    let held: u64 = 0
+    let at: u64 = 1
+    let all_ = false
+    for i in 0..node.kids.len() {
+        let kid = t.nodes[node.kids[i]]
+        let v = kid.kids[kid.kids.len() - 1]
+        if shape { let p = position(keys, letters(mut vm, kid.text)); if ready[p].is_some() { continue } }
+        c.b.line = begin_line(t, v)
+        if held > 0 && (kid.kind != .Item || held == chunk) {
+            emit(mut c, .List, reg, from, held + 1, at.to_i32())
+            at += held
+            held = 0
+        }
+        if kid.kind == .Item {
+            if i + 1 == node.kids.len() { all_ = value_many(mut c, mut vm, t, v, from + held)? } else { value_top(mut c, mut vm, t, v, from + held)? }
+            held += 1
+            continue
+        }
+        let top = c.b.top
+        let o = Opnd { reg, cell: false }
+        let place = Place.Named { o, k: 0 }
+        let line = begin_line(t, v)
+        if kid.kind == .Named { let k = k_value(mut c, letters(mut vm, kid.text)); place = Place.Named { o, k }; line = kid.line.to_u32() }
+        else { place = key_place(mut c, mut vm, t, o, kid.kids[0])?; line = begin_line(t, kid.kids[0]) }
+        let x = settle(mut c, operand(mut c, mut vm, t, v)?)?
+        c.b.line = line
+        store(mut c, place, x)?
+        c.b.top = top
+    }
+    if held > 0 { emit(mut c, .List, reg, from, if all_ { 0 } else { held + 1 }, at.to_i32()) }
+    if reg != target { emit(mut c, .Move, target, reg, 0, 0) }
+}
+
+priv fn position(keys: Vec<V>, key: V) -> u64 { for i in 0..keys.len() { if same(keys[i], key) { return i } }; keys.len() }
+
+// ---- Places to write ----
+
+priv fn key_place(mut c: Comp, mut vm: Vm, t: convert.Tree, o: Opnd, key: u64) -> Place needs { Libm } fails { Stop } {
+    if constant(mut c, mut vm, t, key) is .Some(v) {
+        if small_index(v) is .Some(n) { return Place.Numbered { o, n: n - 1 } }
+        if v is .Str { .. } { let k = k_value(mut c, v); return Place.Named { o, k } }
+    }
+    let i = operand(mut c, mut vm, t, key)?
+    Place.Keyed { o, key: i }
+}
+
+priv fn place_of(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) -> Target needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    c.b.line = begin_line(t, id)
+    let line = c.b.line
+    if node.kind == .Name {
+        let v = c.r.of[id]
+        if v == NO_VAR { let k = k_value(mut c, intern(mut vm, node.text)); return Target { at: Place.Global { k }, line } }
+        if local_of(c, t, id) is .Some(o) { return Target { at: Place.Reg { reg: o.reg, cell: o.cell }, line } }
+        let up = upvalue(mut c, v)?
+        return Target { at: Place.Held { up }, line }
+    }
+    let o = operand(mut c, mut vm, t, node.kids[0])?
+    if node.kind == .Field { let k = k_value(mut c, intern(mut vm, node.text)); return Target { at: Place.Named { o, k }, line } }
+    let at = key_place(mut c, mut vm, t, o, node.kids[1])?
+    Target { at, line: begin_line(t, node.kids[1]) }
+}
+
+priv fn store(mut c: Comp, at: Place, from: u64) fails { Stop } {
+    let top = c.b.top
+    match at {
+        .Reg { reg, cell } => if cell { emit(mut c, .SetCell, reg, from, 0, 0) } else if reg != from { emit(mut c, .Move, reg, from, 0, 0) },
+        .Held(up) => emit(mut c, .SetUp, from, up, 0, 0),
+        .Global(k) => emit(mut c, .SetGlobal, from, 0, 0, k),
+        .Named { o, k } => { let r = settle(mut c, o)?; emit(mut c, .SetField, from, r, 0, k) },
+        .Numbered { o, n } => { let r = settle(mut c, o)?; emit(mut c, .SetItem, from, r, n, 0) },
+        .Keyed { o, key } => { let r = settle(mut c, o)?; let i = settle(mut c, key)?; emit(mut c, .SetIndex, from, r, i, 0) }
+    }
+    c.b.top = top
+}
+
+priv fn fetch(mut c: Comp, at: Place, to: u64) fails { Stop } {
+    let top = c.b.top
+    match at {
+        .Reg { reg, cell } => if cell { emit(mut c, .GetCell, to, reg, 0, 0) } else if reg != to { emit(mut c, .Move, to, reg, 0, 0) },
+        .Held(up) => emit(mut c, .UpCell, to, up, 0, 0),
+        .Global(k) => emit(mut c, .Global, to, 0, 0, k),
+        .Named { o, k } => { let r = settle(mut c, o)?; emit(mut c, .Field, to, r, 0, k) },
+        .Numbered { o, n } => { let r = settle(mut c, o)?; emit(mut c, .Item, to, r, n, 0) },
+        .Keyed { o, key } => { let r = settle(mut c, o)?; let i = settle(mut c, key)?; emit(mut c, .Index, to, r, i, 0) }
+    }
+    c.b.top = top
+}
+
+// ---- Instructions ----
+
+priv fn add_local(mut c: Comp, vm: Vm, v: u32, reg: u64) fails { Stop } {
+    if c.b.locals.len() >= 200 {
+        let name = if c.r.vars[v.to_u64()].name is .Str { id, .. } { std.text.from_utf8_lossy(bytes_of(vm, id)) } else { "" }
+        fail Stop { line: c.b.line.to_u64(), why: "Out of local registers when trying to allocate $name: exceeded limit 200" }
+    }
+    c.b.locals.push(v)
+    c.r.vars[v.to_u64()].reg = reg.to_u32()
+    if vm.halts.on { note_local(mut c, vm, v, reg, -1) }
+}
+
+/// A variable that changes and that a function keeps lives in a cell.
+priv fn wrap(mut c: Comp, v: u32) {
+    let x = c.r.vars[v.to_u64()]
+    if x.held && x.written { let r = x.reg.to_u64(); emit(mut c, .NewCell, r, r, 0, 0) }
+}
+
+priv fn drop_locals(mut c: Comp, from: u64) {
+    while c.b.locals.len() > from {
+        let v = c.b.locals[c.b.locals.len() - 1].to_u64()
+        c.r.vars[v].reg = NO_REG
+        c.b.locals.truncate(c.b.locals.len() - 1)
+    }
+}
+
+priv fn ends_early(t: convert.Tree, id: u64) -> bool {
+    let node = t.nodes[id]
+    match node.kind {
+        .Return | .Break | .Continue => true,
+        .Block => { for kid in node.kids { if ends_early(t, kid) { return true } }; false },
+        .Do => ends_early(t, node.kids[0]),
+        .If => node.kids.len() > 2 && ends_early(t, node.kids[1]) && ends_early(t, node.kids[2]),
+        _ => false
+    }
+}
+
+priv fn compile_block_body(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    for kid in t.nodes[id].kids {
+        let from = c.b.code.len()
+        compile_statement(mut c, mut vm, t, kid)?
+        if vm.meter.on { if counts_turns(vm.meter, t, kid) { for i in from..c.b.lines.len() { c.b.lines[i] |= QUIET } } }
+        if ends_early(t, kid) { break }
+    }
+}
+
+priv fn compile_block(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    let top = c.b.top
+    let from = c.b.locals.len()
+    compile_block_body(mut c, mut vm, t, id)?
+    drop_locals(mut c, from)
+    c.b.top = top
+}
+
+priv fn side_effects(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    if t.nodes[id].kind is .Name | .Varargs | .Func { return }
+    if constant(mut c, mut vm, t, id).is_some() { return }
+    let top = c.b.top
+    let _ = operand(mut c, mut vm, t, id)?
+    c.b.top = top
+}
+
+/// `count` values from a list, in the registers from `to`, which are the last ones.
+priv fn list_to(mut c: Comp, mut vm: Vm, t: convert.Tree, values: Vec<u64>, to: u64, count: u64) needs { Libm } fails { Stop } {
+    let n = values.len()
+    if n == 0 { if count > 0 { emit(mut c, .Nil, to, to + count - 1, 0, 0) }; return }
+    if n >= count {
+        for i in 0..count { value_to(mut c, mut vm, t, values[i], to + i, true)? }
+        for i in count..n { side_effects(mut c, mut vm, t, values[i])? }
+        return
+    }
+    for i in 0..n - 1 { value_to(mut c, mut vm, t, values[i], to + i, true)? }
+    rest_to(mut c, mut vm, t, values[n - 1], to + n - 1, count - (n - 1))?
+}
+
+/// One expression for `count` registers, which are the last ones.
+priv fn rest_to(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64, to: u64, count: u64) needs { Libm } fails { Stop } {
+    let kind = t.nodes[id].kind
+    if kind is .Call | .Method { call_to(mut c, mut vm, t, id, to, count, true, false)?; return }
+    if kind == .Varargs { c.b.line = t.nodes[id].line.to_u32(); emit(mut c, .Extra, to, count + 1, 0, 0); return }
+    value_to(mut c, mut vm, t, id, to, true)?
+    if count > 1 { emit(mut c, .Nil, to + 1, to + count - 1, 0, 0) }
+}
+
+priv fn open_loop(mut c: Comp) { c.b.loops.push(LoopAt { breaks: c.b.breaks.len(), nexts: c.b.nexts.len(), first: 0 }) }
+
+priv fn close_loop(mut c: Comp, next: u64, end: u64) {
+    let l = c.b.loops[c.b.loops.len() - 1]
+    for i in l.breaks..c.b.breaks.len() { let at = c.b.breaks[i]; patch(mut c, at, end) }
+    for i in l.nexts..c.b.nexts.len() { let at = c.b.nexts[i]; patch(mut c, at, next) }
+    c.b.breaks.truncate(l.breaks)
+    c.b.nexts.truncate(l.nexts)
+    c.b.loops.truncate(c.b.loops.len() - 1)
+}
+
+priv fn compile_statement(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    if !vm.halts.on { one_statement(mut c, mut vm, t, id)?; return }
+    place_halt(mut c, mut vm, t, id)
+    let from = c.b.named.len()
+    one_statement(mut c, mut vm, t, id)?
+    if !(t.nodes[id].kind is .Local | .LocalFn) { end_names(mut c, from) }
+}
+
+priv fn one_statement(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    if node.kind is .Comment | .Blank | .TypeDecl { return }
+    c.b.line = node.line.to_u32()
+    let top = c.b.top
+    match node.kind {
+        .Do => compile_block(mut c, mut vm, t, node.kids[0])?,
+        .Block => compile_block(mut c, mut vm, t, id)?,
+        .CallStmt => { call_to(mut c, mut vm, t, node.kids[0], top, 0, false, false)?; c.b.top = top },
+        .Local => compile_local(mut c, mut vm, t, id)?,
+        .LocalFn => {
+            let v = c.r.of[id]
+            let reg = take(mut c, 1)?
+            add_local(mut c, vm, v, reg)?
+            let x = c.r.vars[v.to_u64()]
+            if x.held && x.written {
+                emit(mut c, .Nil, reg, reg, 0, 0)
+                wrap(mut c, v)
+                let made = take(mut c, 1)?
+                closure_to(mut c, mut vm, t, node.kids[0], made, false)?
+                emit(mut c, .SetCell, reg, made, 0, 0)
+                c.b.top = reg + 1
+            } else { closure_to(mut c, mut vm, t, node.kids[0], reg, false)? }
+        },
+        .Fn => {
+            let method = node.note == "method"
+            if local_of(c, t, node.kids[0]) is .Some(o) { if !o.cell { closure_to(mut c, mut vm, t, node.kids[1], o.reg, method)?; return } }
+            let reg = take(mut c, 1)?
+            closure_to(mut c, mut vm, t, node.kids[1], reg, method)?
+            let to = place_of(mut c, mut vm, t, node.kids[0])?
+            c.b.line = to.line
+            store(mut c, to.at, reg)?
+            c.b.top = top
+        },
+        .Assign => { compile_assign(mut c, mut vm, t, id)?; c.b.top = top },
+        .Compound => { compile_compound(mut c, mut vm, t, id)?; c.b.top = top },
+        .Return => {
+            let values = t.nodes[node.kids[0]].kids
+            let n = values.len()
+            if n == 0 { emit(mut c, .Return, 0, 1, 0, 0); return }
+            if n >= 255 { fail Stop { line: node.line, why: "Exceeded return count limit; simplify the code to compile" } }
+            if local_of(c, t, values[0]) is .Some(o) {
+                let run = !o.cell
+                for i in 1..n { if local_of(c, t, values[i]) is .Some(x) { if x.cell || x.reg != o.reg + i { run = false } } else { run = false } }
+                if run { emit(mut c, .Return, o.reg, n + 1, 0, 0); return }
+            }
+            let from = take(mut c, n)?
+            let all_ = false
+            for i in 0..n { if i + 1 == n { all_ = value_many(mut c, mut vm, t, values[i], from + i)? } else { value_top(mut c, mut vm, t, values[i], from + i)? } }
+            emit(mut c, .Return, from, if all_ { 0 } else { n + 1 }, 0, 0)
+            c.b.top = top
+        },
+        .Break => { emit(mut c, .Jump, 0, 0, 0, 0); c.b.breaks.push(last(c)) },
+        .Continue => { note_continue(mut c, node.line); emit(mut c, .Jump, 0, 0, 0, 0); c.b.nexts.push(last(c)) },
+        .If => compile_if(mut c, mut vm, t, id)?,
+        .While => {
+            if constant(mut c, mut vm, t, node.kids[0]) is .Some(v) { if is_false(v) { return } }
+            open_loop(mut c)
+            let start_ = here_now(c)
+            let out: Vec<u64> = []
+            condition(mut c, mut vm, t, node.kids[0], .None, mut out, false)?
+            compile_block(mut c, mut vm, t, node.kids[1])?
+            let next = here_now(c)
+            c.b.line = begin_line(t, node.kids[0])
+            emit(mut c, .Jump, 0, 0, 0, 0)
+            let back = last(c)
+            patch(mut c, back, start_)
+            let end = here_now(c)
+            patch_all(mut c, out, end)
+            close_loop(mut c, next, end)
+        },
+        .Repeat => compile_repeat(mut c, mut vm, t, id)?,
+        .ForNum => {
+            let kids = node.kids
+            let regs = take(mut c, 3)?
+            let v = c.r.of[t.nodes[kids[0]].kids[0]]
+            let own = regs + 2
+            if c.r.vars[v.to_u64()].written { own = take(mut c, 1)? }
+            value_to(mut c, mut vm, t, kids[1], regs + 2, true)?
+            value_to(mut c, mut vm, t, kids[2], regs, true)?
+            if kids.len() == 5 { value_to(mut c, mut vm, t, kids[3], regs + 1, true)? } else { load(mut c, V.Num(1.0), regs + 1) }
+            emit(mut c, .ForNum, regs, 0, 0, 0)
+            let prep = last(c)
+            open_loop(mut c)
+            let start_ = here_now(c)
+            let from = c.b.locals.len()
+            if own != regs + 2 { emit(mut c, .Move, own, regs + 2, 0, 0) }
+            add_local(mut c, vm, v, own)?
+            wrap(mut c, v)
+            compile_block(mut c, mut vm, t, kids[kids.len() - 1])?
+            drop_locals(mut c, from)
+            c.b.line = node.line.to_u32()
+            let next = here_now(c)
+            emit(mut c, .NextNum, regs, 0, 0, 0)
+            patch(mut c, next, start_)
+            let end = here_now(c)
+            patch(mut c, prep, end)
+            close_loop(mut c, next, end)
+            c.b.top = top
+        },
+        .ForIn => {
+            let names = t.nodes[node.kids[0]].kids
+            let values = t.nodes[node.kids[1]].kids
+            let regs = take(mut c, 3)?
+            list_to(mut c, mut vm, t, values, regs, 3)?
+            let vars = take(mut c, std.num.max(names.len(), 2))?
+            let how: u64 = 0
+            if names.len() <= 2 {
+                if values.len() == 1 && t.nodes[values[0]].kind == .Call {
+                    let f = library_id(c, mut vm, t, t.nodes[values[0]].kids[0])
+                    if f == F_PAIRS { how = 1 } else if f == F_IPAIRS { how = 2 }
+                } else if values.len() == 2 { if library_id(c, mut vm, t, values[0]) == F_NEXT { how = 1 } }
+            }
+            emit(mut c, .ForIn, regs, how, 0, 0)
+            let prep = last(c)
+            open_loop(mut c)
+            let start_ = here_now(c)
+            let from = c.b.locals.len()
+            for i in 0..names.len() { let v = c.r.of[names[i]]; add_local(mut c, vm, v, vars + i)?; wrap(mut c, v) }
+            compile_block(mut c, mut vm, t, node.kids[2])?
+            drop_locals(mut c, from)
+            c.b.line = node.line.to_u32()
+            let next = here_now(c)
+            emit(mut c, .NextIn, regs, names.len(), if how == 2 { 1 } else { 0 }, 0)
+            emit(mut c, .NextTest, regs, 0, 0, 0)
+            patch(mut c, next + 1, start_)
+            patch(mut c, prep, next)
+            let end = here_now(c)
+            close_loop(mut c, next, end)
+            c.b.top = top
+        },
+        _ => fail Stop { line: node.line, why: "unexpected ${node.kind}" }
+    }
+}
+
+priv fn note_continue(mut c: Comp, line: u64) {
+    let at = c.b.loops.len() - 1
+    if c.b.loops[at].first == 0 { c.b.loops[at].first = line }
+}
+
+/// The only instruction of a block, or NOWHERE.
+priv fn only(t: convert.Tree, id: u64) -> u64 {
+    let found: u64 = NOWHERE
+    for kid in t.nodes[id].kids {
+        if t.nodes[kid].kind is .Comment | .Blank { continue }
+        if found != NOWHERE { return NOWHERE }
+        found = kid
+    }
+    found
+}
+
+priv fn compile_if(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let check = node.kids[0]
+    let other = node.kids.len() > 2
+    if constant(mut c, mut vm, t, check) is .Some(v) { if is_false(v) { if other { compile_statement(mut c, mut vm, t, node.kids[2])? }; return } }
+    if t.nodes[check].kind == .Binary && t.nodes[check].text == "and" {
+        if constant(mut c, mut vm, t, t.nodes[check].kids[1]) is .Some(v) { if is_false(v) {
+            side_effects(mut c, mut vm, t, t.nodes[check].kids[0])?
+            if other { compile_statement(mut c, mut vm, t, node.kids[2])? }
+            return
+        } }
+    }
+    let lone = only(t, node.kids[1])
+    if !other && lone != NOWHERE && !vm.halts.on { if t.nodes[lone].kind is .Break | .Continue {
+        let jumps: Vec<u64> = []
+        let leave = t.nodes[lone].kind == .Break
+        if !leave { note_continue(mut c, t.nodes[lone].line) }
+        condition(mut c, mut vm, t, check, .None, mut jumps, true)?
+        for at in jumps { if leave { c.b.breaks.push(at) } else { c.b.nexts.push(at) } }
+        return
+    } }
+    let skip: Vec<u64> = []
+    condition(mut c, mut vm, t, check, .None, mut skip, false)?
+    compile_block(mut c, mut vm, t, node.kids[1])?
+    if other && skip.len() > 0 {
+        let ended = ends_early(t, node.kids[1])
+        if !ended { emit(mut c, .Jump, 0, 0, 0, 0) }
+        let out = last(c)
+        let to = here_now(c)
+        compile_statement(mut c, mut vm, t, node.kids[2])?
+        patch_all(mut c, skip, to)
+        let end = here_now(c)
+        if !ended { patch(mut c, out, end) }
+    } else { let end = here_now(c); patch_all(mut c, skip, end) }
+}
+
+priv fn compile_repeat(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let top = c.b.top
+    let from = c.b.locals.len()
+    open_loop(mut c)
+    let l = c.b.loops.len() - 1
+    let start_ = here_now(c)
+    let skipped: Vec<u32> = []
+    for kid in t.nodes[node.kids[0]].kids {
+        // What a `continue` jumps over does not exist for the condition.
+        if c.b.loops[l].first != 0 {
+            if t.nodes[kid].kind == .Local { for n in t.nodes[t.nodes[kid].kids[0]].kids { skipped.push(c.r.of[n]) } }
+            if t.nodes[kid].kind == .LocalFn { skipped.push(c.r.of[kid]) }
+        }
+        compile_statement(mut c, mut vm, t, kid)?
+    }
+    if skipped.len() > 0 {
+        let v = uses(c, t, node.kids[1], skipped)
+        if v != NO_VAR {
+            let name = if c.r.vars[v.to_u64()].name is .Str { id: s, .. } { std.text.from_utf8_lossy(bytes_of(vm, s)) } else { "" }
+            fail Stop { line: begin_line(t, node.kids[1]).to_u64(), why: "Local $name used in the repeat..until condition is undefined because continue statement on line ${c.b.loops[l].first} jumps over it" }
+        }
+    }
+    let next = here_now(c)
+    c.b.line = begin_line(t, node.kids[1])
+    let done: Vec<u64> = []
+    condition(mut c, mut vm, t, node.kids[1], .None, mut done, true)?
+    let always = false
+    if constant(mut c, mut vm, t, node.kids[1]) is .Some(v) { always = !is_false(v) }
+    if !always { emit(mut c, .Jump, 0, 0, 0, 0); let back = last(c); patch(mut c, back, start_) }
+    let end = here_now(c)
+    patch_all(mut c, done, end)
+    drop_locals(mut c, from)
+    close_loop(mut c, next, end)
+    c.b.top = top
+}
+
+priv fn uses(c: Comp, t: convert.Tree, id: u64, vars: Vec<u32>) -> u32 {
+    let node = t.nodes[id]
+    if node.kind == .Name { let v = c.r.of[id]; if v != NO_VAR && vars.contains(v) { return v } }
+    for kid in node.kids { let v = uses(c, t, kid, vars); if v != NO_VAR { return v } }
+    NO_VAR
+}
+
+priv fn compile_local(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let names = t.nodes[node.kids[0]].kids
+    let values = t.nodes[node.kids[1]].kids
+    // Names that keep one constant value need no register.
+    let simple = values.len() <= names.len()
+    for i in 0..names.len() {
+        let v = c.r.of[names[i]].to_u64()
+        let fixed: Option<V> = .None
+        if i < values.len() { fixed = constant(mut c, mut vm, t, values[i]) }
+        else if values.len() == 0 { fixed = .Some(V.Nil) }
+        else if !many(t, values[values.len() - 1]) { fixed = .Some(V.Nil) }
+        if c.r.vars[v].written { fixed = .None }
+        if fixed is .Some(x) { c.r.vars[v].constant = true; c.r.vars[v].value = x } else { simple = false }
+    }
+    if simple {
+        if vm.halts.on { for n in names { let v = c.r.of[n]; let k = k_value(mut c, c.r.vars[v.to_u64()].value); note_local(mut c, vm, v, 0, k) } }
+        return
+    }
+    if names.len() == 1 && values.len() == 1 {
+        if local_of(c, t, values[0]) is .Some(o) {
+            let v = c.r.of[names[0]]
+            let from = c.r.of[unwrap(t, values[0])].to_u64()
+            if !c.r.vars[v.to_u64()].written && !c.r.vars[from].written { add_local(mut c, vm, v, o.reg)?; return }
+        }
+    }
+    let regs = take(mut c, names.len())?
+    list_to(mut c, mut vm, t, values, regs, names.len())?
+    for i in 0..names.len() { let v = c.r.of[names[i]]; if vm.halts.on { place_wrote(mut c, mut vm, t, names[i], regs + i) }; add_local(mut c, vm, v, regs + i)?; wrap(mut c, v) }
+}
+
+/// Mark the registers read by this expression among those already assigned.
+priv fn mark_reads(c: Comp, t: convert.Tree, id: u64, assigned: Vec<u64>, mut conflict: Vec<u64>) {
+    let node = t.nodes[id]
+    if node.kind == .Name {
+        if local_of(c, t, id) is .Some(o) { if assigned.contains(o.reg) { conflict.push(o.reg) } }
+        return
+    }
+    for kid in node.kids { mark_reads(c, t, kid, assigned, mut conflict) }
+}
+
+priv fn compile_assign(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let targets = t.nodes[node.kids[0]].kids
+    let values = t.nodes[node.kids[1]].kids
+    if targets.len() == 1 && values.len() == 1 {
+        let to = place_of(mut c, mut vm, t, targets[0])?
+        if to.at is .Reg { reg, cell } { if !cell { value_to(mut c, mut vm, t, values[0], reg, false)?; if vm.halts.on { place_wrote(mut c, mut vm, t, targets[0], reg) }; return } }
+        let x = operand(mut c, mut vm, t, values[0])?
+        let r = settle(mut c, x)?
+        c.b.line = to.line
+        store(mut c, to.at, r)?
+        if vm.halts.on { place_wrote(mut c, mut vm, t, targets[0], r) }
+        if vm.meter.on { if moves_clock(vm.meter, t, id) { emit(mut c, .Clock, r, 0, 0, 0) } }
+        return
+    }
+    let places: Vec<Target> = []
+    for target in targets { places.push(place_of(mut c, mut vm, t, target)?) }
+    // A variable read after it is assigned needs its old value.
+    let assigned: Vec<u64> = []
+    let conflict: Vec<u64> = []
+    for i in 0..places.len() { if places[i].at is .Reg { reg, .. } {
+        if i < values.len() { mark_reads(c, t, values[i], assigned, mut conflict) }
+        assigned.push(reg)
+    } }
+    for i in 0..places.len() { if !(places[i].at is .Reg { .. }) && i < values.len() { mark_reads(c, t, values[i], assigned, mut conflict) } }
+    for i in places.len()..values.len() { mark_reads(c, t, values[i], assigned, mut conflict) }
+    for p in places {
+        match p.at {
+            .Named { o, .. } | .Numbered { o, .. } => if assigned.contains(o.reg) { conflict.push(o.reg) },
+            .Keyed { o, key } => { if assigned.contains(o.reg) { conflict.push(o.reg) }; if assigned.contains(key.reg) { conflict.push(key.reg) } },
+            _ => ()
+        }
+    }
+    let temps: Vec<u64> = []
+    for p in places { if p.at is .Reg { reg, .. } { temps.push(if conflict.contains(reg) { take(mut c, 1)? } else { NOWHERE }) } else { temps.push(NOWHERE) } }
+    // Where each value is. NOWHERE: already in its place.
+    let from: Vec<u64> = []
+    for i in 0..std.num.min(places.len(), values.len()) {
+        if i + 1 == values.len() && places.len() > values.len() {
+            let rest = places.len() - values.len() + 1
+            let at = take(mut c, rest)?
+            rest_to(mut c, mut vm, t, values[i], at, rest)?
+            for j in 0..rest { from.push(at + j) }
+        } else if places[i].at is .Reg { reg, cell } {
+            if temps[i] != NOWHERE { value_to(mut c, mut vm, t, values[i], temps[i], false)?; from.push(temps[i]) }
+            else if cell {
+                let top = c.b.top
+                let r = take(mut c, 1)?
+                value_to(mut c, mut vm, t, values[i], r, true)?
+                emit(mut c, .SetCell, reg, r, 0, 0)
+                c.b.top = top
+                from.push(NOWHERE)
+            } else { value_to(mut c, mut vm, t, values[i], reg, false)?; from.push(NOWHERE) }
+        } else { let x = operand(mut c, mut vm, t, values[i])?; from.push(if x.cell { HASH + x.reg } else { x.reg }) }
+    }
+    for i in places.len()..values.len() { side_effects(mut c, mut vm, t, values[i])? }
+    for i in 0..places.len() {
+        if places[i].at is .Reg { .. } { continue }
+        let top = c.b.top
+        c.b.line = places[i].line
+        let r = if from[i] >= HASH { settle(mut c, Opnd { reg: from[i] - HASH, cell: true })? } else { from[i] }
+        store(mut c, places[i].at, r)?
+        c.b.top = top
+    }
+    for i in 0..places.len() { if places[i].at is .Reg { .. } { if from[i] != NOWHERE { store(mut c, places[i].at, from[i])? } } }
+}
+
+priv fn compile_compound(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) needs { Libm } fails { Stop } {
+    let node = t.nodes[id]
+    let to = place_of(mut c, mut vm, t, node.kids[0])?
+    let plain = false
+    let target: u64 = 0
+    if to.at is .Reg { reg, cell } { if !cell { plain = true; target = reg } }
+    if !plain { target = take(mut c, 1)? }
+    if node.text == ".." {
+        let parts: Vec<u64> = [node.kids[1]]
+        unroll(t, mut parts)
+        let from = take(mut c, 1 + parts.len())?
+        c.b.line = to.line
+        fetch(mut c, to.at, from)?
+        for i in 0..parts.len() { value_to(mut c, mut vm, t, parts[i], from + 1 + i, true)? }
+        emit(mut c, .Concat, target, from, from + parts.len(), 0)
+    } else {
+        // A variable is read when the operation runs; a field, before.
+        let late = to.at is .Reg { .. }
+        if !late { c.b.line = to.line; fetch(mut c, to.at, target)? }
+        let op = arith_code(node.text)
+        if number_of(mut c, mut vm, t, node.kids[1]) is .Some(v) {
+            if late && !plain { fetch(mut c, to.at, target)? }
+            let k = k_value(mut c, v)
+            emit_arith_k(mut c, op, target, target, k)
+        } else {
+            let x = operand(mut c, mut vm, t, node.kids[1])?
+            if late && !plain { fetch(mut c, to.at, target)? }
+            let r = settle(mut c, x)?
+            emit_arith(mut c, op, target, target, r)
+        }
+    }
+    if !plain { c.b.line = to.line; store(mut c, to.at, target)? }
+    if vm.halts.on { place_wrote(mut c, mut vm, t, node.kids[0], target) }
+}

@@ -6,10 +6,18 @@
 //   Sauvegarde.on_ready({ player => … })                the data of this player is here
 //   let pets = Sauvegarde.get(player, "Pets")           a table to read and change, or nil
 //   Sauvegarde.save_now(player)                         true once it is really written
+//   Sauvegarde.lend(player)                             written and given back, before a trip
+//   Sauvegarde.take_back(player)                        the trip failed: this server has it again
 //
-// Values must be text, numbers, booleans or tables of them.
+// Values must be text, numbers, booleans or tables of them. Anything else is left
+// out, and a warning names it: the rest is still saved.
+// A part whose shape changed (a list yesterday, names today) starts again, alone. What
+// it was is kept in the part KeptAside, under the same name, and a warning says so.
+// To change the shape of a part and lose nothing: one step in SauvegardeEtapes.
 // Only UpdateAsync is used. The entry holds a lock, so two servers never write
 // the same player. A failed load never writes over what is saved.
+// What no kit can keep: what happened after the last write of a server that stops
+// at once (AutosaveSeconds at most), and a visit that began while the store was down.
 namespace sauvegarde
 
 pub fn module() {
@@ -17,6 +25,21 @@ pub fn module() {
     let HttpService = game.GetService("HttpService")
     let Players = game.GetService("Players")
     let Settings = require(game.GetService("ReplicatedStorage").SauvegardeSettings)
+    let Demandes = require(script.Parent.Demandes)
+    let Noms = require(script.Parent.SauvegardeNoms)
+    let Formes = require(script.Parent.SauvegardeFormes)
+
+    // Corrected in the table itself, for the kits that read it too.
+    fn number(name, value, low, high, usual) {
+        if Demandes.whole(value, low, high) { return value }
+        warn("SauvegardeSettings: ${name} must be a whole number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let often = number("AutosaveSeconds", Settings.AutosaveSeconds, 10, 3600, 120)
+    Settings.AutosaveSeconds = often
+    Settings.LockSeconds = number("LockSeconds", Settings.LockSeconds, often * 2 + 1, 86400, math.floor(often * 2.5))
+    Settings.Tries = number("Tries", Settings.Tries, 1, 6, 5)
+    Settings.LoadSeconds = number("LoadSeconds", Settings.LoadSeconds, 20, 300, 40)
 
     let Sauvegarde = Table {}
     let starts = Table {}
@@ -29,6 +52,149 @@ pub fn module() {
         let out = Table {}
         for (key, item) in value { out[key] = copy(item) }
         return out
+    }
+
+    // Why a data store refuses this value, or nil. `above`: the tables that hold it.
+    fn refused(value, above) {
+        let kind = typeof(value)
+        if above && above[value] { return "a table inside itself" }
+        if kind == "string" { return if utf8.len(value) { () } else { "a text cut in the middle of a letter" } }
+        return if kind == "table" || kind == "number" || kind == "boolean" || kind == "buffer" { () } else { "a ${kind}" }
+    }
+
+    // What a warning already said.
+    let told = Table {}
+
+    fn tell_once(name, words) {
+        if told[name] { return }
+        told[name] = true
+        warn("Sauvegarde: ${words}")
+    }
+
+    // A copy that the data store accepts: one refused value would stop the whole
+    // save, money included. A list closes up, so that it has no hole. A list that
+    // also has names is refused too: the names go to `mixed`, and `unmix` puts them back.
+    // Without a list, a name that is a number would come back as a text: it is written
+    // as one, and `mixed` says in which table to read it as a number again.
+    fn clean(value, part, mixed, path, above) {
+        if typeof(value) != "table" { return value }
+        let out = Table {}
+        above[value] = true
+        fn good(key, item) {
+            let name = part || tostring(key)
+            let kind = typeof(key)
+            let why = if kind != "string" && kind != "number" { "a name that is not text" } else { refused(key) || refused(item, above) }
+            if why { tell_once("${name}: ${why}", "${tostring(key)} of ${name} is not saved: it is ${why}") }
+            return !why
+        }
+        fn inside(key, item, to) {
+            let way = table.clone(path)
+            table.insert(way, to)
+            return clean(item, part || tostring(key), mixed, way, above)
+        }
+        let list = luau.len(value)
+        for i in 1..=list {
+            if good(i, value[i]) { table.insert(out, inside(i, value[i], luau.len(out) + 1)) }
+        }
+        let listed = luau.len(out) > 0
+        let (numbers, alike) = (false, false)
+        for (key, _) in value {
+            if typeof(key) == "number" { numbers = true } else if typeof(key) == "string" && tonumber(key) { alike = true }
+        }
+        // The number 40 and the text "40" in the same table: the numbers go apart.
+        let apart = numbers && alike
+        if numbers && !listed && !alike { table.insert(mixed, Table { At: table.clone(path), Numbers: true }) }
+        for (key, item) in value {
+            if typeof(key) == "number" && key >= 1 && key <= list && key % 1 == 0 { continue }
+            if !good(key, item) { continue }
+            if !listed && !(apart && typeof(key) == "number") {
+                let name = if typeof(key) == "number" { tostring(key) } else { key }
+                out[name] = inside(key, item, name)
+                continue
+            }
+            // What is inside goes with it, and is mixed in its own place.
+            let more = Table {}
+            let name = part || tostring(key)
+            let (at, kept) = (table.clone(path), clean(item, name, more, Table {}, above))
+            table.insert(mixed, Table { At: at, Name: key, Value: kept, More: if luau.len(more) > 0 { more } else { () } })
+            if listed { tell_once("${name} mixed", "${tostring(path[luau.len(path)] || "the data")} of ${name} holds a list and names together, which a data store refuses: they are saved apart and put back at the next visit") }
+        }
+        above[value] = ()
+        return out
+    }
+
+    // What is written for a player. `held`: the parts that only a newer server reads.
+    fn cleaned(data, held) {
+        let mixed = Table {}
+        if held {
+            data = table.clone(data)
+            for (name, value) in held { data[name] = value }
+        }
+        let out = clean(data, (), mixed, Table {}, Table {})
+        out.KeptMixed = if luau.len(mixed) > 0 { mixed } else { () }
+        return out
+    }
+
+    // Puts back the names that `clean` took out of a list, and those that are numbers.
+    // The last one first: a table is named by its path before its own names change.
+    fn unmix(data, mixed) {
+        for i in 1..=luau.len(mixed) {
+            let one = mixed[luau.len(mixed) + 1 - i]
+            if typeof(one) != "table" || typeof(one.At) != "table" || (one.Name == () && !one.Numbers) { continue }
+            let home = data
+            for (_, step) in one.At { home = if typeof(home) == "table" { home[step] } else { () } }
+            if typeof(home) != "table" { continue }
+            if one.Numbers {
+                for (key, item) in table.clone(home) {
+                    let number = if typeof(key) == "string" { tonumber(key) } else { () }
+                    if number && home[number] == () { (home[key], home[number]) = ((), item) }
+                }
+                continue
+            }
+            if home[one.Name] != () { continue }
+            if typeof(one.More) == "table" && typeof(one.Value) == "table" { unmix(one.Value, one.More) }
+            home[one.Name] = one.Value
+        }
+    }
+
+    // A list alone, names alone, or "any": both, an empty table, a list with holes.
+    fn shape(value) {
+        if typeof(value) != "table" { return typeof(value) }
+        let (words, count) = (0, 0)
+        for (key, _) in value {
+            count += 1
+            if typeof(key) == "string" { words += 1 }
+        }
+        if count == 0 || (words > 0 && words < count) { return "any" }
+        return if words > 0 { "names" } else if luau.len(value) == count { "list" } else { "any" }
+    }
+
+    // Keeps a value that the game cannot use under the name it had.
+    fn put_aside(data, name, value, why) {
+        if typeof(data.KeptAside) != "table" { data.KeptAside = Table {} }
+        let (place, again) = (name, 2)
+        while data.KeptAside[place] != () {
+            place = "${name} ${again}"
+            again += 1
+        }
+        data.KeptAside[place] = value
+        tell_once("${name} aside", "${name} ${why}: it starts again, and what it was is kept in KeptAside. The rest is saved")
+    }
+
+    // The saved part, or a new one when its shape is not the one the game starts with:
+    // filled as it is, it would mix a list and names.
+    fn fitted(data, name, value, start) {
+        let (was, now) = (shape(value), shape(start))
+        if (was == "list" && now == "names") || (was == "names" && now == "list") {
+            put_aside(data, name, value, if was == "list" { "was saved as a list, and the game starts it with names" } else { "was saved with names, and the game starts it as a list" })
+            return copy(start)
+        }
+        if was == "names" && now == "names" {
+            for (key, item) in start {
+                if typeof(item) == "table" && typeof(value[key]) == "table" { value[key] = fitted(data, "${name}.${key}", value[key], item) }
+            }
+        }
+        return value
     }
 
     // A test may give its own `Store`, with the function UpdateAsync.
@@ -53,10 +219,14 @@ pub fn module() {
         return Table { Id: profile.id, Time: os.time() }
     }
 
+    // A server that runs gives a player back in a few seconds, or writes its lock
+    // again. One that stopped does neither: after LoadSeconds its lock is taken.
     fn load(profile) {
         let begin = os.clock()
+        let first = ()
         while true {
             let locked = false
+            let late = os.clock() - begin >= Settings.LoadSeconds
             let (ok, entry) = update(profile.key, { old =>
                 locked = false
                 if old != () && (typeof(old) != "table" || typeof(old.Data) != "table") {
@@ -64,15 +234,18 @@ pub fn module() {
                 }
                 let lock = old && old.Lock
                 if lock && lock.Id != profile.id && os.time() - lock.Time < Settings.LockSeconds {
-                    // Returning nil leaves the entry as it is.
-                    locked = true
-                    return ()
+                    first = first || lock
+                    if !late || profile.leaving || lock.Id != first.Id || lock.Time != first.Time {
+                        // Returning nil leaves the entry as it is.
+                        locked = true
+                        return ()
+                    }
                 }
                 let next = Table { Data: if old { old.Data } else { Table {} }, Lock: lock_of(profile) }
                 return (next, [profile.user])
             })
             if ok && !locked && entry { return entry.Data }
-            if !ok || profile.leaving || os.clock() - begin >= Settings.LoadSeconds { return () }
+            if !ok || profile.leaving || late { return () }
             task.wait(3)
         }
     }
@@ -81,18 +254,21 @@ pub fn module() {
     fn write(profile, last) {
         while profile.busy { task.wait(0.1) }
         // The last write came after every change: its result answers for all.
-        if profile.state == "closed" || profile.lost { return profile.kept == true && !profile.lost }
+        if profile.state == "closed" || profile.lost || (profile.lent && !last) { return profile.kept == true && !profile.lost }
         profile.busy = true
         let lost = false
         let (ok, entry) = update(profile.key, { old =>
-            lost = typeof(old) != "table" || !old.Lock || old.Lock.Id != profile.id
+            let lock = typeof(old) == "table" && old.Lock
+            // After a trip that failed, the lock is free: this server takes it again.
+            lost = typeof(old) != "table" || (if lock { lock.Id != profile.id } else { !profile.unsure })
             if lost { return () }
-            let next = Table { Data: if profile.state == "ready" { copy(profile.data) } else { old.Data } }
+            let next = Table { Data: if profile.state == "ready" { cleaned(profile.data, profile.held) } else { old.Data } }
             if !last { next.Lock = lock_of(profile) }
             return (next, [profile.user])
         })
         profile.busy = false
         profile.kept = ok && !lost && entry != () && profile.state == "ready"
+        if ok && !lost { profile.unsure = false }
         if ok && lost && profile.state == "ready" {
             profile.lost = true
             warn("Sauvegarde: another server opened ${profile.key}")
@@ -110,7 +286,11 @@ pub fn module() {
         }
         profile.leaving = true
         while profile.state == "loading" { task.wait(0.1) }
-        write(profile, true)
+        // While this server runs, it holds the only copy: it tries again.
+        let begin = os.clock()
+        // Lent, all of it is written already, and the next server may have it by now.
+        while profile.busy { task.wait(0.1) }
+        while !(profile.lent && profile.kept) && !write(profile, true) && profile.state == "ready" && !profile.lost && os.clock() - begin < Settings.LockSeconds { task.wait(5) }
         profile.state = "closed"
         profiles[player] = ()
     }
@@ -124,9 +304,23 @@ pub fn module() {
         let profile = Table {
             player: player, user: player.UserId, key: "Player_${player.UserId}",
             id: HttpService.GenerateGUID(false), state: "loading",
+            fitted: Table {},
         }
         profiles[player] = profile
         let data = load(profile)
+        if data {
+            let (ok, why) = pcall({ =>
+                if typeof(data.KeptMixed) == "table" { unmix(data, data.KeptMixed) }
+                data.KeptMixed = ()
+                Noms.follow(data)
+                profile.held = Formes.follow(data, { name, value, why => put_aside(data, name, value, why) })
+            })
+            // Half changed, it must not be written: what is saved stays as it is.
+            if !ok {
+                warn("Sauvegarde: the data of ${profile.key} could not be read: ${tostring(why)}")
+                data = ()
+            }
+        }
         profile.data = data || Table {}
         profile.state = if data { "ready" } else { "temporary" }
         if profile.leaving { return }
@@ -161,12 +355,17 @@ pub fn module() {
     // The table of this player under `name`, or nil: not loaded yet, or leaving.
     fn Sauvegarde.get(player, name) {
         let profile = profiles[player]
-        if !profile || !profile.data || profile.leaving || profile.lost { return () }
+        if !profile || !profile.data || profile.leaving || profile.lost || profile.lent { return () }
         let part = profile.data[name]
         if typeof(part) != "table" {
+            if part != () { put_aside(profile.data, name, part, "was saved as a ${typeof(part)}, not a table") }
             part = Table {}
             profile.data[name] = part
+        } else if starts[name] && profile.fitted[name] != starts[name] {
+            part = fitted(profile.data, name, part, starts[name])
+            profile.data[name] = part
         }
+        profile.fitted[name] = starts[name]
         // A value added to the game later reaches old players too.
         for (key, value) in starts[name] || Table {} {
             if part[key] == () { part[key] = copy(value) }
@@ -174,10 +373,11 @@ pub fn module() {
         return part
     }
 
-    // Is what happens now kept for the next visit?
-    fn Sauvegarde.kept(player) {
+    // Is what happens now kept for the next visit? With a name: in this part.
+    fn Sauvegarde.kept(player, name) {
         let profile = profiles[player]
-        return profile != () && profile.state == "ready" && !profile.leaving && !profile.lost
+        if name && profile && profile.held && profile.held[name] != () { return false }
+        return profile != () && profile.state == "ready" && !profile.leaving && !profile.lost && !profile.lent
     }
 
     // Runs `f` for each player whose data is here, now and later.
@@ -198,10 +398,45 @@ pub fn module() {
         }
     }
 
+    // The names of all that is saved of this player.
+    fn Sauvegarde.parts(player) {
+        let out = Table {}
+        let profile = profiles[player]
+        for (name, _) in profile && profile.data || Table {} { table.insert(out, name) }
+        return out
+    }
+
     fn Sauvegarde.save_now(player) {
         let profile = profiles[player]
         if !profile || !profile.data { return false }
         return write(profile, false)
+    }
+
+    // Before a trip to another server: what this player has is written, then given back, and
+    // nothing changes it here from now on. False: not written, all is as before.
+    fn Sauvegarde.lend(player) {
+        let profile = profiles[player]
+        if !profile || !profile.data || profile.leaving || profile.lost || profile.lent { return false }
+        profile.lent = true
+        // The answer of a first try can be lost: the second one then finds the lock free.
+        profile.unsure = true
+        // Nobody keeps anything in this visit: there is nothing to lose.
+        if profile.state != "ready" || write(profile, true) { return true }
+        profile.lent = false
+        task.spawn(write, profile, false)
+        return false
+    }
+
+    // The trip failed and the player is still here: what happens counts again, and is
+    // written at once. False: not written yet, or another server has this player.
+    fn Sauvegarde.take_back(player) {
+        let profile = profiles[player]
+        if !profile || profile.leaving { return false }
+        if profile.lent {
+            profile.lent = false
+            profile.unsure = true
+        }
+        return profile.state != "ready" || write(profile, false)
     }
 
     // The server stops: every player at once, within the 30 seconds Roblox gives.

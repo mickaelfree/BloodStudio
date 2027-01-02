@@ -7,8 +7,14 @@
 //   Mouvements.allow = { player, name => return player.Team != () }   who may act
 //   Mouvements.play(character, "recu")        from a script, also for an NPC
 //   Mouvements.stop(character)                interrupts it
+//   Mouvements.aim(character, point)          his tool looks there, () to stop
+//   Mouvements.mount(character, model)        gets into it; false when he cannot
+//   Mouvements.dismount(character)            and out of it, beside
+//   Mouvements.vehicle(character)             the model he is in, or nil
 //   Mouvements.Moment.Event.Connect({ character, name, moment, part => … })
 //       "contact" is the moment of the blow; part: main_d, pied_d, lame…
+//       recharger: retire, prend, entre, arme, pret: give the bullets at "entre"
+//       monter: poignee, marche, plancher, assis, volant; the other way to get out
 namespace mouvements
 
 pub fn module() {
@@ -17,12 +23,16 @@ pub fn module() {
     let Settings = require(ReplicatedStorage.MouvementsSettings)
     let Poses = require(ReplicatedStorage.MouvementsPoses)
     let Temps = require(ReplicatedStorage.MouvementsTemps)
+    let Prises = require(ReplicatedStorage.MouvementsPrises)
 
     let Mouvements = Table { allow: { player, name => return true }, Moment: Instance.new("BindableEvent") }
     // Character → the movement under way. Player → the hours of each action.
     let running = Table {}
     let ready = Table {}
     let asked = Table {}
+    // Character → the vehicle he is in, or goes to. Place → who is there.
+    let busy = Table {}
+    let taken = Table {}
     let number = 0
 
     let show = Instance.new("RemoteEvent")
@@ -55,7 +65,8 @@ pub fn module() {
 
     // From a script: always from the beginning, and over what goes on.
     fn Mouvements.play(character, name) {
-        if !Poses.Clips[name] || !alive(character) { return false }
+        // The one that climbs needs a vehicle: see mount.
+        if !Poses.Clips[name] || Poses.Clips[name].Rise || !alive(character) || busy[character] { return false }
         let parts = Temps.parts(name)
         if luau.len(parts) == 1 { return start(character, name, 1) }
         // The whole chain, in one piece.
@@ -83,12 +94,197 @@ pub fn module() {
         return running[character] && running[character].Name
     }
 
+    // Aiming -----------------------------------------------------------------
+
+    fn sound(point) {
+        return typeof(point) == "Vector3" && point == point && point.Magnitude < 1000000
+    }
+
+    // The attribute goes to every client, also to those who come later.
+    fn Mouvements.aim(character, point) {
+        if point == () { character.SetAttribute("MouvementsVise", ()); return true }
+        if !sound(point) || !alive(character) { return false }
+        character.SetAttribute("MouvementsVise", point)
+        // A player turns himself. Nobody else does it for an NPC.
+        if !Players.GetPlayerFromCharacter(character) && !busy[character] {
+            let root = character.HumanoidRootPart
+            let way = (point - root.Position) * Vector3.new(1, 0, 1)
+            if way.Magnitude > 1 && way.Unit.Dot(root.CFrame.LookVector) < 0.75 { root.CFrame = CFrame.lookAt(root.Position, root.Position + way) }
+        }
+        return true
+    }
+
+    // Vehicles ---------------------------------------------------------------
+
+    fn place_of(model) {
+        let place = model && model.FindFirstChild("Place", true)
+        return if place && place.IsA("Attachment") { place } else { () }
+    }
+
+    fn stand_of(character) {
+        let kind = if character.FindFirstChild("Torso") { "R6" } else { "R15" }
+        return Prises.stand(Table { Kind: kind, Human: character.FindFirstChildOfClass("Humanoid"), Root: character.HumanoidRootPart })
+    }
+
+    fn turned(frame) {
+        let (_, yaw, _) = frame.ToOrientation()
+        return CFrame.new(frame.Position) * CFrame.Angles(0, yaw, 0)
+    }
+
+    // The ground under a place, without the vehicle and who goes there.
+    fn ground_under(frame, stand, model, character) {
+        let about = RaycastParams.new()
+        about.FilterType = Enum.RaycastFilterType.Exclude
+        about.FilterDescendantsInstances = [model, character]
+        let hit = workspace.Raycast(frame.Position, Vector3.new(0, -stand - 6, 0), about)
+        return hit && frame.Rotation + Vector3.new(frame.Position.X, hit.Position.Y + stand, frame.Position.Z)
+    }
+
+    // Nothing between the seat and where he comes out.
+    fn way_out(place, frame, model, character) {
+        let about = RaycastParams.new()
+        about.FilterType = Enum.RaycastFilterType.Exclude
+        about.FilterDescendantsInstances = [model, character]
+        let begin = place.WorldPosition + Vector3.new(0, 3, 0)
+        return !workspace.Raycast(begin, frame.Position - begin, about)
+    }
+
+    fn let_go(character, state) {
+        if busy[character] != state { return () }
+        busy[character] = ()
+        if taken[state.Place] == character { taken[state.Place] = () }
+        for (_, link) in state.Links { link.Disconnect() }
+        for (_, item) in [state.Weld, state.Value] { if item { item.Destroy() } }
+        let root = character.FindFirstChild("HumanoidRootPart")
+        if root { root.Anchored = false }
+        let human = character.FindFirstChildOfClass("Humanoid")
+        if human && state.Sat { human.Sit = false }
+    }
+
+    // The marks of the movement, for the server. `back`: from the last one.
+    fn marks_of(character, state, back) {
+        let clip = Poses.Clips.monter
+        for (_, mark) in clip.Marks {
+            task.delay(if back { clip.Length - mark.At } else { mark.At }, { =>
+                if busy[character] == state && state.Back == back && alive(character) { Mouvements.Moment.Fire(character, "monter", mark.Name, mark.Part) }
+            })
+        }
+    }
+
+    fn Mouvements.vehicle(character) {
+        let state = busy[character]
+        return state && state.Sat && state.Model
+    }
+
+    fn Mouvements.mount(character, model) {
+        let place = place_of(model)
+        if !place || !alive(character) || busy[character] || taken[place] { return false }
+        let root = character.HumanoidRootPart
+        let human = character.FindFirstChildOfClass("Humanoid")
+        let stand = stand_of(character)
+        let begin = Prises.start(turned(place.WorldCFrame), stand)
+        let far = (begin.Position - root.Position) * Vector3.new(1, 0, 1)
+        if human.Sit || far.Magnitude > Settings.Board.Reach || math.abs(begin.Y - root.Position.Y) > 4 { return false }
+        if place.Parent.AssemblyLinearVelocity.Magnitude > 2 { return false }
+        let ground = ground_under(begin, stand, model, character)
+        if !ground { return false }
+        Mouvements.stop(character)
+        Mouvements.aim(character, ())
+        let state = Table { Place: place, Model: model, Links: Table {}, Back: false }
+        busy[character] = state
+        taken[place] = character
+        table.insert(state.Links, human.Died.Connect({ => let_go(character, state) }))
+        table.insert(state.Links, place.AncestryChanged.Connect({ => if !place.IsDescendantOf(workspace) { let_go(character, state) } }))
+
+        task.spawn({ =>
+            // He walks to the step like anyone; a player may go elsewhere instead.
+            let limit = os.clock() + 2.5
+            human.MoveTo(ground.Position)
+            while busy[character] == state && os.clock() < limit {
+                if ((ground.Position - root.Position) * Vector3.new(1, 0, 1)).Magnitude < 0.8 { break }
+                task.wait(0.05)
+            }
+            if busy[character] != state { return () }
+            if ((ground.Position - root.Position) * Vector3.new(1, 0, 1)).Magnitude > 1.5 { return let_go(character, state) }
+            // He turns to the vehicle and puts his feet where the movement begins.
+            root.Anchored = true
+            show.FireAllClients("ready", character)
+            let old = root.CFrame
+            for i in 1..=10 {
+                root.CFrame = old.Lerp(ground, i / 10)
+                task.wait(0.05)
+                if busy[character] != state { return () }
+            }
+            let clip = Poses.Clips.monter
+            show.FireAllClients("board", character, place, ground, false)
+            marks_of(character, state, false)
+            task.wait(clip.Length)
+            if busy[character] != state || !alive(character) { return () }
+            // Held by a weld, so that he follows wherever the vehicle goes.
+            let holder = place.Parent
+            root.CFrame = place.WorldCFrame * CFrame.new(0, stand, 0)
+            let weld = Instance.new("Weld")
+            weld.Name = "MouvementsSiege"
+            weld.Part0 = holder
+            weld.Part1 = root
+            weld.C0 = place.CFrame * CFrame.new(0, stand, 0)
+            weld.Parent = root
+            state.Weld = weld
+            let value = Instance.new("ObjectValue")
+            value.Name = "MouvementsPlace"
+            value.Value = place
+            value.Parent = character
+            state.Value = value
+            state.Sat = true
+            human.Sit = true
+            root.Anchored = false
+            // The jump of Roblox takes him out.
+            table.insert(state.Links, human.GetPropertyChangedSignal("Sit").Connect({ =>
+                if !human.Sit && busy[character] == state && !state.Back && alive(character) && !Mouvements.dismount(character) { human.Sit = true }
+            }))
+        })
+        return true
+    }
+
+    fn Mouvements.dismount(character) {
+        let state = busy[character]
+        if !state || !state.Sat || state.Back || !alive(character) { return false }
+        let root = character.HumanoidRootPart
+        let stand = stand_of(character)
+        if state.Place.Parent.AssemblyLinearVelocity.Magnitude > 2 { return false }
+        let begin = Prises.start(turned(state.Place.WorldCFrame), stand)
+        let ground = ground_under(begin, stand, state.Model, character)
+        if !ground || !way_out(state.Place, ground, state.Model, character) { return false }
+        state.Back = true
+        root.Anchored = true
+        show.FireAllClients("board", character, state.Place, ground, true)
+        marks_of(character, state, true)
+        task.delay(Poses.Clips.monter.Length, { =>
+            if busy[character] != state { return () }
+            let_go(character, state)
+            root.CFrame = ground
+        })
+        return true
+    }
+
+    // The nearest vehicle he may get into.
+    fn nearest(character) {
+        let (best, least) = ((), Settings.Board.Reach)
+        for (_, model) in game.GetService("CollectionService").GetTagged(Settings.Board.Tag) {
+            let place = model.IsDescendantOf(workspace) && place_of(model)
+            if !place || taken[place] { continue }
+            let far = (Prises.start(turned(place.WorldCFrame), 3).Position - character.HumanoidRootPart.Position).Magnitude
+            if far < least { best = model; least = far }
+        }
+        return best
+    }
+
     // A player asks: the rhythm is the one of the movement itself.
     fn act(player, name) {
         let about = Settings.Actions[name]
         let character = player.Character
         if !alive(character) || !Mouvements.allow(player, name) { return false }
-        if about.Tool && !character.FindFirstChildOfClass("Tool") { return false }
+        if !Temps.holds(character, about.Tool) || busy[character] { return false }
         let now = os.clock()
         let hours = ready[player] || Table {}
         ready[player] = hours
@@ -114,14 +310,45 @@ pub fn module() {
         if asked[player] && now - asked[player] < 0.1 { return () }
         if player.Parent == () { return () }
         asked[player] = now
+        if name == "monter" {
+            let character = player.Character
+            if !alive(character) || !Mouvements.allow(player, name) { return () }
+            if busy[character] { Mouvements.dismount(character) } else {
+                let model = nearest(character)
+                if model { Mouvements.mount(character, model) }
+            }
+            return ()
+        }
         if typeof(name) != "string" || !Settings.Actions[name] || !Poses.Clips[name] { return () }
         // The one who asked already shows it: he must know that it was refused.
         if !act(player, name) { show.FireClient(player, "no", player.Character, name) }
     })
     ask.Parent = ReplicatedStorage
 
+    // Where a player aims: only for the eyes. The game decides what a shot hits.
+    let eye = Instance.new("RemoteEvent")
+    eye.Name = "MouvementsEye"
+    let looked = Table {}
+    eye.OnServerEvent.Connect({ player, point =>
+        let character = player.Character
+        if player.Parent == () || !character { return () }
+        if point == () { character.SetAttribute("MouvementsVise", ()); return () }
+        let now = os.clock()
+        if looked[player] && now - looked[player] < 0.06 { return () }
+        looked[player] = now
+        if !sound(point) || !alive(character) || busy[character] || !Temps.holds(character, "Main_G") || !Mouvements.allow(player, "viser") { return () }
+        if (point - character.HumanoidRootPart.Position).Magnitude > Settings.Aim.Reach + 50 { return () }
+        character.SetAttribute("MouvementsVise", point)
+    })
+    eye.Parent = ReplicatedStorage
+
     fn leave(player) {
-        if player.Character { running[player.Character] = () }
+        let character = player.Character
+        if character {
+            running[character] = ()
+            if busy[character] { let_go(character, busy[character]) }
+        }
+        looked[player] = ()
         ready[player] = ()
         asked[player] = ()
     }

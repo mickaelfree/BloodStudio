@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The plays of a game that were already played. `project` says when an answer still
+// holds; this file reads and writes build/garde, and plays the others. Removing that folder
+// changes nothing but the time.
+namespace forge
+
+priv const KEPT_FOLDER: str = "build/garde"
+
+/// What all the plays of one command share.
+priv struct Memory {
+    // Empty: nothing is kept.
+    dir: str
+    program: project.Program
+    marked: str
+    // The machine and the blocks.
+    world: str
+}
+
+/// STUDIO_GARDE=0 plays everything and keeps nothing.
+priv fn memory_of(root: str, s: Session) -> Memory needs { std.sys.Fs, std.sys.Env } {
+    let none = Memory { dir: "", program: project.whole_program(""), marked: "", world: "" }
+    if (std.sys.Env.var("STUDIO_GARDE") ?? "") == "0" { return none }
+    let machine = std.sys.Fs.read(machine()) catch { std.sys.IoError { .. } => return none }
+    let program = project.read_program(s.program) ?? project.whole_program(s.program)
+    let marked = if program.apart() { program.marked() } else { "" }
+    Memory { dir: "$root/$KEPT_FOLDER", program, marked, world: "${bytes_hash(machine)}\n${text_hash(s.parts)}" }
+}
+
+/// The blocks of one model. `model`: the hash of all that makes them. `told`: with what is lost.
+@derive(std.Json)
+priv struct KeptModel { model: str, told: bool, text: str }
+
+/// The models already made into blocks, in one file.
+priv struct Shelf { file: str, world: str, kept: Vec<KeptModel>, places: Map<str, u64>, used: Set<str>, fresh: bool }
+
+/// A model is made by two programs, from its text and from the shapes of its folder: all
+/// of them are in the hash. What cannot be read keeps nothing.
+priv fn shelf_of(root: str, tool: str) -> Shelf needs { std.sys.Fs, std.sys.Env } {
+    let out = Shelf { file: "", world: "", kept: [], places: Map.new<str, u64>(), used: Set.new<str>(), fresh: false }
+    if (std.sys.Env.var("STUDIO_GARDE") ?? "") == "0" { return out }
+    let world = ""
+    for program in ["/proc/self/exe", tool.clone()] { world.push("${bytes_hash(std.sys.Fs.read(program) catch { std.sys.IoError { .. } => return out })}\n") }
+    if !shapes_in("$root/models", mut world) { return out }
+    out.world = world
+    out.file = "$root/$KEPT_FOLDER/modeles"
+    let text = std.sys.Fs.read_text(out.file) ?? ""
+    let cut = text.find("\n") ?? return out
+    let body = text[cut + 1..text.len()].clone()
+    if text_hash(body) != text[0..cut] { return out }
+    out.kept = std.json.decode<Vec<KeptModel>>(body) ?? []
+    for i in 0..out.kept.len() { out.places.insert("${out.kept[i].told} ${out.kept[i].model}", i) }
+    out
+}
+
+// Every shape from elsewhere that a model of this folder may take. False: one of them is not a plain file.
+priv fn shapes_in(dir: str, mut world: str) -> bool needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
+    let names = [e.name.clone() for e in all]
+    names.sort()
+    for name in names { for e in all {
+        if e.name != name { continue }
+        if e.kind is .Dir { world.push("$name/\n"); if !shapes_in("$dir/$name", mut world) { return false }; continue }
+        if !(e.kind is .File) { return false }
+        if !name.ends_with(".glb") && !name.ends_with(".obj") { continue }
+        world.push("$name ${bytes_hash(std.sys.Fs.read("$dir/$name") catch { std.sys.IoError { .. } => return false })}\n")
+    } }
+    true
+}
+
+fn Shelf.take(mut s: Shelf, source: str, told: bool) -> Option<str> {
+    if s.file.is_empty() { return .None }
+    let model = text_hash("${s.world}$source")
+    let _ = s.used.insert(model.clone())
+    let at = s.places.lookup("$told $model") ?? return .None
+    .Some(s.kept[at].text.clone())
+}
+
+fn Shelf.put(mut s: Shelf, source: str, told: bool, text: str) {
+    if s.file.is_empty() { return }
+    s.kept.push(KeptModel { model: text_hash("${s.world}$source"), told, text: text.clone() })
+    s.fresh = true
+}
+
+// The models of now, and no other: a folder that is worked on does not grow.
+fn Shelf.close(s: Shelf) needs { std.sys.Fs } {
+    if !s.fresh { return }
+    let body = std.json.encode([k.clone() for k in s.kept if s.used.contains(k.model)])
+    std.sys.Fs.make_dir_all(std.path.parent(s.file) ?? return) ?? ()
+    std.sys.Fs.write_atomic(s.file, "${text_hash(body)}\n$body") ?? ()
+}
+
+/// One play before it is run: what is known of it.
+priv struct Waiting { name: str, steps: Vec<sim.Step>, stop: f32, story: str, kept: Vec<project.KeptPlay>, standing: project.Standing }
+
+priv fn waiting(all: Vec<Source>, m: Memory, name: str) -> Waiting needs { std.sys.Fs } fails { BadTask } {
+    let steps = steps_of(all, name)?
+    let stop = last_time(steps) + 0.5
+    let out = Waiting { name: name.clone(), steps, stop, story: "", kept: [], standing: .Touched }
+    if m.dir.is_empty() { return out }
+    out.story = "${m.world}\n${sim.images(out.steps)}\n${sim.finish(sim.PARTS_MARK, "", out.steps, stop)}"
+    out.kept = project.kept_plays(std.sys.Fs.read_text("${m.dir}/$name.garde") ?? "")
+    for i in 0..out.kept.len() {
+        let found = out.kept[i].standing(m.program, out.story)
+        // Back to what was played before: that answer comes first.
+        if found == .Same { let k = out.kept[i].clone(); out.kept = [k]; out.standing = .Same; break }
+        if i == 0 { out.standing = found }
+    }
+    out
+}
+
+/// The answer of one play: the kept one when it holds, else the one of the machine.
+priv fn answer_of(s: Session, m: Memory, w: Waiting) -> sim.Outcome needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    if w.standing == .Same { return sim.read_log(w.kept[0].said) }
+    if m.dir.is_empty() { return moment(s, w.steps, w.stop)?.result }
+    let ran = feed("/", [machine(), "--game"], if m.program.apart() { "${sim.finish(m.marked, s.parts, w.steps, w.stop)}${project.MARKED_END}" } else { sim.finish(s.program, s.parts, w.steps, w.stop) }, 130)
+    let (functions, said, lined) = (Set.new<u64>(), ran.err.clone(), true)
+    let whole = true
+    if m.program.apart() {
+        match project.entered(ran.err) {
+            .Some(e) => { functions = e.ran.clone(); said = e.said.clone(); lined = e.lined },
+            .None => { whole = false },
+        }
+        // A script that only just fits in the limits of Luau has no room for a mark.
+        if !whole && ran.err.contains("Luau compile:") { return moment(s, w.steps, w.stop)?.result }
+    }
+    let result = sim.read_log(said)
+    if !ran.ok && !result.finished { fail BadTask { reason: if ran.err.is_empty() { "the Luau machine is missing, run make game-tools" } else { ran.err } } }
+    // A play that was stopped says nothing of the next one.
+    if whole && ran.ok && result.finished {
+        let text = project.keep(m.program, w.story, functions, lined, said).before(w.kept)
+        // A disk that is full, or that nobody may write: the play is only played again next time.
+        std.sys.Fs.make_dir_all(m.dir) ?? ()
+        std.sys.Fs.write_atomic("${m.dir}/${w.name}.garde", text) ?? ()
+    }
+    result
+}
+
+/// `studio play DIR NAME…`: these plays alone, with the answer of `studio play DIR`.
+priv fn play_names(all: Vec<Source>, wanted: Vec<str>) -> Vec<str> fails { BadTask } {
+    let names = [stem(f.path) for f in all if kind_of(f.path) is .Play]
+    if wanted.is_empty() { return names }
+    for name in wanted { if !names.contains(name) { fail BadTask { reason: "play/$name.play does not exist. Plays: ${std.text.join(names, ", ")}" } } }
+    wanted.clone()
+}
+
+/// Does this play speak of one of these files? `BoutiqueSettings` is the script of `Boutique`.
+pub fn speaks_of(name: str, text: str, files: Vec<str>) -> bool {
+    for file in files { let s = stem(file); if s == name || (s.starts_with(name) && name.len() >= 3) || text.contains(s) { return true } }
+    false
+}
+
+/// `studio play DIR --suivi FILE…`: one line of JSON as soon as something is known. First what
+/// `studio check` says, for a game born here, then the kept answers, then the plays that something they enter has changed, those that speak of the
+/// changed files first and the shortest before, then those where only lines moved.
+priv fn play_told(root: str, files: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let i = game_info(root)?
+    let all = Vec.new<Source>()
+    let s = if i.existing {
+        all = gathered(root, false, false)?.sources
+        let made = assemble(root, i, all)?
+        for x in made.issues { std.sys.Stdio.write_out("{\"event\":\"broken\",\"path\":${quote(x.path)},\"message\":${quote(x.message)}}\n")? }
+        if !made.issues.is_empty() { return 2 }
+        existing_session(made.data)?
+    } else {
+        // The answer of `studio check` on the way: the same work does both.
+        let (read, v) = read_and_judged(root, true)?
+        all = read.sources.clone()
+        std.sys.Stdio.write_out("{\"event\":\"checked\",\"check\":${verdict_text(all, v, i.name, "").trim()}}\n")?
+        if !v.built.issues.is_empty() { return 2 }
+        if has_whole(all) { existing_session(binary_place(v.built)?)? } else { session_of(all, v.place)? }
+    }
+    s.root = root.clone()
+    let m = memory_of(root, s)
+    let names = play_names(all, [])?
+    let texts = Map.new<str, str>()
+    for f in all { if kind_of(f.path) is .Play { texts.insert(stem(f.path), f.text.clone()) } }
+    let order = Vec.new<(u64, u64, Waiting)>()
+    for name in names {
+        let w = waiting(all, m, name)?
+        let rank: u64 = match w.standing { .Same => 0, .Moved => 3, .Touched => if speaks_of(name, texts.lookup(name) ?? "", files) { 1 } else { 2 } }
+        order.push((rank, (w.stop * 10.0).to_i64().to_u64(), w))
+    }
+    order.sort_by({ (a: (u64, u64, Waiting), b: (u64, u64, Waiting)) -> std.Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.name.cmp(b.2.name) } })
+    let held: u64 = 0
+    for (rank, _long, _w) in order { if rank == 0 { held += 1 } }
+    std.sys.Stdio.write_out("{\"event\":\"plays\",\"all\":${order.len()},\"kept\":$held}\n")?
+    // Each core takes the next one of the list: their order is the one of the answers.
+    let next = std.sync.Atomic.new(0u64)
+    let ends = std.tasks.for_n_bounded(std.num.min(lanes()?, std.num.max(order.len(), 1)), 64) { _lane =>
+        let good = true
+        loop {
+            let n = next.fetch_add(1, .Relaxed)
+            if n >= order.len() { break }
+            let (rank, _long, w) = order[n]
+            let begin = std.sys.Clock.now()
+            let line = try {
+                let p = play_one(all, s, m, w)?
+                if !p.ok() { good = false }
+                "{\"event\":\"play\",\"why\":\"${match rank { 0 => "kept", 1 | 2 => "touched", _ => "moved" }}\",\"ms\":${(std.sys.Clock.now() - begin) / 1000000},\"play\":${p.json()}}\n"
+            } catch { BadTask { reason } => { good = false; "{\"event\":\"broken\",\"path\":${quote("play/${w.name}.play")},\"message\":${quote(reason)}}\n" } }
+            std.sys.Stdio.write_out(line) catch { std.sys.IoError { .. } => { good = false; break } }
+        }
+        good
+    }
+    if ends.contains(false) { 2 } else { 0 }
+}
+
+test "a play speaks of a file by its name, by its kit, or by its words" {
+    assert speaks_of("Boutique", "", ["code/client/BoutiqueScreen.blood"]) && speaks_of("Boutique", "", ["play/Boutique.play"])
+    assert speaks_of("Jour", "click Ana Boutique.Panel.Buy", ["ui/Boutique.ui"])
+    assert !speaks_of("Jour", "wait 3", ["ui/Boutique.ui"]) && !speaks_of("Jour", "wait 3", [])
+}
+
+// ---- A place that was read again ----
+
+priv const SOURCE: str = "<ProtectedString name=\"Source\">"
+priv const SOURCE_END: str = "</ProtectedString>"
+// Under this size, reading it all is as fast.
+priv const LARGE_PLACE: u64 = 1_000_000
+
+/// A place without the text of its scripts, and these texts. Nothing when one may hide another.
+priv fn bare_place(text: str) -> Option<(str, Vec<str>)> {
+    if text.contains("<![CDATA[") || text.contains("<!--") { return .None }
+    let (bare, sources, at) = ("", Vec.new<str>(), 0u64)
+    loop {
+        let from = text.find_from(SOURCE, at) catch { std.NotFound => break }
+        let start = from + SOURCE.len()
+        let end = text.find_from(SOURCE_END, start) catch { std.NotFound => return .None }
+        bare.push(text[at..start])
+        sources.push(text[start..end].clone())
+        at = end
+    }
+    bare.push(text[at..text.len()])
+    .Some((bare, sources))
+}
+
+priv fn reads(text: str) -> bool needs { std.tasks.Tasks } { try { let place = rbxlx.parse_wide(text)?; place.saves()? } is .Ok(_) }
+
+/// Is it sure that this place reads again? It is when the same one was read, but for the text of
+/// some scripts, and when those read by themselves: the reader takes such a text the same way
+/// wherever it is. `false` says nothing: the place is to be read.
+priv fn place_reads(root: str, text: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    if text.len() < LARGE_PLACE { return false }
+    let .Some((bare, sources)) = bare_place(text) else { return false }
+    let me = std.sys.Fs.read("/proc/self/exe") catch { std.sys.IoError { .. } => return false }
+    let marks = std.tasks.for_n_bounded(sources.len() + 2, std.num.max(std.tasks.Tasks.width(), 1)) { i => if i == 0 { bytes_hash(me) } else if i == 1 { text_hash(bare) } else { text_hash(sources[i - 2]) } }
+    let (file, whole) = ("$root/$KEPT_FOLDER/place", "${marks[0]} ${marks[1]}")
+    // What the file says: the hash of the rest, the place, then each text that reads.
+    let (known, good) = (Set.new<str>(), false)
+    let had = std.sys.Fs.read_text(file) ?? ""
+    let cut = had.find("\n") ?? 0
+    if cut > 0 && text_hash(had[cut + 1..had.len()].clone()) == had[0..cut] {
+        let lines = had[cut + 1..had.len()].lines()
+        good = !lines.is_empty() && lines[0] == whole
+        if good { for l in lines { known.insert(l.clone()) } }
+    }
+    if good {
+        let fresh = [sources[i - 2].clone() for i in 2..marks.len() if !known.contains(marks[i])]
+        if fresh.is_empty() { return true }
+        let few = "<roblox version=\"4\">\n"
+        for i in 0..fresh.len() { few.push("<Item class=\"Script\" referent=\"R$i\"><Properties>$SOURCE${fresh[i]}$SOURCE_END</Properties></Item>\n") }
+        few.push("</roblox>\n")
+        if !reads(few) { return false }
+    } else if !reads(text) { return false }
+    let told = Set.new<str>()
+    let body = "$whole\n"
+    for i in 2..marks.len() { if told.insert(marks[i].clone()) { body.push("${marks[i]}\n") } }
+    std.sys.Fs.make_dir_all("$root/$KEPT_FOLDER") ?? ()
+    std.sys.Fs.write_atomic(file, "${text_hash(body)}\n$body") ?? ()
+    true
+}

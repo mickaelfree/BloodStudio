@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Patterns of `globIgnorePaths` and `syncRules`: `*` and `?` also cross `/`, as
+// in Rojo. The time is bounded by the pattern times the path, whatever both are.
+namespace rojo
+
+priv enum Piece {
+    One { byte: u8 },
+    Any,
+    Star,
+    // `[a-z]`, `[!a-z]`: ranges, and whether they are turned around.
+    Among { ranges: Vec<(u32, u32)>, not: bool },
+    // `**/` at the start, `/**/` inside, `/**` at the end.
+    Start,
+    Middle,
+    End,
+}
+
+/// One pattern for each choice of its braces.
+pub struct Glob { priv forms: Vec<Vec<Piece>> }
+
+// Each `{a,b}` becomes two patterns.
+priv fn spread(text: str) -> Vec<str> fails { Wrong } {
+    let b: [u8] = text
+    let (open, depth, i) = (0u64, 0u64, 0u64)
+    let cuts = Vec.new<u64>()
+    while i < b.len() {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] == '[' {
+            let end = std.bytes.find_byte(b, i + (if i + 1 < b.len() && (b[i + 1] == '!' || b[i + 1] == '^') { 3 } else { 2 }), b.len(), ']')
+            if end < b.len() { i = end + 1; continue }
+        }
+        if b[i] == '{' { if depth == 0 { open = i }; depth += 1 }
+        if b[i] == ',' && depth == 1 { cuts.push(i) }
+        if b[i] == '}' {
+            if depth == 0 { fail wrong("le motif « $text » ferme une accolade jamais ouverte") }
+            depth -= 1
+            if depth == 0 {
+                cuts.push(i)
+                let out = Vec.new<str>()
+                let from = open + 1
+                for cut in cuts {
+                    for one in spread("${text[..open]}${text[from..cut]}${text[i + 1..]}")? { out.push(one.clone()) }
+                    if out.len() > 1000 { fail wrong("le motif « $text » a trop de choix") }
+                    from = cut + 1
+                }
+                return out
+            }
+        }
+        i += 1
+    }
+    if depth > 0 { fail wrong("le motif « $text » n'a pas toutes ses accolades") }
+    [text.clone()]
+}
+
+priv fn pieces(text: str) -> Vec<Piece> fails { Wrong } {
+    let b: [u8] = text
+    let out = Vec.new<Piece>()
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '\\' {
+            if i + 1 >= b.len() { fail wrong("le motif « $text » finit par \\") }
+            out.push(.One { byte: b[i + 1] })
+            i += 2
+            continue
+        }
+        if c == '?' { out.push(.Any); i += 1; continue }
+        if c == '*' {
+            let end = i
+            while end < b.len() && b[end] == '*' { end += 1 }
+            let whole = end - i == 2 && (i == 0 || b[i - 1] == '/') && (end == b.len() || b[end] == '/')
+            if !whole { out.push(.Star); i = end; continue }
+            if end == b.len() {
+                // A lone `**` takes everything; `a/**` takes what is inside a.
+                if i == 0 { out.push(.Star) } else { let _ = out.pop() ?? .Any; out.push(.End) }
+                break
+            }
+            if i == 0 { out.push(.Start) } else {
+                // `a/**/**/b` is `a/**/b`.
+                if out[out.len() - 1] is .One { byte: '/' } { let _ = out.pop() ?? .Any; out.push(.Middle) }
+            }
+            i = end + 1
+            continue
+        }
+        if c == '[' {
+            let at = i + 1
+            let not = at < b.len() && (b[at] == '!' || b[at] == '^')
+            if not { at += 1 }
+            let end = std.bytes.find_byte(b, std.num.min(at + 1, b.len()), b.len(), ']')
+            if end >= b.len() { fail wrong("le motif « $text » n'a pas tous ses crochets") }
+            let points = Vec.new<u32>()
+            for x in text[at..end].chars() { let code: u32 = x; points.push(code) }
+            let ranges = Vec.new<(u32, u32)>()
+            let n: u64 = 0
+            while n < points.len() {
+                if n + 2 < points.len() && points[n + 1] == 45 {
+                    if points[n] > points[n + 2] { fail wrong("le motif « $text » a un intervalle à l'envers") }
+                    ranges.push((points[n], points[n + 2]))
+                    n += 3
+                } else { ranges.push((points[n], points[n])); n += 1 }
+            }
+            out.push(.Among { ranges, not })
+            i = end + 1
+            continue
+        }
+        out.push(.One { byte: c })
+        i += 1
+    }
+    out
+}
+
+pub fn read_glob(text: str) -> Glob fails { Wrong } { Glob { forms: [pieces(one)? for one in spread(text)?] } }
+
+// Every place of the path that the pieces read so far can reach.
+priv fn fits(list: Vec<Piece>, path: str) -> bool {
+    let b: [u8] = path
+    let now = Vec.filled<bool>(b.len() + 1, false)
+    now[0] = true
+    for piece in list {
+        let next = Vec.filled<bool>(b.len() + 1, false)
+        match piece {
+            .One { byte } => for i in 0..b.len() { if now[i] && b[i] == byte { next[i + 1] = true } },
+            .Any => for i in 0..b.len() { if now[i] { next[i + std.text.decode_char(path, i).len] = true } },
+            .Star => { let on = false; for i in 0..=b.len() { on = on || now[i]; next[i] = on && path.is_char_boundary(i) } },
+            .Among { ranges, not } => for i in 0..b.len() {
+                if !now[i] { continue }
+                let one = std.text.decode_char(path, i)
+                let code: u32 = one.c
+                let found = false
+                for r in ranges { if code >= r.0 && code <= r.1 { found = true } }
+                if found != not { next[i + one.len] = true }
+            },
+            .Start => { next[0] = true; for i in 0..b.len() { if b[i] == '/' { next[i + 1] = true } } },
+            .Middle => { let on = false; for i in 0..b.len() { on = on || now[i]; if on && b[i] == '/' { next[i + 1] = true } } },
+            .End => { let on = false; for i in 0..b.len() { on = on || (now[i] && b[i] == '/'); next[i + 1] = on } },
+        }
+        now = move next
+    }
+    now[b.len()]
+}
+
+pub fn Glob.matches(g: Glob, path: str) -> bool {
+    for form in g.forms { if fits(form, path) { return true } }
+    false
+}
+
+test "patterns follow those of Rojo" {
+    for (pattern, path, want) in [
+        ("*.server.lua", "a.server.lua", true), ("*.server.lua", "a/b.server.lua", true), ("*.lua", "a.luau", false), ("*.{lua,luau}", "é.luau", true),
+        ("**/*.spec.lua", "a.spec.lua", true), ("**/*.spec.lua", "x/y/a.spec.lua", true), ("**/b", "ab", false), ("**/b", "a/b", true),
+        ("src/**", "src", false), ("src/**", "src/a/b", true), ("a/**/b", "a/b", true), ("a/**/b", "a/x/y/b", true), ("a/**/b", "ab", false), ("a/**/**/b", "a/b", true),
+        ("a?c", "aéc", true), ("a?c", "ac", false), ("[a-c]x", "bx", true), ("[!a-c]x", "bx", false), ("[!a-c]x", "éx", true), ("[]]", "]", true),
+        ("\\*", "*", true), ("\\*", "a", false), ("{a,b{c,d}}", "bd", true), ("{a,b{c,d}}", "b", false), ("**", "a/b", true), ("a**b", "axxb", true), ("", "", true),
+    ] {
+        assert read_glob(pattern)?.matches(path) == want
+    }
+    for bad in ["{a", "a}", "[a", "a\\", "[z-a]"] { assert (try read_glob(bad)).is_err() }
+}
+
+test "a long pattern stays quick" {
+    let pattern = "*a".repeat(200)
+    assert !read_glob(pattern)?.matches("${"a".repeat(3000)}b")
+}

@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The loop of the window: wait, follow the hand, draw, and look from time to
+// time whether somebody else changed the game.
+namespace desk
+
+priv const MS: u64 = 1_000_000
+// Sixty pictures a second are enough, and leave the computer some rest.
+priv const PICTURE: u64 = 16 * MS
+// A picture that takes longer is drawn with fewer points, and then sharper again.
+priv const SLOW: u64 = 30 * MS
+priv const EASY: u64 = 20 * MS
+
+/// Is the hand in a page that asks for a key? It may be pasted or typed in the wrong box:
+/// what is written in any box of this page is nobody's business.
+fn Desk.writes_apart(d: Desk) -> bool {
+    if !d.focus.starts_with("param:") { return false }
+    for f in d.param_fields() { if f.key == "param:key" { return true } }
+    false
+}
+
+/// The letters that were typed there, until their key goes up: that says them too.
+struct Hush { down: Set<u32> }
+
+fn Hush.hides(mut h: Hush, e: Event, apart: bool) -> bool {
+    match e {
+        // Enter, Tab and the arrows say nothing of what is written, nor does Ctrl V.
+        .Key { sign, held } => if apart && (sign < 0xff00 || sign >= 0x1000000) && held & 4 == 0 { let _ = h.down.insert(sign); true } else { false },
+        .Lift { sign } => h.down.remove(sign),
+        _ => false,
+    }
+}
+
+fn window(mut s: Screen, mut d: Desk, mut k: Painter, mut link: Link, a: Asked, hand: Vec<Event>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, render.Cores } fails { NoScreen, Wrong } {
+    let poll = std.sys.Poll.open() catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'attente est impossible ici : $kind" } }
+    std.sys.Poll.register_fd(mut poll, s.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'attente est impossible ici : $kind" } }
+    let out = try { follow(mut s, mut d, mut k, mut link, mut poll, a, hand)?; while d.land_pending() { let _ = link.serve(mut d, true) }; "" } catch { NoScreen { why } => why, Wrong { why } => why, render.NoPicture { reason } => reason }
+    std.sys.Poll.close(mut poll) catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'attente ne se ferme pas : $kind" } }
+    if !out.is_empty() { fail Wrong { why: out } }
+}
+
+priv fn follow(mut s: Screen, mut d: Desk, mut k: Painter, mut link: Link, mut poll: std.sys.Poller, a: Asked, hand: Vec<Event>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, render.Cores } fails { NoScreen, render.NoPicture, Wrong } {
+    let notes = ""
+    // Nothing, quick or fine: what the screen shows now.
+    let (dirty, fine) = (true, false)
+    let last = std.sys.Clock.now()
+    let looked = last
+    let every: u64 = 500 * MS
+    let paused = true
+    let next: u64 = 0
+    // The last moment given to the game being played, and the cost of its pictures.
+    let beat = last
+    // Until when the hand of a test waits.
+    let rest = last
+    let costs = Vec.new<u64>()
+    // When the last gesture not yet seen came.
+    let pulled: u64 = 0
+    // What the others publish on Git arrives by itself.
+    let pace = std.num.max(std.num.parse_u64(std.sys.Env.var("BLOODSTUDIO_SYNC_MS") ?? "") ?? 20000u64, 200) * MS
+    // Keys that are down: one that stays down is said again and again by the screen.
+    let down = Set.new<u32>()
+    let hush = Hush { down: Set.new<u32>() }
+    let (asked_git, published) = (last, d.g.revision.clone())
+    while !d.quit {
+        // With the hand of a test, time is what its lines say, unless the pictures are timed.
+        let real = a.hand.is_empty() || !a.costs.is_empty()
+        let playing = d.live.phase == .On && !d.live.paused
+        s.figures = d.live.on()
+        if d.view.full != s.full { s.whole(d.view.full)? }
+        if link.serve(mut d, !real) { dirty = true }
+        if real && playing && !d.live.waiting {
+            let now = std.sys.Clock.now()
+            if now - beat >= PICTURE {
+                let ms = std.num.min((now - beat) / MS, 100).to_u32()
+                beat = now
+                d.take(.Wait { ms })
+                notes.push("${Event.Wait { ms }.text()}\n")
+                dirty = true
+                let _ = link.serve(mut d, false)
+            }
+        }
+        if real && d.effects_tick(std.sys.Clock.now()) { dirty = true }
+        if real && d.pixels_tick(std.sys.Clock.now()) { dirty = true }
+        if !playing { beat = std.sys.Clock.now() }
+        if real && d.tick_move(std.sys.Clock.now()) { dirty = true }
+        if dirty {
+            let from = std.sys.Clock.now()
+            let p = k.picture(mut d, false)?
+            s.show(p.w.to_u32(), p.h.to_u32(), p.points)?
+            dirty = false
+            fine = false
+            // A setting of a material pulled by the hand: from the gesture to its picture.
+            if d.stuff.grip == .Dial && pulled > 0 && real && costs.len() < 100000 { costs.push(std.sys.Clock.now() - pulled) }
+            pulled = 0
+            if (playing || d.effects_move()) && real {
+                let cost = std.sys.Clock.now() - from
+                if costs.len() < 100000 { costs.push(cost) }
+                if cost > SLOW { k.share = (k.share * 0.92).max(0.35) } else if cost < EASY { k.share = (k.share * 1.02).min(0.75) }
+            }
+        }
+        let now = std.sys.Clock.now()
+        // The hand of a test: one gesture, and what the screen made of it, then the next.
+        if next < hand.len() && s.waiting() == 0 && now >= rest && (!real || d.live.phase is .Off | .On) {
+            let e = hand[next]
+            next += 1
+            if e is .Wait { ms } { if real { rest = now + ms.to_u64() * MS; continue }; step(mut d, mut link, e); dirty = true; last = now; fine = false } else { s.act(e)?; s.reached()? }
+        }
+        let quiet = now - last
+        if !fine && quiet > 160 * MS && d.hold == .Nothing && !(playing && real) && !(real && d.effects_move()) {
+            let p = k.picture(mut d, true)?
+            s.show(p.w.to_u32(), p.h.to_u32(), p.points)?
+            fine = true
+        }
+        if !paused && quiet > 700 * MS && d.hold == .Nothing { paused = true; d.take(.Pause); notes.push("pause\n") }
+        if real && now - asked_git > pace && quiet > 700 * MS && d.hold == .Nothing {
+            asked_git = now
+            let revision = d.g.revision.clone()
+            if d.follow_others(published) { published = revision }
+        }
+        if now - looked > every && d.hold == .Nothing && !d.live.on() {
+            let from = std.sys.Clock.now()
+            if d.watch() { dirty = true }
+            looked = std.sys.Clock.now()
+            // A very large game is asked less often: a tenth of the time at most.
+            every = std.num.max(500 * MS, (looked - from) * 10)
+        }
+        if next >= hand.len() && !a.hand.is_empty() && !d.land_pending() && !d.effects.making && (fine && !dirty && quiet > 400 * MS || real && now >= rest) {
+            if !a.image.is_empty() {
+                let points = s.seen_on_screen()?
+                std.sys.Fs.write(a.image, png_of_points(s.w.to_i32(), s.h.to_i32(), points)) catch { std.sys.IoError { .. } => fail Wrong { why: "${a.image} ne s'écrit pas" } }
+            }
+            break
+        }
+        let ready = Vec.new<std.sys.PollEvent>()
+        let spent = std.sys.Clock.now() - beat
+        let wait = if dirty { 0 } else if d.moves.open && d.moves.playing && real { 4 * MS } else if real && d.effects_move() { 4 * MS } else if d.bench.busy { if d.effects_on() { 5 * MS } else { 50 * MS } } else if next < hand.len() { MS } else if playing && real { if d.live.waiting { MS } else if spent >= PICTURE { 0 } else { PICTURE - spent } } else if d.live.on() && !playing && !d.live.paused { 5 * MS } else if fine { 200 * MS } else { 40 * MS }
+        if s.waiting() == 0 { let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(wait)) catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'écran ne répond plus : $kind" } }; if ready.is_empty() { continue } }
+        let all = s.events()?
+        if s.pasted is .Some(text) { let text = text.clone(); s.pasted = .None; d.paste(text); dirty = true }
+        for n in 0..all.len() {
+            let e = all[n]
+            // Only the last of several moves counts.
+            if e is .Move { .. } && n + 1 < all.len() { if all[n + 1] is .Move { .. } { continue } }
+            if e == .Show { dirty = true; continue }
+            // What the keys moved in a material is written first.
+            if e == .Close { if d.stuff.open { d.settle_stuff() }; d.leave(); dirty = true; continue }
+            // In a game, a key that stays down is said once, until it goes up.
+            let again = if e is .Key { sign, .. } { d.live.on() && d.live.down.contains(sign) } else { false }
+            // What starts, stops or changes hands is done once, however long its key stays
+            // down; and the key that started a play is not a key of the game. Only who writes
+            // wants the same letter again.
+            let writes = d.live.typing.is_some() || d.tunes() && d.tune.typing && !(e is .Key { sign: F8 | F9, .. }) || d.code.open && d.code.typing
+            let stuck = if e is .Key { sign, .. } { !down.insert(sign) && (sign is F5 | F6 | F7 | F11 | ESCAPE || sign is ENTER | 32 && d.bench.panel == .First && d.edit.is_none() || d.live.on() && !writes) } else { false }
+            if e is .Lift { sign } { let _ = down.remove(sign) }
+            if stuck { continue }
+            let before = d.writes_apart()
+            if pulled == 0 { pulled = std.sys.Clock.now() }
+            d.take(e)
+            if !again && !hush.hides(e, before || d.writes_apart()) { notes.push("${e.text()}\n") }
+            if d.copied { d.copied = false; s.hold_text(d.code.cut)? }
+            if d.paste_asked { d.paste_asked = false; s.paste()? }
+            last = std.sys.Clock.now()
+            // While a game is played its own clock draws.
+            if !(playing && real) { paused = false; dirty = true }
+        }
+        if s.pasted is .Some(text) { let text = text.clone(); s.pasted = .None; d.paste(text); dirty = true }
+    }
+    if !a.notes.is_empty() { std.sys.write_text(a.notes, notes) catch { std.sys.IoError { .. } => fail Wrong { why: "${a.notes} ne s'écrit pas" } } }
+    if !a.costs.is_empty() { std.sys.write_text(a.costs, "${std.text.join([number(c.to_f64() / 1000000.0) for c in costs], "\n")}\n") catch { std.sys.IoError { .. } => fail Wrong { why: "${a.costs} ne s'écrit pas" } } }
+}

@@ -1,0 +1,326 @@
+//! luau
+// Kit obby: the last checkpoint of each player. Nothing comes from a client but the
+// wish to start again: the server looks at where each player stands, and a stage
+// that was passed faster than one can run does not count yet.
+//
+//   let Obby = require(game.GetService("ServerScriptService").Obby)
+//   Obby.stage(player)                  stages passed, nil while the data is not here
+//   Obby.back(player)                   puts the player on the last checkpoint
+//   Obby.on_stage({ player, number => … })    after each new stage
+//   Obby.on_end({ player, times => … })       after each arrival
+namespace obby
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.ObbySettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Nombres = require(ReplicatedStorage.Nombres)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Obby = Table {}
+    // The stages without a mistake; number of the stage → its checkpoint.
+    let stages = Table {}
+    let pads = Table {}
+    let (arrival, start) = ((), ())
+    let (on_stage, on_end) = (Table {}, Table {})
+    // Player → when and where its stage started.
+    let since = Table {}
+
+    Sauvegarde.add("Obby", Table { Stage: 0, Ends: 0, Done: false })
+
+    fn setting(name, low, high, usual) {
+        let value = Settings[name]
+        // NaN fails the comparison.
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("ObbySettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let below = setting("Below", 5, 10000, 25)
+    // Studs on each side of the way where one is still in the stage.
+    let near = 60
+    let on = setting("On", 0.5, 600, 2.6)
+    let off = setting("Off", 0.1, 600, 1.2)
+
+    // What is wrong with this gain, or nil.
+    fn mistake(about) {
+        if !Demandes.whole(about.Gain, 0, Nombres.Most) { return "the Gain must be a whole number" }
+        if !Monnaie.known(about.Money) { return "${about.Money} is not in MonnaieSettings" }
+        return ()
+    }
+
+    let numbers = Table {}
+    for (_, one) in if typeof(Settings.Stages) == "table" { Settings.Stages } else { Table {} } {
+        if typeof(one) != "table" || typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") {
+            warn("ObbySettings: each stage needs an Id, with letters, digits and _ only")
+        } else if numbers[one.Id] {
+            warn("ObbySettings: two stages have the Id ${one.Id}")
+        } else if mistake(one) {
+            warn("ObbySettings: ${one.Id}: ${mistake(one)}")
+        } else {
+            table.insert(stages, one)
+            numbers[one.Id] = luau.len(stages)
+        }
+    }
+    let count = luau.len(stages)
+    if count == 0 { warn("ObbySettings: Stages has no stage") }
+    let finish = Settings.End
+    if typeof(finish) != "table" || mistake(finish) {
+        if finish != () { warn("ObbySettings: End: ${typeof(finish) == "table" && mistake(finish) || "it must be a Table { … }"}") }
+        finish = Table { Gain: 0 }
+    }
+
+    // To one player: ("stage", number, gain, money), ("end", times, gain, money)
+    // and ("fall").
+    let show = Instance.new("RemoteEvent")
+    show.Name = "ObbyShow"
+    show.Parent = ReplicatedStorage
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    fn tell(player, saved) {
+        player.SetAttribute("ObbyStage", saved.Stage)
+        player.SetAttribute("ObbyEnds", saved.Ends)
+        player.SetAttribute("ObbyDone", saved.Done)
+        let scores = player.FindFirstChild("leaderstats")
+        let line = scores && scores.FindFirstChild(Settings.Stage)
+        if line && line.IsA("IntValue") { line.Value = saved.Stage }
+    }
+
+    // The checkpoint of this stage; before the first one, where the game starts.
+    fn pad_of(number) {
+        for i in luau.range(number, 1, -1) { if pads[i] { return pads[i] } }
+        if !start || !start.IsDescendantOf(workspace) { start = workspace.FindFirstChildWhichIsA("SpawnLocation", true) }
+        return start
+    }
+
+    fn put(player, root, number) {
+        let pad = pad_of(number)
+        if !pad { return }
+        root.AssemblyLinearVelocity = Vector3.zero
+        player.Character.PivotTo(CFrame.new(pad.Position + Vector3.new(0, pad.Size.Y / 2 + 3, 0)))
+        since[player] = Table { at: os.clock(), from: pad.Position }
+    }
+
+    fn Obby.stage(player) {
+        let saved = Sauvegarde.get(player, "Obby")
+        return saved && saved.Stage
+    }
+
+    fn Obby.back(player) {
+        let saved = Sauvegarde.get(player, "Obby")
+        let root = alive(player)
+        if !saved || !root { return false }
+        put(player, root, saved.Stage)
+        return true
+    }
+
+    fn Obby.on_stage(f) {
+        table.insert(on_stage, f)
+    }
+
+    fn Obby.on_end(f) {
+        table.insert(on_end, f)
+    }
+
+    // What was really gained: a pet may have added something.
+    fn pay(player, about) {
+        if about.Gain == 0 { return 0 }
+        let before = Monnaie.amount(player, about.Money)
+        Monnaie.earn(player, about.Gain, about.Money)
+        return Monnaie.amount(player, about.Money) - before
+    }
+
+    fn inside(block, root) {
+        let at = block.CFrame.PointToObjectSpace(root.Position)
+        let half = block.Size / 2
+        return math.abs(at.X) <= half.X + 1 && math.abs(at.Z) <= half.Z + 1 && at.Y > -half.Y && at.Y < half.Y + 7
+    }
+
+    // Nobody runs twice as fast as their own legs.
+    fn too_soon(player, human, place) {
+        let begun = since[player]
+        if !begun { return true }
+        let way = (place - begun.from) * Vector3.new(1, 0, 1)
+        return os.clock() - begun.at < way.Magnitude / (math.max(human.WalkSpeed, 16) * 2)
+    }
+
+    // The feet are in a trap. Read from where the player stands, so that nobody
+    // walks on one between two contacts.
+    let traps = Table {}
+    fn caught(root, human) {
+        let feet = root.Position - Vector3.new(0, root.Size.Y / 2 + human.HipHeight, 0)
+        for (block, _) in traps {
+            let at = block.CFrame.PointToObjectSpace(feet)
+            let half = block.Size / 2
+            if math.abs(at.X) <= half.X + 0.5 && math.abs(at.Z) <= half.Z + 0.5 && math.abs(at.Y) <= half.Y + 0.6 { return true }
+        }
+        return false
+    }
+
+    fn arrive(player, saved) {
+        saved.Done = true
+        saved.Ends += 1
+        let gained = pay(player, finish)
+        tell(player, saved)
+        show.FireClient(player, "end", saved.Ends, gained, finish.Money)
+        for (_, f) in on_end { task.spawn(f, player, saved.Ends) }
+    }
+
+    // From the last checkpoint to the next one: a fall there ends under both, even high in
+    // a tower. Elsewhere on the map, only under the lowest checkpoint of all.
+    fn floor_of(place, stage, lowest) {
+        let (from_, to) = (pad_of(stage), pads[stage + 1] || arrival)
+        if !from_ { return lowest }
+        to = to || from_
+        let flat = Vector3.new(1, 0, 1)
+        let way = (to.Position - from_.Position) * flat
+        let gone = (place - from_.Position) * flat
+        let part = if way.Magnitude > 0.1 { math.clamp(gone.Dot(way) / way.Dot(way), 0, 1) } else { 0 }
+        if (gone - way * part).Magnitude > near { return lowest }
+        return math.max(lowest, math.min(from_.Position.Y, to.Position.Y))
+    }
+
+    fn look(player, lowest) {
+        let saved = Sauvegarde.get(player, "Obby")
+        let (root, human) = alive(player)
+        if !saved || !root { return }
+        if !since[player] { since[player] = Table { at: os.clock(), from: root.Position } }
+        let floor = if saved.Done || lowest == -math.huge { lowest } else { floor_of(root.Position, saved.Stage, lowest) }
+        if root.Position.Y < floor - below || caught(root, human) {
+            put(player, root, saved.Stage)
+            show.FireClient(player, "fall")
+            return
+        }
+        if saved.Done { return }
+        let pad = pads[saved.Stage + 1]
+        if pad && inside(pad, root) && !too_soon(player, human, pad.Position) {
+            saved.Stage += 1
+            since[player] = Table { at: os.clock(), from: pad.Position }
+            let gained = pay(player, stages[saved.Stage])
+            tell(player, saved)
+            show.FireClient(player, "stage", saved.Stage, gained, stages[saved.Stage].Money)
+            for (_, f) in on_stage { task.spawn(f, player, saved.Stage) }
+            if saved.Stage == count && !arrival { arrive(player, saved) }
+            return
+        }
+        if saved.Stage == count && arrival && inside(arrival, root) && !too_soon(player, human, arrival.Position) { arrive(player, saved) }
+    }
+
+    // Traps, checkpoints and blinking blocks can be anywhere, and can come later.
+    let blinking = Table {}
+    // A contact only says who to look at, at once: where they stand is read again.
+    fn feel(block) {
+        block.Touched.Connect({ limb =>
+            let player = limb.Parent && Players.GetPlayerFromCharacter(limb.Parent)
+            if player { look(player, -math.huge) }
+        })
+    }
+    fn find(block) {
+        if !block.IsA("BasePart") || !block.IsDescendantOf(workspace) { return }
+        let (kind, id) = string.match(block.Name, "^(%a+)_([%w_]+)$")
+        if block.Name == "Arrivee" {
+            arrival = block
+            feel(block)
+        } else if kind == "Etape" {
+            if numbers[id] {
+                pads[numbers[id]] = block
+                feel(block)
+            } else { warn("Obby: ${block.Name} is a checkpoint, but ${id} is not in ObbySettings") }
+        } else if kind == "Piege" {
+            traps[block] = true
+            block.Destroying.Connect({ => traps[block] = () })
+            feel(block)
+        } else if kind == "Clignote" {
+            blinking[block] = Table { turn: tonumber(string.match(id, "%d+")) || 0, look: block.Transparency, phase: "" }
+            block.Destroying.Connect({ => blinking[block] = () })
+        }
+    }
+    // A script may give the name just after the parent.
+    workspace.DescendantAdded.Connect({ block => task.defer(find, block) })
+    for (_, block) in workspace.GetDescendants() { find(block) }
+
+    fn blink(now) {
+        let long = on + off
+        for (block, one) in blinking {
+            // Each one a third of a turn after the one before it.
+            let at = (now + long - one.turn % 3 * long / 3) % long
+            let phase = if at < on - 0.6 { "on" } else if at < on { "soon" } else { "off" }
+            if phase != one.phase {
+                one.phase = phase
+                block.CanCollide = phase != "off"
+                // It pales before it goes.
+                block.Transparency = if phase == "on" { one.look } else if phase == "soon" { 0.45 } else { 0.9 }
+            }
+        }
+    }
+
+    let again = Instance.new("RemoteEvent")
+    again.Name = "ObbyAgain"
+    again.OnServerEvent.Connect({ player =>
+        if !Demandes.allow(player, "Obby", 2) { return }
+        let saved = Sauvegarde.get(player, "Obby")
+        // Only after an arrival: the gains of a stage are not for who turns back.
+        if !saved || !saved.Done { return }
+        saved.Done = false
+        saved.Stage = 0
+        tell(player, saved)
+        Obby.back(player)
+    })
+    again.Parent = ReplicatedStorage
+
+    // The stage is also a score. The kit monnaie makes the list a moment later.
+    fn score(player) {
+        for _ in 1..=50 {
+            if player.FindFirstChild("leaderstats") || !player.Parent { break }
+            task.wait(0.1)
+        }
+        let scores = player.FindFirstChild("leaderstats")
+        let saved = Sauvegarde.get(player, "Obby")
+        if !scores || !saved || scores.FindFirstChild(Settings.Stage) { return }
+        let line = Instance.new("IntValue")
+        line.Name = Settings.Stage
+        line.Value = saved.Stage
+        line.Parent = scores
+    }
+
+    fn appear(player) {
+        // Roblox first puts a new character on the start.
+        task.wait(0.1)
+        since[player] = ()
+        if (Obby.stage(player) || 0) > 0 { Obby.back(player) }
+    }
+
+    Sauvegarde.on_ready({ player =>
+        let saved = Sauvegarde.get(player, "Obby")
+        // A game with fewer stages than before.
+        if saved.Stage > count { saved.Stage = count }
+        tell(player, saved)
+        player.CharacterAdded.Connect({ => appear(player) })
+        if player.Character { task.spawn(appear, player) }
+        score(player)
+    })
+    Players.PlayerRemoving.Connect({ player => since[player] = () })
+
+    task.spawn({ =>
+        while true {
+            task.wait(0.1)
+            let now = os.clock()
+            blink(now)
+            let lowest = math.huge
+            for (_, pad) in pads { lowest = math.min(lowest, pad.Position.Y) }
+            if lowest == math.huge { lowest = 0 }
+            for (_, player) in Players.GetPlayers() { look(player, lowest) }
+        }
+    })
+    task.delay(10, { =>
+        for (number, one) in stages { if !pads[number] { warn("Obby: no block of the map is named Etape_${one.Id} yet") } }
+    })
+    return Obby
+}

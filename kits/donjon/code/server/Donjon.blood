@@ -1,0 +1,1028 @@
+//! luau
+// Kit donjon: the groups, their rooms and what they earn. A client only sends the
+// number of a level, or 0 to leave: who is in a room, what is beaten, which door is
+// open and who earns is decided here. Each group has its own copy of the rooms.
+//
+//   let Donjon = require(game.GetService("ServerScriptService").Donjon)
+//   Donjon.playing(player)            the Id of the level while in a dungeon, or nil
+//   Donjon.room(player)               the number of the room, or nil
+//   Donjon.wins(player, "Hard")       dungeons beaten; nil while the data is not here
+//   Donjon.start([player…], "Hard")   a group goes in now; false: no dungeon is free
+//   Donjon.leave(player)              out of the dungeon, back to the meeting place
+//   Donjon.read_map()                 a script has just put the blocks Salle_1, Salle_2… in the
+//                                     map: takes them. false: none, or a group is playing
+//
+// What a game adds, in a script of its own (README.md has one example of each):
+//   Donjon.on_start({ player, level => … })               goes in
+//   Donjon.on_enter({ player, room, rooms => … })         a room begins
+//   Donjon.on_room({ player, room, rooms => … })          for each player, a room is beaten
+//   Donjon.on_chest({ player, room, gained => … })        opens the chest of this room
+//   Donjon.on_fall({ player, room => … })                 falls
+//   Donjon.on_end({ player, level, won, seconds => … })   for each player who stayed
+//   Donjon.on_leave({ player, level => … })               is out, whatever the reason
+//   Donjon.add_rule({ player, level => return true })     may go in? false: no; a text: no,
+//                                                         and the player reads it
+//   Donjon.add_gain({ player, level, what => return 2 })  multiplies what is earned; what:
+//                                                         "end" or "chest"
+//   Donjon.add_goal({ room => return true })              the enemies fell: may the door open?
+//                                                         false or a text, as for a rule
+//   Donjon.before_start({ plan => plan.Boss = "Crabe" })  a dungeon begins: Level, Players, and
+//                                                         all that a line of Levels can have
+//   Donjon.before_room({ room => room.Many = 0 })         its enemies are about to come: Number,
+//                                                         Rooms, Last, Level, Players, Floor;
+//                                                         to change: Kinds, Many, Life, Damage, Boss
+//   Donjon.add_foe(player, enemy)     an enemy of the game is now one of this player's room
+namespace donjon
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let TweenService = game.GetService("TweenService")
+    let Settings = require(ReplicatedStorage.DonjonSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Nombres = require(ReplicatedStorage.Nombres)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Ennemis = require(script.Parent.Ennemis)
+    let Salles = require(script.Parent.DonjonSalles)
+
+    let Donjon = Table {}
+    // What the scripts of the game added, by the name of the function that takes it.
+    let added = Table {}
+    for (_, name) in ["on_start", "on_enter", "on_room", "on_chest", "on_fall", "on_end", "on_leave", "add_rule", "add_gain", "add_goal", "before_start", "before_room"] { added[name] = Table {} }
+    fn add(name, f) {
+        if typeof(f) != "function" { error("Donjon.${name} needs a function") }
+        table.insert(added[name], f)
+    }
+    fn Donjon.on_start(f) { add("on_start", f) }
+    fn Donjon.on_enter(f) { add("on_enter", f) }
+    fn Donjon.on_room(f) { add("on_room", f) }
+    fn Donjon.on_chest(f) { add("on_chest", f) }
+    fn Donjon.on_fall(f) { add("on_fall", f) }
+    fn Donjon.on_end(f) { add("on_end", f) }
+    fn Donjon.on_leave(f) { add("on_leave", f) }
+    fn Donjon.add_rule(f) { add("add_rule", f) }
+    fn Donjon.add_gain(f) { add("add_gain", f) }
+    fn Donjon.add_goal(f) { add("add_goal", f) }
+    fn Donjon.before_start(f) { add("before_start", f) }
+    fn Donjon.before_room(f) { add("before_room", f) }
+    // It happened: each one runs on its own, and may wait.
+    fn tell_all(name, a, b, c, d) { for (_, f) in added[name] { task.spawn(f, a, b, c, d) } }
+    // One that fails is said, and answers false.
+    fn call(name, f, a, b, c) {
+        let (fine, answer) = pcall(f, a, b, c)
+        if !fine { warn("Donjon: a function given to ${name} failed: ${answer}") }
+        return if fine { answer } else { false }
+    }
+    // True, or false and the words for the player. One that answers nothing agrees.
+    fn agreed(name, a, b) {
+        for (_, f) in added[name] {
+            let answer = call(name, f, a, b)
+            if answer == false || typeof(answer) == "string" { return (false, if answer { answer } else { "" }) }
+        }
+        return (true, "")
+    }
+    let random = Random.new()
+    Sauvegarde.add("Donjon", Table { Wins: Table {}, Best: Table {} })
+
+    fn number(whose, name, value, low, high, usual) {
+        // NaN fails the comparison.
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("DonjonSettings: ${name}${whose} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    fn setting(name, low, high, usual) { return number("", name, Settings[name], low, high, usual) }
+    let most = math.floor(setting("Most", 1, 4, 4))
+    let many_groups = math.floor(setting("Groups", 1, 20, 3))
+    let wait_seconds = setting("Wait", 0, 600, 12)
+    let (first, more, crowd) = (setting("First", 1, 100, 3), setting("More", 0, 100, 1), setting("Crowd", 1, 100, 14))
+    let per_player = setting("PerPlayer", 0, 10, 0.5)
+    let (soon, follow, stay, longest) = (setting("Soon", 0, 60, 2), setting("Follow", 0, 120, 6), setting("Stay", 1, 600, 20), setting("Longest", 30, 86400, 1500))
+    let reach = setting("Reach", 1, 100, 8)
+    let apart = Settings.Apart
+    if typeof(apart) != "Vector3" || apart.Magnitude < 100 {
+        warn("DonjonSettings: Apart must be a Vector3 of 100 studs or more; 0, 400, 0 is used")
+        apart = Vector3.new(0, 400, 0)
+    }
+    let money = Settings.Money
+    if !Monnaie.known(money) {
+        warn("DonjonSettings: Money ${money} is not in MonnaieSettings")
+        money = ()
+    }
+    let look = Table {}
+    for (name, usual) in Table { Floor: Color3.fromRGB(132, 124, 156), Wall: Color3.fromRGB(124, 112, 158), Door: Color3.fromRGB(150, 84, 48) } {
+        look[name] = if typeof(Settings[name]) == "Color3" { Settings[name] } else { usual }
+    }
+
+    fn kinds_of(list, whose) {
+        let out = Table {}
+        for (_, one) in if typeof(list) == "table" { list } else { Table {} } {
+            if typeof(one) != "table" || typeof(one.From) != "number" {
+                warn("DonjonSettings: Kinds${whose} needs lines such as Table { Kind: \"Slime\", From: 1 }")
+            } else if !Ennemis.known(one.Kind) {
+                warn("DonjonSettings: ${one.Kind} in Kinds${whose} is not in EnnemisSettings")
+            } else { table.insert(out, one) }
+        }
+        return out
+    }
+
+    // One dungeon: a line of Levels, or the plan that a script has just changed. What the
+    // line does not say is the setting of everyone.
+    fn level_of(one) {
+        let line = table.clone(one)
+        let whose = " of ${one.Id}"
+        fn take(name, low, high, usual) { line[name] = number(whose, name, if one[name] == () { Settings[name] } else { one[name] }, low, high, usual) }
+        take("Rooms", 3, 12, 6)
+        take("Life", 0.01, 1000000, 1)
+        take("Damage", 0, 1000000, 1)
+        take("Many", 0.1, 20, 1)
+        take("Gain", 0, 1000000, 1)
+        take("Hearts", 0, 100, 0)
+        take("Reward", 0, Nombres.Most, 60)
+        take("Chest", 0, Nombres.Most, 15)
+        line.Rooms = math.floor(line.Rooms)
+        line.Hearts = math.floor(line.Hearts)
+        if one.Seed == () { line.Seed = Settings.Seed }
+        if line.Seed != "day" && line.Seed != "week" { line.Seed = math.floor(number(whose, "Seed", line.Seed, 0, 1000000000, 0)) }
+        if one.Boss == () { line.Boss = Settings.Boss }
+        if one.Giant != () && !Ennemis.known(one.Giant) {
+            warn("DonjonSettings: the Giant ${one.Giant}${whose} is not in EnnemisSettings")
+            line.Giant = ()
+        }
+        if one.Kinds != () {
+            line.Kinds = kinds_of(one.Kinds, whose)
+            if !line.Kinds[1] { line.Kinds = () }
+        }
+        return line
+    }
+
+    let levels = Table {}
+    for (_, one) in if typeof(Settings.Levels) == "table" { Settings.Levels } else { Table {} } {
+        if typeof(one) != "table" || typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") || luau.len(one.Id) > 40 {
+            warn("DonjonSettings: each line of Levels needs an Id, with letters, digits and _ only")
+            continue
+        }
+        if luau.len(levels) == 3 {
+            warn("DonjonSettings: ${one.Id} is the fourth of Levels, three are shown")
+            break
+        }
+        table.insert(levels, level_of(one))
+    }
+    if !levels[1] { warn("DonjonSettings: Levels has no level, nobody can go in") }
+
+    let kinds = kinds_of(Settings.Kinds, "")
+    // The enemies of this game, the weakest first: for a game that has none of those named.
+    let natives = Table {}
+    let about_kinds = require(ReplicatedStorage.EnnemisSettings).Kinds
+    for (kind, _) in if typeof(about_kinds) == "table" { about_kinds } else { Table {} } { if Ennemis.known(kind) { table.insert(natives, kind) } }
+    table.sort(natives, { a, b =>
+        let (x, y) = (about_kinds[a].Life, about_kinds[b].Life)
+        return if x == y { a < b } else { x < y }
+    })
+    if !kinds[1] {
+        let names = Table {}
+        for (_, kind) in natives {
+            if about_kinds[kind].Boss == true || luau.len(kinds) == 3 { continue }
+            table.insert(kinds, Table { Kind: kind, From: luau.len(kinds) * 2 + 1 })
+            table.insert(names, kind)
+        }
+        warn(if kinds[1] { "DonjonSettings: Kinds names no enemy of this game; ${table.concat(names, ", ")} of EnnemisSettings are used" } else { "DonjonSettings: Kinds has no enemy, the rooms are empty" })
+    }
+    let giant = Settings.Giant
+    if giant == "" || !Ennemis.known(giant) {
+        let named_ = giant
+        // The strongest one, a boss first.
+        giant = natives[luau.len(natives)]
+        for (_, kind) in natives { if about_kinds[kind].Boss == true { giant = kind } }
+        warn("DonjonSettings: the Giant ${named_} is not in EnnemisSettings; ${giant} is used")
+    }
+
+    // What everyone in the meeting place sees. Votes_1 to Votes_3: who chose each level.
+    let state = Instance.new("Configuration")
+    state.Name = "DonjonEtat"
+    state.SetAttribute("Phase", "wait")
+    state.SetAttribute("Left", 0)
+    state.SetAttribute("Count", 0)
+    state.SetAttribute("Most", most)
+    state.Parent = ReplicatedStorage
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "DonjonAsk"
+    ask.Parent = ReplicatedStorage
+    // To one player: ("down"), ("again"), ("chest", gained), ("no", why), ("end", won, gained, seconds, best).
+    let show = Instance.new("RemoteEvent")
+    show.Name = "DonjonShow"
+    show.Parent = ReplicatedStorage
+
+    let now = os.clock()
+    // Number of the place → group. The first place is where the map has its rooms.
+    let groups = Table {}
+    // Player → its group; model → the group it fights.
+    let group_of = Table {}
+    let foes_of = Table {}
+    // Who stands in the meeting place, and what each one chose, the first one first.
+    let lobby = Table {}
+    let votes = Table {}
+    let queue = Table {}
+    let over = ()
+    // Player → true: to bring to the meeting place once alive.
+    let back = Table {}
+    let seats = 0
+
+    fn named(name) {
+        let found = workspace.FindFirstChild(name, true)
+        if !found || found.IsA("BasePart") { return found }
+        // The folder of a map may have the name of the block: the block is further.
+        for (_, item) in workspace.GetDescendants() { if item.Name == name && item.IsA("BasePart") { return item } }
+        return ()
+    }
+    fn meeting() { return named(tostring(Settings.Lobby)) }
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    // Its feet here, its eyes towards `toward`.
+    fn stand(player, feet, toward, hold) {
+        let (root, human) = alive(player)
+        if !root { return false }
+        let to = feet + Vector3.new(0, human.HipHeight + root.Size.Y / 2 + 0.1, 0)
+        let eyes = Vector3.new(toward.X - to.X, 0, toward.Z - to.Z)
+        if workspace.StreamingEnabled { task.spawn({ => pcall({ => player.RequestStreamAroundAsync(to) }) }) }
+        human.Sit = false
+        root.Anchored = hold
+        root.AssemblyLinearVelocity = Vector3.zero
+        player.Character.PivotTo(if eyes.Magnitude > 0.1 { CFrame.lookAt(to, to + eyes) } else { CFrame.new(to) })
+        return true
+    }
+
+    fn to_lobby(player) {
+        let floor = meeting()
+        if !floor { return true }
+        seats += 1
+        let (angle, far) = (seats * 2.4, 0.3 + 0.1 * (seats % 4))
+        let spot = Vector3.new(math.cos(angle) * floor.Size.X / 2 * far, floor.Size.Y / 2, math.sin(angle) * floor.Size.Z / 2 * far)
+        return stand(player, floor.CFrame.PointToWorldSpace(spot), floor.Position, false)
+    }
+
+    // The rooms -------------------------------------------------------------------
+
+    // The rooms of the map leave it: each group has a copy. The first copy is where
+    // they were, and stays there while nobody plays.
+    let home = ()
+    fn take_map() {
+        home = Salles.read()
+        if !home { return false }
+        // A block Ennemi_KIND in a room is one of its enemies: it comes with the room,
+        // and no more by itself.
+        for (_, item) in home.folder.GetDescendants() {
+            if !item.IsA("BasePart") { continue }
+            let (kind, boss) = (string.match(item.Name, "^Ennemi_(.+)$"), string.match(item.Name, "^Boss_(.+)$"))
+            let spot = kind || boss || string.match(item.Name, "^Place_")
+            if !spot && !string.match(item.Name, "^Depart_Donjon_") && item.Name != "Sortie" { continue }
+            item.Transparency = 1
+            item.CanCollide = false
+            item.CanQuery = false
+            item.CanTouch = false
+            if !spot { continue }
+            item.SetAttribute("DonjonEnnemi", if kind && Ennemis.known(kind) { kind } else { "" })
+            item.SetAttribute("DonjonBoss", boss)
+            item.Name = "Place"
+            if !kind && !boss { continue }
+            for (_, model) in workspace.EnnemisVivants.GetChildren() {
+                let root = model.FindFirstChild("HumanoidRootPart")
+                if root && Vector3.new(root.Position.X - item.Position.X, 0, root.Position.Z - item.Position.Z).Magnitude < 1 { Ennemis.remove(model) }
+            }
+        }
+        return true
+    }
+    let standing = ()
+    fn set_up() {
+        if !home || standing { return }
+        standing = Salles.copy(home, Vector3.zero)
+        standing.folder.Parent = workspace
+    }
+
+    fn ground(floor) { return floor.Position.Y + floor.Size.Y / 2 }
+
+    // On the floor of this room, as near as possible to this place, away from the walls.
+    fn within(floor, place, inset) {
+        let (at, half) = (floor.CFrame.PointToObjectSpace(place), floor.Size / 2)
+        let (x, z) = (math.max(half.X - inset, 0), math.max(half.Z - inset, 0))
+        return floor.CFrame.PointToWorldSpace(Vector3.new(math.clamp(at.X, -x, x), half.Y, math.clamp(at.Z, -z, z)))
+    }
+
+    // Where the group comes into its room: beside the door behind, or across the first door.
+    fn entry(group) {
+        let rooms = group.build.rooms
+        let room = rooms[group.room]
+        let before = rooms[group.room - 1]
+        let middle = room.floor.Position
+        if before { return within(room.floor, (before.door || before.floor).Position, 5) }
+        if group.build.starts[1] { return group.build.starts[1] }
+        let ahead = room.door || (rooms[2] && rooms[2].floor)
+        return within(room.floor, if ahead { middle + (middle - ahead.Position) * 10 } else { middle }, 6)
+    }
+
+    fn seat(group, player, hold) {
+        let room = group.build.rooms[group.room]
+        let (at, i) = (entry(group), table.find(group.order, player.UserId) || 1)
+        let toward = room.floor.Position
+        if group.room == 1 && group.build.starts[i] { at = group.build.starts[i] } else {
+            let way = Vector3.new(toward.X - at.X, 0, toward.Z - at.Z)
+            let aside = if way.Magnitude > 0.1 { Vector3.new(-way.Z, 0, way.X).Unit } else { Vector3.new(1, 0, 0) }
+            at = within(room.floor, at + aside * (i - (group.size + 1) / 2) * 3, 3)
+        }
+        if !stand(player, at, toward, hold) { return false }
+        let root = alive(player)
+        group.frame[player] = root.CFrame
+        return true
+    }
+
+    fn open_door(room) {
+        let door = room.door
+        if !door || room.open { return }
+        room.open = true
+        room.shut = door.CFrame
+        door.CanCollide = false
+        door.SetAttribute("Open", true)
+        // It goes up, and what shows of it goes away.
+        TweenService.Create(door, TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.In), Table { CFrame: door.CFrame + Vector3.new(0, door.Size.Y * 0.95, 0), Transparency: 1 }).Play()
+        // A green line on the ground says where to go, in a game with many colors too.
+        let size = door.Size
+        let mark = Instance.new("Part")
+        mark.Name = "Passage"
+        mark.Anchored = true
+        mark.CanCollide = false
+        mark.CanQuery = false
+        mark.CanTouch = false
+        mark.Material = Enum.Material.Neon
+        mark.Color = Color3.fromRGB(40, 200, 80)
+        mark.Size = Vector3.new(size.X, 0.2, size.Z)
+        mark.CFrame = room.shut * CFrame.new(0, 0.1 - size.Y / 2, 0)
+        // Seen through the walls: a green diamond over the way.
+        let sign = Instance.new("BillboardGui")
+        sign.Name = "Signe"
+        sign.Size = UDim2.fromOffset(44, 44)
+        sign.StudsOffset = Vector3.new(0, 7, 0)
+        sign.AlwaysOnTop = true
+        sign.MaxDistance = 120
+        let diamond = Instance.new("Frame")
+        diamond.AnchorPoint = Vector2.new(0.5, 0.5)
+        diamond.Position = UDim2.fromScale(0.5, 0.5)
+        diamond.Size = UDim2.fromOffset(26, 26)
+        diamond.Rotation = 45
+        diamond.BackgroundColor3 = Color3.fromRGB(44, 199, 149)
+        let edge = Instance.new("UIStroke")
+        edge.Color = Color3.new(1, 1, 1)
+        edge.Thickness = 3
+        edge.Parent = diamond
+        diamond.Parent = sign
+        sign.Parent = mark
+        mark.Parent = door.Parent
+        room.mark = mark
+    }
+
+    fn close_door(room) {
+        if !room || !room.door || !room.open { return }
+        room.open = false
+        if room.mark { room.mark.Destroy() }
+        room.door.CanCollide = true
+        room.door.SetAttribute("Open", false)
+        TweenService.Create(room.door, TweenInfo.new(0.25), Table { CFrame: room.shut, Transparency: 0 }).Play()
+    }
+
+    // The group -------------------------------------------------------------------
+
+    fn tell(group) {
+        for (_, player) in group.members {
+            player.SetAttribute("Dungeon", group.phase)
+            player.SetAttribute("DungeonRoom", group.room)
+            player.SetAttribute("DungeonRooms", luau.len(group.build.rooms))
+            player.SetAttribute("DungeonLeft", group.left)
+            player.SetAttribute("DungeonGoal", group.goal)
+            player.SetAttribute("DungeonHearts", group.hearts)
+            player.SetAttribute("DungeonGroup", group.place)
+            player.SetAttribute("DungeonUp", group.up[player] == true)
+            player.SetAttribute("DungeonCalm", group.build.rooms[group.room].calm)
+            player.SetAttribute("DungeonLast", group.room == luau.len(group.build.rooms))
+        }
+    }
+
+    fn forget(player) {
+        for (_, name) in ["Dungeon", "DungeonRoom", "DungeonRooms", "DungeonLeft", "DungeonHearts", "DungeonGroup", "DungeonUp", "DungeonCalm", "DungeonLast", "DungeonGoal"] { player.SetAttribute(name, ()) }
+        group_of[player] = ()
+    }
+
+    fn count_up(group) {
+        let count = 0
+        for (_, player) in group.members { if group.up[player] { count += 1 } }
+        return count
+    }
+
+    fn count_foes(group) {
+        let count = 0
+        for (_, _) in group.foes { count += 1 }
+        return count
+    }
+
+    fn clean(group) {
+        let all = group.foes
+        group.foes = Table {}
+        for (model, _) in all {
+            foes_of[model] = ()
+            Ennemis.remove(model)
+        }
+    }
+
+    // Out of its group, whatever happens around.
+    fn drop(player) {
+        let group = group_of[player]
+        if !group { return }
+        let at = table.find(group.members, player)
+        if at { table.remove(group.members, at) }
+        let root = alive(player)
+        if root { root.Anchored = false }
+        group.up[player] = ()
+        group.frame[player] = ()
+        forget(player)
+        back[player] = true
+        tell_all("on_leave", player, group.level.Id)
+    }
+
+    fn close(group) {
+        clean(group)
+        for (_, player) in table.clone(group.members) { drop(player) }
+        group.build.folder.Destroy()
+        groups[group.place] = ()
+        set_up()
+    }
+
+    fn enter(group, phase, seconds) {
+        group.phase = phase
+        group.over = now + seconds
+        group.left = math.ceil(seconds)
+    }
+
+    // The room the group is in begins, or begins again.
+    fn begin_room(group) {
+        let room = group.build.rooms[group.room]
+        group.follow = ()
+        group.goal = ()
+        for (_, player) in group.members { tell_all("on_enter", player, group.room, luau.len(group.build.rooms)) }
+        for (_, player) in group.members { if group.up[player] { group.share[player.UserId] = math.max(group.share[player.UserId] || 0, group.room) } }
+        if room.calm {
+            for (_, player) in group.members {
+                let (root, human) = alive(player)
+                if root && group.up[player] { human.Health = human.MaxHealth }
+            }
+            return
+        }
+        enter(group, "soon", soon)
+    }
+
+    // A place for this enemy: of the room, or around it, away from the players.
+    fn spot_of(group, room, number) {
+        let listed = room.spots[(number - 1) % math.max(luau.len(room.spots), 1) + 1]
+        let round = math.floor((number - 1) / math.max(luau.len(room.spots), 1))
+        let best = ()
+        if listed {
+            best = listed.at
+            // A second one at the same place stands beside.
+            if round > 0 { best = within(room.floor, best + Vector3.new(math.cos(round * 2.4), 0, math.sin(round * 2.4)) * 3, 4) }
+            return (best, listed.kind)
+        }
+        for i in 0..8 {
+            let angle = number * 2.4 + i * 0.8
+            let far = 0.75 - 0.12 * (number % 4)
+            best = room.floor.CFrame.PointToWorldSpace(Vector3.new(math.cos(angle) * room.floor.Size.X / 2 * far, room.floor.Size.Y / 2, math.sin(angle) * room.floor.Size.Z / 2 * far))
+            let free = true
+            for (_, player) in group.members {
+                let root = alive(player)
+                if root && (root.Position - best).Magnitude < 12 { free = false }
+            }
+            if free { break }
+        }
+        return (best, ())
+    }
+
+    fn add_foe(group, model) {
+        if !model { return }
+        // Its own name, counted again in each room: the one the kit ennemis gives depends
+        // on how many the rest of the game has made.
+        group.called += 1
+        model.Name = "Donjon${group.place}_Garde${group.called}"
+        group.foes[model] = true
+        foes_of[model] = group
+    }
+
+    // The boss of the kit boss, when it is there; nil: a strong enemy comes instead.
+    let bosses = script.Parent.FindFirstChild("Boss")
+    fn great(id, at, about, instead) {
+        if !bosses || !bosses.IsA("ModuleScript") || !id || id == "" { return () }
+        let Boss = require(bosses)
+        let model = if typeof(Boss.spawn) == "function" { Boss.spawn(id, at, about) } else { () }
+        if !model { warn("Donjon: the kit boss has no ${id}; ${instead} comes instead") }
+        return model
+    }
+
+    fn call_foes(group) {
+        let room = group.build.rooms[group.room]
+        let (level, last) = (group.level, group.room == luau.len(group.build.rooms))
+        let team = 1 + per_player * (group.size - 1)
+        let strong = 1 + 0.08 * (group.room - 1)
+        let wide = room.floor.Size.Magnitude
+        group.called = 0
+        let ready = Table {}
+        for (_, one) in level.Kinds || kinds { if one.From <= group.room { table.insert(ready, one.Kind) } }
+        if !ready[1] && (level.Kinds || kinds)[1] { table.insert(ready, (level.Kinds || kinds)[1].Kind) }
+        let fixed = 0
+        for (_, spot) in room.spots { if spot.kind { fixed += 1 } }
+        // The enemies that the map has put there, and no others.
+        let many = if last { 1 } else if fixed > 0 { math.floor(fixed * team + 0.5) } else { math.clamp(math.floor((first + more * (group.room - 1)) * level.Many * team + 0.5), 1, crowd) }
+        let plan = Table {
+            Number: group.room, Rooms: luau.len(group.build.rooms), Last: last, Level: level.Id, Players: table.clone(group.members), Floor: room.floor,
+            Kinds: ready, Many: many, Life: level.Life * strong, Damage: level.Damage * strong, Boss: (room.spots[1] && room.spots[1].boss) || level.Boss,
+        }
+        group.plan = plan
+        for (_, f) in added.before_room { call("before_room", f, plan) }
+        // A script may have sent them all out.
+        if groups[group.place] != group { return }
+        many = math.floor(number(" of before_room", "Many", plan.Many, 0, 100, many))
+        let life = number(" of before_room", "Life", plan.Life, 0.01, 1000000000, level.Life * strong)
+        let damage = number(" of before_room", "Damage", plan.Damage, 0, 1000000000, level.Damage * strong)
+        ready = Table {}
+        for (_, kind) in if typeof(plan.Kinds) == "table" { plan.Kinds } else { Table {} } {
+            if Ennemis.known(kind) { table.insert(ready, kind) } else { warn("Donjon: ${kind} given in before_room is not in EnnemisSettings") }
+        }
+        let about = Table { Life: life, Damage: damage, Gain: level.Gain, Sight: wide, Leash: wide, In: room.floor }
+        if last && many > 0 {
+            // One enemy, for the whole group: its life grows with them, not its number.
+            // The kit boss counts who is there by itself.
+            let (at, kind) = spot_of(group, room, 1)
+            if room.spots[1] == () { at = within(room.floor, room.floor.Position, 4) }
+            let strongest = level.Giant || giant
+            let model = if kind { () } else { great(plan.Boss, at, Table { Life: life / strong, Damage: damage / strong, Gain: level.Gain, Stays: true, In: room.floor }, strongest) }
+            about.Life *= team
+            if !model && (kind || strongest) { model = Ennemis.spawn(kind || strongest, at, about) }
+            add_foe(group, model)
+            for i in 2..=luau.len(room.spots) { if room.spots[i].kind { add_foe(group, Ennemis.spawn(room.spots[i].kind, room.spots[i].at, about)) } }
+        } else {
+            for i in 1..=many {
+                let (at, kind) = spot_of(group, room, i)
+                if !kind { kind = ready[(i - 1) % math.max(luau.len(ready), 1) + 1] }
+                if kind { add_foe(group, Ennemis.spawn(kind, at, about)) }
+            }
+        }
+        if many > 0 && !next(group.foes) { warn("Donjon: no enemy came in room ${group.room}: its door opens") }
+        enter(group, "fight", 0)
+    }
+
+    fn earn(player, gain, level, what) {
+        let before = Monnaie.amount(player, money) || 0
+        for (_, f) in added.add_gain {
+            let times = call("add_gain", f, player, level, what)
+            if typeof(times) == "number" && times >= 0 { gain *= times }
+        }
+        gain = math.min(gain, Nombres.Most)
+        if gain > 0 { Monnaie.earn(player, math.floor(gain), money) }
+        // What was really gained: a pet may have added something.
+        return (Monnaie.amount(player, money) || 0) - before
+    }
+
+    // `won` or not, each one earns for the rooms it was in, and the group is done.
+    fn finish(group, won) {
+        let rooms = luau.len(group.build.rooms)
+        let seconds = math.floor(now - group.began)
+        // A listener may send one out: nobody is skipped.
+        for (_, player) in table.clone(group.members) {
+            let part = if won { (group.share[player.UserId] || 0) / rooms } else { math.min(group.share[player.UserId] || 0, group.room - 1) / rooms * 0.5 }
+            let gained = earn(player, group.level.Reward * group.level.Gain * part, group.level.Id, "end")
+            let saved = Sauvegarde.get(player, "Donjon")
+            let best = ()
+            if saved {
+                let id = group.level.Id
+                if won {
+                    saved.Wins[id] = (saved.Wins[id] || 0) + 1
+                    // A dungeon that someone did not walk from the start is not a time.
+                    if !saved.Best[id] || seconds < saved.Best[id] { saved.Best[id] = seconds }
+                }
+                best = saved.Best[id]
+            }
+            show.FireClient(player, "end", won, gained, seconds, best)
+            tell_all("on_end", player, group.level.Id, won, seconds)
+        }
+    }
+
+    fn cleared(group) {
+        let room = group.build.rooms[group.room]
+        let rooms = luau.len(group.build.rooms)
+        room.beaten = true
+        for (_, player) in table.clone(group.members) { tell_all("on_room", player, group.room, rooms) }
+        if group.room < rooms {
+            enter(group, "open", 0)
+            return open_door(room)
+        }
+        finish(group, true)
+        enter(group, "won", stay)
+        let exit = group.build.exit
+        if !exit {
+            exit = Instance.new("Part")
+            exit.Name = "Sortie"
+            exit.Shape = Enum.PartType.Cylinder
+            exit.Anchored = true
+            exit.Size = Vector3.new(0.4, 9, 9)
+            exit.CFrame = CFrame.new(within(room.floor, room.floor.Position, 6) + Vector3.new(0, 0.2, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+            exit.Parent = group.build.folder
+        }
+        exit.CanCollide = false
+        exit.CanTouch = false
+        exit.CanQuery = false
+        exit.Material = Enum.Material.Neon
+        exit.Color = Color3.fromRGB(40, 200, 80)
+        exit.Transparency = 0.25
+        group.exit = exit
+    }
+
+    // Everyone fell: once more the same room, or the end.
+    fn fallen(group) {
+        clean(group)
+        if group.hearts > 0 {
+            group.hearts -= 1
+            for (_, player) in group.members { show.FireClient(player, "again") }
+            return enter(group, "again", 9)
+        }
+        finish(group, false)
+        close(group)
+    }
+
+    // Where a player of this group may be now: its room, and the next one when the
+    // door is open. What the client says of its own place does not open anything.
+    fn allowed(group, place) {
+        let rooms = group.build.rooms
+        let room = rooms[group.room]
+        if Salles.over(room.floor, place, 2, 60) { return true }
+        if !room.beaten && !(room.calm && group.phase == "open") { return false }
+        let after = rooms[group.room + 1]
+        if !after { return false }
+        if Salles.over(after.floor, place, 2, 60) { return true }
+        if room.hall && Salles.over(room.hall, place, 2, 60) { return true }
+        let door = room.door
+        if !door { return !room.hall && Salles.over(room.floor, place, 30, 60) }
+        let (at, half) = ((room.shut || door.CFrame).PointToObjectSpace(place), door.Size / 2)
+        return math.abs(at.X) <= half.X + 4 && math.abs(at.Z) <= half.Z + 4 && math.abs(at.Y) <= half.Y + 6
+    }
+
+    fn watch(group, player) {
+        let root = alive(player)
+        if !root {
+            group.up[player] = ()
+            tell_all("on_fall", player, group.room)
+            return show.FireClient(player, "down")
+        }
+        // A place that is not a number is not allowed either.
+        if allowed(group, root.Position) { group.frame[player] = root.CFrame } else if group.frame[player] {
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.CFrame = group.frame[player]
+        }
+    }
+
+    // Who fell and is alive again comes back with the others.
+    fn bring(group, hold) {
+        for (_, player) in group.members {
+            if !group.up[player] && seat(group, player, hold) { group.up[player] = true }
+        }
+    }
+
+    fn in_room(group, number, player) {
+        let root = alive(player)
+        let floor = group.build.rooms[number].floor
+        return root != () && Salles.over(floor, root.Position, if floor.Size.X > 12 && floor.Size.Z > 12 { -2 } else { 0 }, 60)
+    }
+
+    fn chests(group) {
+        for (i, room) in group.build.rooms {
+            if !room.chest || i > group.room || !(room.beaten || room.calm) { continue }
+            if !room.taken { room.taken = Table {} }
+            for (_, player) in table.clone(group.members) {
+                let root = alive(player)
+                if !root || !group.up[player] || room.taken[player.UserId] || (root.Position - room.chest.Position).Magnitude > reach + room.chest.Size.Magnitude / 2 { continue }
+                room.taken[player.UserId] = true
+                let gained = earn(player, group.level.Chest * group.level.Gain, group.level.Id, "chest")
+                show.FireClient(player, "chest", gained, room.chest)
+                tell_all("on_chest", player, i, gained)
+            }
+        }
+    }
+
+    fn turn(group) {
+        if !group.members[1] { return close(group) }
+        if now - group.began > longest && group.phase != "won" {
+            finish(group, false)
+            return close(group)
+        }
+        // A script, or a fall out of the world, took the rooms away.
+        if !group.build.rooms[group.room].floor.IsDescendantOf(workspace) { error("the rooms of group ${group.place} are gone") }
+        for (_, player) in table.clone(group.members) { if group.up[player] { watch(group, player) } }
+        let up = count_up(group)
+        let phase = group.phase
+        if phase == "again" {
+            let all = true
+            for (_, player) in group.members { if !alive(player) { all = false } }
+            if all || now >= group.over {
+                bring(group, false)
+                if count_up(group) > 0 { begin_room(group) } else if now >= group.over + 15 { finish(group, false); return close(group) }
+            }
+            return tell(group)
+        }
+        if phase != "won" && phase != "open" && up == 0 { return fallen(group) }
+        if phase == "ready" {
+            group.left = math.max(math.ceil(group.over - now), 0)
+            if now >= group.over {
+                for (_, player) in group.members {
+                    let root = alive(player)
+                    if root { root.Anchored = false }
+                }
+                begin_room(group)
+            }
+        } else if phase == "soon" {
+            if now >= group.over { call_foes(group) }
+        } else if phase == "fight" {
+            group.left = count_foes(group)
+            if group.left == 0 {
+                let (fine, why) = agreed("add_goal", group.plan)
+                group.goal = if fine { () } else { why }
+                if fine { cleared(group) }
+            }
+        } else if phase == "open" {
+            bring(group, false)
+            // Nobody is up, and the door is open: it waits for who comes back.
+            let (inside, number) = (0, group.room + 1)
+            for (_, player) in group.members { if group.up[player] && in_room(group, number, player) { inside += 1 } }
+            if inside > 0 && !group.follow { group.follow = now + follow }
+            if inside == 0 { group.follow = () }
+            group.left = if group.follow { math.max(math.ceil(group.follow - now), 1) } else { 0 }
+            if group.follow && (inside == count_up(group) || now >= group.follow) {
+                let before = group.build.rooms[group.room]
+                let late = Table {}
+                for (_, player) in group.members { if !(group.up[player] && in_room(group, number, player)) { table.insert(late, player) } }
+                group.room = number
+                for (_, player) in late { if seat(group, player, false) { group.up[player] = true } }
+                close_door(before)
+                begin_room(group)
+                let room = group.build.rooms[number]
+                if room.calm {
+                    enter(group, "open", 0)
+                    open_door(room)
+                }
+            }
+        } else if phase == "won" {
+            bring(group, false)
+            group.left = math.max(math.ceil(group.over - now), 0)
+            for (_, player) in table.clone(group.members) {
+                let root = alive(player)
+                if now >= group.over || (root && Vector3.new(root.Position.X - group.exit.Position.X, 0, root.Position.Z - group.exit.Position.Z).Magnitude < 4.5 && now > group.over - stay + 3) { drop(player) }
+            }
+            if !group.members[1] { return close(group) }
+        }
+        chests(group)
+        tell(group)
+    }
+
+    Ennemis.on_gone({ model =>
+        let group = foes_of[model]
+        foes_of[model] = ()
+        if group { group.foes[model] = () }
+    })
+    // The enemies of a group and everyone else ignore each other.
+    Ennemis.add_rule({ player, model => return !foes_of[model] || (group_of[player] == foes_of[model] && foes_of[model].up[player] == true) })
+
+    fn free_place() {
+        for i in 1..=many_groups { if !groups[i] { return i } }
+        return ()
+    }
+
+    // The same number for everyone in the world until midnight, UTC, or for seven days.
+    fn seed_of(level) {
+        let days = math.floor(os.time() / 86400)
+        if level.Seed == "day" { return days }
+        if level.Seed == "week" { return math.floor((days + 3) / 7) }
+        return if level.Seed > 0 { level.Seed } else { random.NextInteger(1, 1000000000) }
+    }
+
+    fn launch(players, level) {
+        if !free_place() { return false }
+        if added.before_start[1] {
+            let plan = table.clone(level)
+            plan.Level = level.Id
+            plan.Players = table.clone(players)
+            for (_, f) in added.before_start { call("before_start", f, plan) }
+            plan.Id = level.Id
+            level = level_of(plan)
+        }
+        // The script may have waited: someone may be gone, and the place taken.
+        let still = Table {}
+        for (_, player) in players { if player.Parent && !group_of[player] { table.insert(still, player) } }
+        players = still
+        if !players[1] { return false }
+        let place = free_place()
+        let floor = meeting()
+        if !place { return false }
+        let build = ()
+        if home {
+            if place == 1 && standing {
+                build = standing
+                standing = ()
+            } else { build = Salles.copy(home, apart * (place - 1)) }
+            for (_, room) in build.rooms { room.beaten = false }
+        } else {
+            let plan = Salles.plan(seed_of(level), level.Rooms)
+            let start = if floor { floor.Position } else { Vector3.zero }
+            build = Salles.draw(plan, Vector3.new(start.X, 0, start.Z) + apart * place, look)
+        }
+        build.folder.Name = "Donjon_${place}"
+        build.folder.Parent = workspace
+        let group = Table {
+            place: place, level: level, build: build, members: table.clone(players), size: luau.len(players), order: Table {},
+            up: Table {}, frame: Table {}, share: Table {}, foes: Table {}, called: 0, room: 1, phase: "ready", over: now + 3, left: 3, hearts: level.Hearts, began: now,
+        }
+        groups[place] = group
+        for (_, player) in players {
+            group_of[player] = group
+            back[player] = ()
+            table.insert(group.order, player.UserId)
+            player.SetAttribute("InDungeonLobby", false)
+        }
+        bring(group, true)
+        tell(group)
+        for (_, player) in players { tell_all("on_start", player, level.Id) }
+        return true
+    }
+
+    // The rules of the game: who may not go in is told why, and stays.
+    fn admitted(player, level) {
+        let (fine, why) = agreed("add_rule", player, level.Id)
+        if !fine { show.FireClient(player, "no", why) }
+        return fine
+    }
+
+    // The meeting place -------------------------------------------------------------
+
+    fn unvote(player) {
+        votes[player] = ()
+        let at = table.find(queue, player)
+        if at { table.remove(queue, at) }
+        if player.GetAttribute("DungeonVote") != () { player.SetAttribute("DungeonVote", ()) }
+    }
+
+    // The kit zones: a meeting place in a closed zone does not count who sneaked in.
+    fn open(player, block) {
+        let other = script.Parent.FindFirstChild("Zones")
+        if !other || !other.IsA("ModuleScript") { return true }
+        let Zones = require(other)
+        return Zones.allows(player, block)
+    }
+
+    fn look_lobby() {
+        let floor = meeting()
+        lobby = Table {}
+        for (_, player) in Players.GetPlayers() {
+            let root = alive(player)
+            if root && !group_of[player] {
+                // Nobody walks into the dungeon of others.
+                for (_, group) in groups { for (_, room) in group.build.rooms { if Salles.over(room.floor, root.Position, 0, 60) { back[player] = true } } }
+            } else if root && !group_of[player].up[player] {
+                for (_, room) in group_of[player].build.rooms { if Salles.over(room.floor, root.Position, 0, 60) { to_lobby(player); break } }
+            }
+            if back[player] && root && !group_of[player] && to_lobby(player) { back[player] = () }
+            root = alive(player)
+            let inside = false
+            if floor && root && !group_of[player] && Sauvegarde.get(player, "Donjon") {
+                let (at, half) = (floor.CFrame.PointToObjectSpace(root.Position), floor.Size / 2)
+                inside = math.abs(at.X) <= half.X && math.abs(at.Z) <= half.Z && at.Y >= half.Y && at.Y <= half.Y + 30 && open(player, floor)
+            }
+            if inside { table.insert(lobby, player) } else if votes[player] { unvote(player) }
+            if inside != (player.GetAttribute("InDungeonLobby") == true) { player.SetAttribute("InDungeonLobby", inside) }
+        }
+    }
+
+    // The choice of most of them; as many on both sides: the easier one.
+    fn chosen(players) {
+        let sums = [0, 0, 0]
+        for (_, player) in players { sums[votes[player]] += 1 }
+        let best = 1
+        for i in 2..=3 { if sums[i] > sums[best] { best = i } }
+        return levels[best]
+    }
+
+    fn gather() {
+        let here = Table {}
+        for i in 1..=math.min(luau.len(queue), most) { table.insert(here, queue[i]) }
+        let sums = [0, 0, 0]
+        for (_, player) in here { sums[votes[player]] += 1 }
+        for i in 1..=3 { state.SetAttribute("Votes_${i}", sums[i]) }
+        state.SetAttribute("Count", luau.len(here))
+        if !here[1] {
+            over = ()
+            return state.SetAttribute("Phase", "wait")
+        }
+        if !over { over = now + wait_seconds }
+        // Everyone who can come has chosen: no need to wait more.
+        if luau.len(here) == most || luau.len(here) == luau.len(lobby) { over = math.min(over, now + 2) }
+        state.SetAttribute("Left", math.max(math.ceil(over - now), 0))
+        if !free_place() { return state.SetAttribute("Phase", "full") }
+        state.SetAttribute("Phase", "vote")
+        if now < over { return }
+        let level = chosen(here)
+        for (_, player) in here { unvote(player) }
+        over = ()
+        // Most of them may have chosen another one than his: asked again.
+        let team = Table {}
+        for (_, player) in here { if admitted(player, level) { table.insert(team, player) } }
+        if team[1] { launch(team, level) }
+    }
+
+    ask.OnServerEvent.Connect({ player, number =>
+        if !Demandes.allow(player, "DonjonAsk", 5) { return }
+        let choice = Demandes.whole(number, 0, 3)
+        if choice == 0 && group_of[player] { return drop(player) }
+        if !choice || group_of[player] || !table.find(lobby, player) { return }
+        if choice == 0 { return unvote(player) }
+        if !levels[choice] || !admitted(player, levels[choice]) { return }
+        votes[player] = choice
+        if !table.find(queue, player) { table.insert(queue, player) }
+        player.SetAttribute("DungeonVote", choice)
+    })
+
+    Players.PlayerRemoving.Connect({ player =>
+        drop(player)
+        unvote(player)
+        back[player] = ()
+        let at = table.find(lobby, player)
+        if at { table.remove(lobby, at) }
+    })
+
+    fn Donjon.playing(player) { return group_of[player] && group_of[player].level.Id }
+    fn Donjon.room(player) { return group_of[player] && group_of[player].room }
+    fn Donjon.wins(player, id) {
+        let saved = Sauvegarde.get(player, "Donjon")
+        return saved && (saved.Wins[id] || 0)
+    }
+    fn Donjon.leave(player) { drop(player) }
+    fn Donjon.start(players, id) {
+        let (level, here) = ((), Table {})
+        for (_, one) in levels { if one.Id == id { level = one } }
+        if !level || typeof(players) != "table" { return false }
+        for (_, player) in players {
+            if luau.len(here) < most && !group_of[player] && alive(player) && Sauvegarde.get(player, "Donjon") { table.insert(here, player) }
+        }
+        if !here[1] || !launch(here, level) { return false }
+        for (_, player) in here { unvote(player) }
+        return true
+    }
+    fn Donjon.add_foe(player, model) {
+        let group = group_of[player]
+        if !group || (group.phase != "soon" && group.phase != "fight") || foes_of[model] || typeof(model) != "Instance" || !model.HasTag("Ennemi") || model.Parent != workspace.EnnemisVivants { return false }
+        add_foe(group, model)
+        return true
+    }
+
+    // The rooms of the map stand there, and the blocks themselves are measured: a door
+    // behind a wall is said at the start, not by a player.
+    fn Donjon.read_map() {
+        if next(groups) != () || home || !take_map() { return false }
+        set_up()
+        for (i, room) in standing.rooms { if !room.door && i < home.count { warn("Donjon: Salle_${i} has no block Porte_${i}: nothing closes it") } }
+        let build = standing
+        let begin = entry(Table { room: 1, build: build })
+        task.spawn({ =>
+            let missing = Salles.walk(build, begin)
+            if missing { warn("Donjon: nobody can walk from the start to ${missing}") }
+        })
+        return true
+    }
+    Donjon.read_map()
+
+    task.spawn({ =>
+        while true {
+            task.wait(0.1)
+            now = os.clock()
+            look_lobby()
+            gather()
+            for place in 1..=many_groups {
+                let group = groups[place]
+                if !group { continue }
+                let (fine, why) = pcall(turn, group)
+                if !fine {
+                    // A mistake ends this dungeon, not the others.
+                    warn("Donjon: ${why}")
+                    close(group)
+                }
+            }
+        }
+    })
+    task.delay(10, { => if !meeting() { warn("Donjon: no block of the map is named ${Settings.Lobby} yet") } })
+    return Donjon
+}

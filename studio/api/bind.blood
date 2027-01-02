@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Which variable each name of a script is, and everything that is ever put in it.
+namespace api
+
+/// One thing that is put in a variable.
+@derive(Copy) pub enum Source {
+    Value { n: u64 }
+    Nth { call: u64, place: u64 }       // the second result of a call
+    Param { func: u64, place: u64 }
+    Each { list: u64, place: u64 }      // `for place0, place1 in list`
+    Held { n: u64 }                     // put in the list that the variable holds
+    Made { func: u64 }                  // a function: `fn list.name() {}`
+    Unknown
+}
+
+pub struct Func {
+    n: u64
+    returns: Vec<u64>
+    /// Calls that are written with its name, and events that call it.
+    calls: Vec<u64>
+    told: Vec<u64>
+    /// Fields that it answers: `remote.OnServerInvoke = it`.
+    answers: Vec<u64>
+    /// It goes somewhere that is not followed: nothing is known of its parameters.
+    loose: bool
+    /// Given to pcall, where a game tries a name that may be missing.
+    guarded: bool
+}
+
+pub struct Variable {
+    sources: Vec<Source>
+    written: str        // its annotation
+    changed: bool       // something is put in it after its first line
+    func: i64           // the function that it names
+    /// It goes somewhere that is not followed: who reads it may change its fields.
+    loose: bool = false
+    /// `list[key] = …`, with a key that is not a text.
+    mixed: bool = false
+    /// `local x`, with nothing in it yet.
+    empty: bool = false
+    /// What is put in its fields: `list.name = …`.
+    fields: Vec<(str, Source)> = []
+}
+
+pub struct Bound {
+    /// Of each node: the variable of a name, or -1.
+    decl: Vec<i64>
+    vars: Vec<Variable>
+    funcs: Vec<Func>
+    of_node: Map<u64, u64>
+    /// Names of Luau or Roblox that the script writes over.
+    globals: Set<str>
+    /// Types that the script makes itself.
+    types: Set<str>
+    /// It uses the word `plugin`: it runs in the Studio, where more is open.
+    plugin: bool
+    /// Names that are read and that nothing declares above them, in the order of the tree.
+    lost: Vec<u64>
+    /// The names that could be read there, when `watched` asks for that node.
+    near_by: Vec<str>
+}
+
+priv struct Binder { tree: view convert.Tree, b: Bound, names: Vec<(str, u64)>, inside: Vec<u64>, watched: u64 }
+
+priv const LISTENS: [str; 4] = ["Connect", "Once", "ConnectParallel", "connect"]
+
+priv fn among(all: [str], word: str) -> bool {
+    for one in all { if one == word { return true } }
+    false
+}
+
+// Nobody is known yet, in a tree of so many nodes.
+priv fn nobody(nodes: u64) -> Bound { Bound { decl: Vec.filled<i64>(nodes, -1), vars: [], funcs: [], of_node: Map.new<u64, u64>(), globals: Set.new<str>(), types: Set.new<str>(), plugin: false, lost: [], near_by: [] } }
+
+priv fn bind(tree: convert.Tree) -> Bound { bind_watching(tree, NO_MEMBER) }
+
+/// The same, and what could be read at one node.
+priv fn bind_watching(tree: convert.Tree, watched: u64) -> Bound {
+    let w = Binder {
+        tree, names: [], inside: [], watched
+        b: nobody(tree.nodes.len())
+    }
+    w.visit(tree.root)
+    let Binder { b, .. } = move w
+    b
+}
+
+priv fn Binder.declare(mut w: Binder, name: str, written: str) -> u64 {
+    w.b.vars.push(Variable { sources: [], written: written.clone(), changed: false, func: -1 })
+    w.names.push((name.clone(), w.b.vars.len() - 1))
+    w.b.vars.len() - 1
+}
+
+priv fn Binder.find(w: Binder, name: str) -> i64 {
+    let i = w.names.len()
+    while i > 0 { i -= 1; if w.names[i].0 == name { return w.names[i].1.to_i64() } }
+    -1
+}
+
+// A name that is read: its variable, or -1.
+priv fn Binder.read(mut w: Binder, n: u64) -> i64 {
+    let d = w.find(w.tree.nodes[n].text)
+    w.b.decl[n] = d
+    if d < 0 { w.b.lost.push(n); if n == w.watched { w.b.near_by = [one.0.clone() for one in w.names] } }
+    d
+}
+
+priv fn Binder.back(mut w: Binder, held: u64) { w.names.truncate(held) }
+
+// The function of a node, made the first time it is asked for.
+priv fn Binder.func(mut w: Binder, n: u64) -> u64 {
+    if w.b.of_node.lookup(n) is .Some(f) { return f }
+    w.b.funcs.push(Func { n, returns: [], calls: [], told: [], answers: [], loose: true, guarded: false })
+    w.b.of_node.insert(n, w.b.funcs.len() - 1)
+    w.b.funcs.len() - 1
+}
+
+priv fn Binder.body(mut w: Binder, n: u64, method: bool) {
+    let f = w.func(n)
+    let held = w.names.len()
+    let kids = w.tree.nodes[n].kids.clone()
+    if method { let d = w.declare("self", ""); w.b.vars[d].sources.push(.Unknown) }
+    let place: u64 = 0
+    for p in w.tree.nodes[kids[0]].kids.clone() {
+        if w.tree.nodes[p].kind == .Name {
+            let (name, written) = (w.tree.nodes[p].text.clone(), w.tree.nodes[p].note.clone())
+            let d = w.declare(name, written)
+            w.b.decl[p] = d.to_i64()
+            w.b.vars[d].sources.push(.Param { func: f, place })
+        }
+        place += 1
+    }
+    w.inside.push(f)
+    w.visit(kids[1])
+    w.inside.truncate(w.inside.len() - 1)
+    w.back(held)
+}
+
+// A function that is given to something: a name of one, or one written there.
+// -1 when it is not known. The name then does not count as a loose use.
+priv fn Binder.given(mut w: Binder, n: u64) -> i64 {
+    let node = w.tree.nodes[n].clone()
+    if node.kind == .Func { let f = w.func(n); w.b.funcs[f].loose = false; w.body(n, false); return f.to_i64() }
+    if node.kind == .Name {
+        let d = w.read(n)
+        if d >= 0 { w.b.vars[d.to_u64()].loose = true; return w.b.vars[d.to_u64()].func }
+        return -1
+    }
+    w.visit(n)
+    -1
+}
+
+// What holds a field: a name there is looked at, not given away.
+priv fn Binder.holder(mut w: Binder, n: u64) {
+    if w.tree.nodes[n].kind != .Name { w.visit(n); return }
+    let d = w.read(n)
+    if d < 0 { if w.tree.nodes[n].text == "plugin" { w.b.plugin = true }; return }
+    let f = w.b.vars[d.to_u64()].func
+    if f >= 0 { w.b.funcs[f.to_u64()].loose = true }
+}
+
+// The name of a field, when it is written there.
+priv fn key_of(tree: convert.Tree, n: u64) -> str {
+    let node = tree.nodes[n]
+    if node.kind == .Field { return node.text.clone() }
+    if node.kind == .Index { if tree.nodes[node.kids[1]].kind == .Str { return tree.nodes[node.kids[1]].text.clone() } }
+    ""
+}
+
+priv fn Binder.assigned(mut w: Binder, target: u64, source: Source) {
+    if w.tree.nodes[target].kind != .Name {
+        w.visit(target)
+        let key = key_of(w.tree, target)
+        if key.is_empty() { return }
+        let at = w.tree.nodes[target].kids[0]
+        if w.tree.nodes[at].kind == .Name && w.b.decl[at] >= 0 { w.b.vars[w.b.decl[at].to_u64()].fields.push((key, source)) }
+        return
+    }
+    let name = w.tree.nodes[target].text.clone()
+    let d = w.find(name)
+    w.b.decl[target] = d
+    if d < 0 { w.b.globals.insert(name); return }
+    let v = d.to_u64()
+    w.b.vars[v].changed = true
+    w.b.vars[v].sources.push(source)
+    if w.b.vars[v].func >= 0 { w.b.funcs[w.b.vars[v].func.to_u64()].loose = true; w.b.vars[v].func = -1 }
+}
+
+// What the place `i` of these values gets.
+priv fn Binder.source(w: Binder, values: Vec<u64>, i: u64) -> Option<Source> {
+    if i < values.len() { return .Some(.Value { n: values[i] }) }
+    if values.is_empty() { return .None }
+    let last = values[values.len() - 1]
+    if w.tree.nodes[last].kind is .Call | .Method { return .Some(.Nth { call: last, place: i + 1 - values.len() }) }
+    if w.tree.nodes[last].kind == .Varargs { .Some(.Unknown) } else { .None }
+}
+
+priv fn Binder.mixed(mut w: Binder, n: u64, source: Source) {
+    if w.tree.nodes[n].kind != .Name { return }
+    let d = w.find(w.tree.nodes[n].text)
+    if d >= 0 { let v = d.to_u64(); w.b.vars[v].sources.push(source); w.b.vars[v].changed = true; w.b.vars[v].mixed = true }
+}
+
+priv fn Binder.visit(mut w: Binder, n: u64) {
+    let node = w.tree.nodes[n].clone()
+    let kids = std.mem.replace(mut node.kids, [])
+    match node.kind {
+        .Name => {
+            let d = w.read(n)
+            if d < 0 && node.text == "plugin" { w.b.plugin = true }
+            // Used as a value: who calls it is no longer known.
+            if d >= 0 { w.b.vars[d.to_u64()].loose = true; if w.b.vars[d.to_u64()].func >= 0 { w.b.funcs[w.b.vars[d.to_u64()].func.to_u64()].loose = true } }
+        },
+        .Field => w.holder(kids[0]),
+        .Index => { w.holder(kids[0]); w.visit(kids[1]) },
+        .Unary => if node.text == "#" { w.holder(kids[0]) } else { w.visit(kids[0]) },
+        // At line 0, the older Blood writes `type Player = any` for the types of Roblox.
+        .TypeDecl => if node.line > 0 {
+            let words = node.text.replace("<", " ").replace("=", " ").split(" ")
+            for i in 0..words.len() { if words[i] == "type" && i + 1 < words.len() { w.b.types.insert(words[i + 1].clone()); break } }
+        },
+        .Block => { let held = w.names.len(); for k in kids { w.visit(k) }; w.back(held) },
+        .Repeat => {
+            // The condition sees the variables of the body.
+            let held = w.names.len()
+            for k in w.tree.nodes[kids[0]].kids.clone() { w.visit(k) }
+            w.visit(kids[1])
+            w.back(held)
+        },
+        .Local => {
+            let values = w.tree.nodes[kids[1]].kids.clone()
+            let names = w.tree.nodes[kids[0]].kids.clone()
+            let func: i64 = -1
+            for i in 0..values.len() {
+                if w.tree.nodes[values[i]].kind == .Func && i == 0 && names.len() == 1 {
+                    let f = w.func(values[i])
+                    w.b.funcs[f].loose = false
+                    func = f.to_i64()
+                    w.body(values[i], false)
+                } else { w.visit(values[i]) }
+            }
+            for i in 0..names.len() {
+                let source = w.source(values, i)
+                let d = w.declare(w.tree.nodes[names[i]].text, w.tree.nodes[names[i]].note)
+                w.b.decl[names[i]] = d.to_i64()
+                if source is .Some(s) { w.b.vars[d].sources.push(s) } else { w.b.vars[d].empty = true }
+                if func >= 0 { w.b.vars[d].func = func }
+            }
+        },
+        .LocalFn => {
+            let name = node.text.clone()
+            let d = w.declare(name, "")
+            let f = w.func(kids[0])
+            w.b.funcs[f].loose = false
+            w.b.vars[d].func = f.to_i64()
+            w.b.vars[d].sources.push(.Unknown)
+            w.body(kids[0], false)
+        },
+        .Fn => { let f = w.func(kids[1]); w.assigned(kids[0], .Made { func: f }); w.body(kids[1], node.note == "method") },
+        .Assign => {
+            let (targets, values) = (w.tree.nodes[kids[0]].kids.clone(), w.tree.nodes[kids[1]].kids.clone())
+            if targets.len() == 1 && values.len() == 1 && w.tree.nodes[targets[0]].kind == .Field {
+                let f = w.given(values[0])
+                if f >= 0 { w.b.funcs[f.to_u64()].answers.push(targets[0]) }
+            } else { for v in values { w.visit(v) } }
+            for i in 0..targets.len() {
+                let t = targets[i]
+                // `list[n] = …`: the list may now hold anything.
+                let to = w.tree.nodes[t].clone()
+                if to.kind == .Index { if w.tree.nodes[to.kids[1]].kind != .Str { w.mixed(to.kids[0], if i < values.len() { .Held { n: values[i] } } else { .Unknown }) } }
+            }
+            for i in 0..targets.len() { w.assigned(targets[i], w.source(values, i) ?? .Value { n: w.tree.root }) }
+        },
+        .Compound => { w.visit(kids[1]); w.assigned(kids[0], .Unknown) },
+        .ForNum => {
+            for k in kids[1..kids.len() - 1] { w.visit(k) }
+            let held = w.names.len()
+            for p in w.tree.nodes[kids[0]].kids.clone() { let d = w.declare(w.tree.nodes[p].text, ""); w.b.decl[p] = d.to_i64(); w.b.vars[d].sources.push(.Unknown) }
+            w.visit(kids[kids.len() - 1])
+            w.back(held)
+        },
+        .ForIn => {
+            if w.tree.nodes[kids[1]].kids.len() == 1 { w.holder(w.tree.nodes[kids[1]].kids[0]) } else { w.visit(kids[1]) }
+            let held = w.names.len()
+            let place: u64 = 0
+            for p in w.tree.nodes[kids[0]].kids.clone() {
+                let d = w.declare(w.tree.nodes[p].text, w.tree.nodes[p].note)
+                w.b.decl[p] = d.to_i64()
+                w.b.vars[d].sources.push(.Each { list: kids[1], place })
+                place += 1
+            }
+            w.visit(kids[2])
+            w.back(held)
+        },
+        .Return => {
+            if !w.inside.is_empty() { w.b.funcs[w.inside[w.inside.len() - 1]].returns.push(n) }
+            // `return Kit` ends a module: what reads it is looked at too.
+            let whole = w.inside.is_empty() && w.tree.nodes[kids[0]].kids.len() == 1
+            for k in kids { if whole { w.holder(w.tree.nodes[k].kids[0]) } else { w.visit(k) } }
+        },
+        .Func => w.body(n, false),
+        .Call => {
+            let head = w.tree.nodes[kids[0]].clone()
+            if head.kind == .Name {
+                let d = w.read(kids[0])
+                if d >= 0 { if w.b.vars[d.to_u64()].func >= 0 { w.b.funcs[w.b.vars[d.to_u64()].func.to_u64()].calls.push(n) } }
+                if d < 0 && (head.text == "pcall" || head.text == "xpcall") && kids.len() > 1 {
+                    if w.tree.nodes[kids[1]].kind == .Func { let f = w.func(kids[1]); w.b.funcs[f].guarded = true }
+                }
+            } else { w.visit(kids[0]) }
+            let lists = (head.kind == .Field && w.tree.nodes[head.kids[0]].text == "table" && (head.text == "insert" || head.text == "remove" || head.text == "find")) || (head.kind == .Name && (head.text == "ipairs" || head.text == "pairs"))
+            for i in 1..kids.len() { if i == 1 && lists { w.holder(kids[i]) } else { w.visit(kids[i]) } }
+            if head.kind == .Field && head.text == "insert" && kids.len() > 1 { w.mixed(kids[1], if kids.len() == 3 { .Held { n: kids[2] } } else { .Unknown }) }
+        },
+        .Method => {
+            w.holder(kids[0])
+            if among(LISTENS, node.text) && kids.len() == 2 {
+                let f = w.given(kids[1])
+                if f >= 0 { w.b.funcs[f.to_u64()].told.push(n) }
+            } else { for k in kids[1..kids.len()] { w.visit(k) } }
+        },
+        _ => for k in kids { w.visit(k) },
+    }
+}

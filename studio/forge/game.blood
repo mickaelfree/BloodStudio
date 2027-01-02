@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A whole game from a text of about forty lines. The package `game` reads the
+// fiche and makes the files; this file writes them, builds and plays.
+namespace forge
+
+// The fiche kept in the game, and the files made from it with their hash.
+priv const FICHE: str = "studio.fiche"
+priv const MADE: str = "studio.made"
+// Under the line of a file, its text, packed as in the list of the kits: what the work
+// of the owner is compared with.
+// In the list of made files: what a run was about to write or to remove. Only a
+// run that was stopped leaves such lines.
+priv const NEXT: str = "next/"
+// Names that players still have in their save, and that the fiche no longer has.
+priv const LOST: str = "lost/"
+// The last fiche that came from outside. The line of studio.fiche is the one the
+// game was made from, which `studio theme`, `variant` and `plan` compare.
+priv const BROUGHT: str = "from/studio.fiche"
+
+pub struct Mark { pub path: str, pub hash: str }
+
+// The list of made files may have been edited by hand: nothing outside the game.
+priv fn inside_game(path: str) -> bool {
+    if path.is_empty() || path.contains("\\") { return false }
+    for part in path.split("/") { if part.is_empty() || part == "." || part == ".." || part == ".git" { return false } }
+    true
+}
+
+/// What to do with a file already there. `made` is the hash of what was written
+/// last time, empty when this command never wrote it.
+pub enum Fate { Write, Same, Keep }
+
+/// `now` is the text on the disk, if any. `plain` is the same file as a kit brings it.
+pub fn fate(now: Option<str>, made: str, fresh: str, plain: str) -> Fate {
+    // A file that its owner deleted stays deleted.
+    let .Some(text) = now else { return if made.is_empty() { .Write } else { .Keep } }
+    if text == fresh { return .Same }
+    if text_hash(text) == made || (made.is_empty() && !plain.is_empty() && text == plain) { .Write } else { .Keep }
+}
+
+priv fn marks(text: str) -> Vec<Mark> {
+    let out = Vec.new<Mark>()
+    for line in text.lines() {
+        let gap = line.find(" ") ?? continue
+        if gap == 64 { out.push(Mark { hash: line[0..64].clone(), path: line[65..line.len()].clone() }) }
+    }
+    out
+}
+
+priv fn mark_of(all: Vec<Mark>, path: str) -> str {
+    for m in all { if m.path == path { return m.hash.clone() } }
+    ""
+}
+
+/// Did this command write this very text there, even in a run that was stopped?
+priv fn written(all: Vec<Mark>, path: str, hash: str) -> bool {
+    for m in all { if m.hash == hash && (m.path == path || m.path == "$NEXT$path") { return true } }
+    false
+}
+
+// Each path of the list once, stopped runs included.
+priv fn made_paths(all: Vec<Mark>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let seen = Set.new<str>()
+    for m in all {
+        let path = if m.path.starts_with(NEXT) { m.path[NEXT.len()..m.path.len()].clone() } else { m.path.clone() }
+        if seen.insert(path.clone()) { out.push(path) }
+    }
+    out
+}
+
+/// A text of the game. Git on Windows ends the lines in another way: no change of the owner.
+priv fn text_of(path: str, most: u64) -> str needs { std.sys.Fs } fails { BadTask } {
+    let data = std.sys.Fs.read_regular_bounded(path, most) catch { std.sys.IoError { .. } => fail BadTask { reason: "$path cannot be read: a text file of $most bytes at most" } }
+    let text = data.to_str() catch { std.Malformed { .. } => fail BadTask { reason: "$path is not UTF-8 text. Save it as UTF-8" } }
+    text.replace("\r\n", "\n")
+}
+
+priv fn text_in(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    if std.sys.Fs.exists(path)? { .Some(text_of(path, FILE_LIMIT)?) } else { .None }
+}
+
+// The name that an atomic write uses before its end. One that stays is from a stopped run.
+priv fn half_written(name: str, of: str) -> bool { name.starts_with(".$of.blood-tmp-") }
+
+// Remove what a stopped run left of its own files.
+priv fn sweep_made(root: str, paths: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in paths {
+        let dir = std.path.parent("$root/$path") catch { std.NotFound => continue }
+        let parts = path.split("/")
+        let name = parts[parts.len() - 1]
+        if !std.sys.Fs.exists(dir)? { continue }
+        for e in std.sys.Fs.list(dir)? { if half_written(e.name, name) { std.sys.Fs.remove("$dir/${e.name}")? } }
+    }
+}
+
+priv fn add_lost(mut all: Vec<str>, more: Vec<str>) { for id in more { if !all.contains(id) { all.push(id.clone()) } } }
+
+priv fn fault_rows(faults: Vec<game.Fault>) -> str {
+    let rows = ["{\"line\":${f.line},\"message\":${quote(f.message)},\"expected\":${quote(f.expected)},\"example\":${quote(f.example)}}" for f in faults]
+    std.text.join(rows, ",")
+}
+
+// The kits of the fiche, those they need first, each once.
+priv fn kits_for(all: Vec<Kit>, names: Vec<str>) -> Vec<str> fails { BadTask } {
+    let out = Vec.new<str>()
+    for name in names { for k in kit_order(all, name)? { if !out.contains(k.name) { out.push(k.name.clone()) } } }
+    out
+}
+
+// `articles objets.csv`: a table beside the fiche, one item a line. The fiche of the game keeps
+// its lines between two marks, so that every other command reads them, and they are made
+// again when the table that is now in the game changes.
+priv fn with_tables(from: str, text: str, mut tables: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, BadTask } {
+    if !text.contains("articles ") { return text.clone() }
+    let (home, out, waiting, fresh) = (std.path.parent(from) ?? ".", Vec.new<str>(), "", false)
+    if home.is_empty() { home = "." }
+    for line in text.lines() {
+        let t = line.trim()
+        if !waiting.is_empty() {
+            // The table is not here any more: its last lines stay.
+            if t == "# fin $waiting" { out.push(t.clone()); waiting = "" } else if !fresh { out.push(line.clone()) }
+            continue
+        }
+        let marked = t.starts_with("# articles ") && text.contains("\n# fin ${t[11..t.len()].trim()}")
+        let name = if marked { t[11..t.len()].trim().clone() } else if t.starts_with("articles ") { t[9..t.len()].trim().clone() } else { "" }
+        if name.is_empty() || !std.text.ascii_lower_str(name).ends_with(".csv") { out.push(line.clone()); continue }
+        if name.contains("/") || name.contains("\\") { fail BadTask { reason: "articles $name : le tableau est à côté de la fiche, son nom seul" } }
+        let file = "$home/$name"
+        out.push("# articles $name")
+        if marked && !std.sys.Fs.exists(file)? { waiting = name; fresh = false; continue }
+        if !std.sys.Fs.exists(file)? { fail BadTask { reason: "articles $name : $file n'existe pas. Un tableau avec les colonnes nom, prix, puis vitesse, saut, force, monnaie" } }
+        let cmd = std.sys.argv_command([beside("bloodstudio-tables"), file.clone(), "articles"])
+        cmd.stdout = .Capture
+        std.sys.timeout(mut cmd, 60_000_000_000)
+        let ran = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail BadTask { reason: "bloodstudio-tables is missing beside the studio program: run make game-tools" } }
+        let told = "${ran.stdout}"
+        if ran.status != (.Code { code: 0 }) { fail BadTask { reason: "$file : ${std.text.join([if l.starts_with("! ") { l[2..l.len()].clone() } else { l.clone() } for l in told.lines()], " ; ")}" } }
+        // What players own under a former name is said under the line of the article: a table
+        // has no column for it, so these lines stay as long as the article does.
+        let former = if marked { former_names(text, name) } else { Map.new<str, Vec<str>>() }
+        for l in told.lines() {
+            out.push(l.clone())
+            for row in former.lookup(article_id(l)) ?? [] { out.push(row.clone()) }
+        }
+        tables.push(file.clone())
+        // Its old lines are left behind, up to their end.
+        if marked { waiting = name; fresh = true } else { out.push("# fin $name") }
+    }
+    if tables.is_empty() { text.clone() } else { "${std.text.join(out, "\n")}\n" }
+}
+
+// `article Pioche d'or prix 5 Gemmes` is about PiocheDOr. Empty for any other line.
+priv fn article_id(line: str) -> str {
+    let t = line.trim()
+    if !t.starts_with("article ") { return "" }
+    let end = t.find(" prix ") ?? t.len()
+    game.spell_id(t[8..end])
+}
+
+// The lines « avant » under each article, between the two marks of this table.
+priv fn former_names(text: str, name: str) -> Map<str, Vec<str>> {
+    let (out, inside, last) = (Map.new<str, Vec<str>>(), false, "")
+    for line in text.lines() {
+        let t = line.trim()
+        if t == "# articles $name" { inside = true; continue }
+        if t == "# fin $name" { inside = false }
+        if !inside { continue }
+        if t.starts_with("avant ") { if !last.is_empty() { out.push_entry(last.clone(), line.clone()) } } else if !t.is_empty() && !t.starts_with("#") { last = article_id(line) }
+    }
+    out
+}
+
+test "the former names stay under their article when a table is read again" {
+    let all = former_names("avant Rien\n# articles a.csv\narticle Pioche d'or prix 5 Gemmes\n  avant Pioche\n  avant Pelle\narticle Bottes prix 3\n# fin a.csv\narticle Cape prix 1\n  avant Drap\n", "a.csv")
+    assert all.len() == 1 && all.lookup(article_id("article Pioche d'or prix 9")) == .Some(["  avant Pioche", "  avant Pelle"])
+    assert article_id("# article X") == ""
+}
+
+/// `from` is the fiche, `root` the folder of the game.
+priv fn make_from(from: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } { made_again(from, root, true)? }
+
+// `still`: what was there keeps its place.
+priv fn made_again(from: str, root: str, still: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
+    if !std.sys.Fs.exists(from)? { fail BadTask { reason: "$from does not exist. Write the fiche first: studio game alone shows one" } }
+    let tables = Vec.new<str>()
+    let text = with_tables(from, text_of(from, 65536)?, mut tables)?
+    // `langue en` in a fiche written in French: its names follow. The game keeps this
+    // fiche, which every other command reads; the file of the author does not change.
+    let words = lang.names_of(kit_home()?)?
+    let spoken = lang.speak(text, words)
+    text = spoken.text.clone()
+    let read = game.read(text)
+    if !read.faults.is_empty() {
+        std.sys.Stdio.write_out("{\"ok\":false,\"fiche\":${quote(from)},\"faults\":[${fault_rows(read.faults)}]}\n")?
+        return 2
+    }
+    if std.sys.Fs.exists("$root/studio.variant")? { fail BadTask { reason: "$root est une variante : changer $root/studio.variant, puis build/studio variant PREMIER_JEU $root" } }
+    let again = std.sys.Fs.exists("$root/$MADE")?
+    // A folder where this very fiche was just written is a new one.
+    let other = false
+    if !again && std.sys.Fs.exists(root)? { for e in sorted_entries(root)? { if !half_written(e.name, MADE) && (e.name != FICHE || text_of("$root/$FICHE", FILE_LIMIT)? != text) { other = true } } }
+    if other {
+        fail BadTask { reason: "$root already holds something that studio game did not make. Give a new folder" }
+    }
+    let old = marks(text_in("$root/$MADE")? ?? "")
+    // The fiche of the game, and the last one that came from outside.
+    let mine = text_in("$root/$FICHE")? ?? ""
+    let brought = mark_of(old, BROUGHT)
+    if mark_of(old, "$NEXT$BROUGHT") == text_hash(mine) { brought = text_hash(mine) }
+    // A list made before that line.
+    if brought.is_empty() { brought = mark_of(old, FICHE) }
+    if again && from != "$root/$FICHE" && !mine.is_empty() && mine != text && (text_hash(mine) != brought || game.read(mine).fiche.name != read.fiche.name) {
+        fail BadTask { reason: "$root/$FICHE is the fiche of another game, or was changed after it was brought. To use it: studio game $root. To use $from, delete $root/$FICHE first" }
+    }
+    // What is already in the game does not become a fiche from outside.
+    // Nor does its own table, that its owner changed.
+    if mine != text && !(!tables.is_empty() && from == "$root/$FICHE") { brought = text_hash(text) }
+    let home = kit_home()?
+    let all = kit_all(home)?
+    let names = kits_for(all, game.kits(read.fiche))?
+    let asked = names.clone()
+    let plain = Vec.new<game.File>()
+    for name in names { for f in kit_files(home, name)? { plain.push(game.File { path: f.path.clone(), text: f.text.clone() }) } }
+    // `objets foret`: the things of the catalogue that this fiche may take.
+    if !read.fiche.garnish.is_empty() {
+        for e in sorted_entries("$home/decors/catalogue")? { if game.garnish_wants(read.fiche, e.name) { plain.push(game.File { path: "${game.CATALOGUE}${e.name}", text: text_of("$home/decors/catalogue/${e.name}", FILE_LIMIT)? }) } }
+    }
+    // `studio theme` and `studio map` leave one line there: the word of the style.
+    let word = theme.wish(text_in("$root/studio.theme")? ?? "")
+    // `theme pirate` in the fiche: a style of studio/theme, which has no map in studio/game.
+    if word.word.is_empty() && word.palette.is_empty() && !read.fiche.style.is_empty() { word = theme.wish("theme ${read.fiche.style}\n") }
+    let old_list = text_in("$root/$MADE")? ?? ""
+    let sheet_now = text_in("$root/$WORLD")? ?? ""
+    let (files, sheet) = on_one_map(read.fiche, theme.make(text, word, plain) catch { game.Bad { reason } => fail BadTask { reason } }, root, sheet_now, if written(old, WORLD, text_hash(sheet_now)) { sheet_now.clone() } else { kit_base(old_list, mark_of(old, WORLD)) ?? "" })?
+    if !sheet.is_empty() { files.push(game.File { path: WORLD.clone(), text: sheet }) }
+    with_catalog(home, read.fiche, mut files)?
+
+    // A kit added by hand stays in the list.
+    let present = kit_present(root)?
+    for name in present { if !names.contains(name) && !written(old, "kit/$name", text_hash(name)) { names.push(name.clone()) } }
+    // What was changed by hand in the maps and the models is found object by object, and
+    // done again on the new ones. What was there keeps its place.
+    let there = Vec.new<retouches.File>()
+    for path in object_files(root)? { there.push(retouches.File { path: path.clone(), text: if retouches.of_objects(path) { text_in("$root/$path")? ?? "" } else { "" } }) }
+    let memory = text_in("$root/${retouches.MEMORY}")? ?? ""
+    let hand_made = retouches.remake(old_list, there, [retouches.File { path: f.path.clone(), text: f.text.clone() } for f in files if retouches.of_objects(f.path)], memory, again && still, [])
+    let (place, goal) = (Map.new<str, str>(), Map.new<str, str>())
+    for f in hand_made.plain { place.insert(f.path.clone(), f.text.clone()) }
+    for f in hand_made.files { goal.insert(f.path.clone(), f.text.clone()) }
+    let held = false
+    for i in 0..files.len() { if place.lookup(files[i].path) is .Some(t) { if files[i].text != t { held = true; files[i].text = t } } }
+    // First everything is read and decided, then it is written.
+    let (kept, alone, gone, lost) = (Vec.new<str>(), Vec.new<str>(), Vec.new<str>(), Vec.new<str>())
+    let fresh = Vec.new<game.File>()
+    let list = Vec.new<str>()
+    let plain_rows = Vec.new<str>()
+    let (mixed, clashes) = (Vec.new<game.File>(), Vec.new<Clash>())
+    for f in files {
+        let now = text_in("$root/${f.path}")?
+        if goal.lookup(f.path) is .Some(text) {
+            list.push("${text_hash(f.text)} ${f.path}")
+            list.push(packed_base(f.text))
+            if now == .Some(text.clone()) { continue }
+            if text == f.text { fresh.push(f.clone()); continue }
+            mixed.push(game.File { path: f.path.clone(), text: text.clone() })
+            plain_rows.push("${text_hash(text)} $NEXT${f.path}")
+            plain_rows.push("${text_hash(f.text)} ${retouches.PLAIN}${f.path}")
+            plain_rows.push(packed_base(f.text))
+            continue
+        }
+        // Its owner keeps it whole.
+        if hand_made.stays.contains(f.path) {
+            kept.push(f.path.clone())
+            let made = mark_of(old, f.path)
+            if !made.is_empty() { list.push("$made ${f.path}") }
+            if base_row(old_list, made) is .Some(row) { list.push(row.clone()) }
+            continue
+        }
+        let before = ""
+        for p in plain { if p.path == f.path { before = p.text.clone() } }
+        let made = mark_of(old, f.path)
+        if now is .Some(was) && written(old, f.path, text_hash(was)) { made = text_hash(was) }
+        match fate(now, made, f.text, before) {
+            .Write => {
+                if now is .Some(was) { add_lost(mut lost, game.lost(f.path, was, f.text)) }
+                fresh.push(f.clone())
+                made = text_hash(f.text)
+            },
+            .Same => { made = text_hash(f.text) },
+            .Keep => {
+                let as_it_is = true
+                if now is .Some(was) && kit_base(old_list, made) is .Some(base) {
+                    let m = mix_texts(base, was, f.text)
+                    if !m.clashes.is_empty() { clashes.push(Clash { path: f.path.clone(), kit: FICHE.clone(), why: "both", yours: "$root/${f.path}", theirs: "", lines: m.clashes.clone(), based: true }) }
+                    else {
+                        made = text_hash(f.text)
+                        if m.text != was {
+                            as_it_is = false
+                            add_lost(mut lost, game.lost(f.path, was, m.text))
+                            mixed.push(game.File { path: f.path.clone(), text: m.text.clone() })
+                        }
+                    }
+                }
+                if as_it_is { kept.push(f.path.clone()) }
+            },
+        }
+        // The hash of a kept file stays the one of its last writing, so that it
+        // is still seen as changed the next time.
+        if !made.is_empty() { list.push("$made ${f.path}") }
+        if made == text_hash(f.text) { list.push(packed_base(f.text)) } else if base_row(old_list, made) is .Some(row) { list.push(row.clone()) }
+    }
+    for path in made_paths(old) {
+        if path == FICHE || path == BROUGHT || path.starts_with("kit/") || path.starts_with(LOST) || !inside_game(path) { continue }
+        let wanted = false
+        for f in files { if f.path == path { wanted = true } }
+        if wanted { continue }
+        let .Some(was) = text_in("$root/$path")? else { continue }
+        if hand_made.needs.contains(path) { continue }
+        add_lost(mut lost, game.lost(path, was, ""))
+        // A zone that the fiche no longer has: what was changed in it waits in the memory.
+        let waits = path.starts_with("maps/") && retouches.of_objects(path) && !hand_made.stays.contains(path)
+        if waits || written(old, path, text_hash(was)) { gone.push(path.clone()); continue }
+        alone.push(path.clone())
+        let made = mark_of(old, path)
+        if !made.is_empty() { list.push("$made $path") }
+    }
+    // Said again at each run, and by `check` and `note`, until the name is back or `avant` says it.
+    let owned = [old_id.clone() for (_kind, old_id, _now) in read.fiche.before]
+    // Two moneys that change places each have a name that the other kept: both are said.
+    lost.retain(|id| !owned.contains(id))
+    for f in files { for id in game.owned(f.path, f.text) { owned.push(id.clone()) } }
+    for m in old {
+        if !m.path.starts_with(LOST) { continue }
+        let id = m.path[LOST.len()..m.path.len()].clone()
+        if !lost.contains(id) && !owned.contains(id) { lost.push(id) }
+    }
+    for id in lost { list.push("${text_hash(id)} $LOST$id") }
+    list.push("${text_hash(text)} $FICHE")
+    // Never brought from outside: said too, with the hash of nothing.
+    if brought.is_empty() { brought = text_hash("") }
+    list.push("$brought $BROUGHT")
+    for name in asked { list.push("${text_hash(name)} kit/$name") }
+
+    // A run that is stopped from here on leaves the list of what it was doing: the
+    // next one then knows its own files, whatever the fiche says by then.
+    let plan = Vec.new<str>()
+    for m in old { plan.push("${m.hash} ${if gone.contains(m.path) { NEXT } else { "" }}${m.path}") }
+    for f in fresh { plan.push("${text_hash(f.text)} $NEXT${f.path}") }
+    for line in old_list.lines() { if base_line(line) is .Some(_) { plan.push(line.clone()) } }
+    for row in plain_rows { plan.push(row.clone()) }
+    plan.push("${text_hash(text)} $NEXT$FICHE")
+    plan.push("$brought $NEXT$BROUGHT")
+    for name in asked { plan.push("${text_hash(name)} ${NEXT}kit/$name") }
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.write_atomic("$root/$MADE", "${std.text.join(plan, "\n")}\n")?
+    sweep_made(root, [m.path[NEXT.len()..m.path.len()].clone() for m in old if m.path.starts_with(NEXT) && inside_game(m.path)])?
+    sweep_made(root, [MADE.clone(), KIT_LIST.clone(), FICHE.clone()])?
+    sweep_made(root, [f.path.clone() for f in mixed])?
+    sweep_made(root, [retouches.MEMORY.clone()])?
+    if !hand_made.memory.is_empty() { if hand_made.memory != memory { std.sys.Fs.write_atomic("$root/${retouches.MEMORY}", hand_made.memory)? } } else if !memory.is_empty() { std.sys.Fs.remove("$root/${retouches.MEMORY}")? }
+    // A mixed file is not in the list above: it holds the work of the owner. Mixed again
+    // with the same texts by the next run, it stays as it is.
+    for f in mixed { std.sys.Fs.write_atomic("$root/${f.path}", f.text)? }
+    for f in fresh {
+        make_parent("$root/${f.path}")?
+        std.sys.Fs.write_atomic("$root/${f.path}", f.text)?
+    }
+    for path in gone { std.sys.Fs.remove("$root/$path")? }
+    let before = text_file("$root/$KIT_LIST")?
+    std.sys.Fs.write_atomic("$root/$KIT_LIST", kit_list_text(before, names, [g.clone() for g in kit_given(before) if names.contains(g.kit) && !asked.contains(g.kit)]))?
+    for t in tables { let to = std.path.join(root, std.path.file_name(t) ?? t); if !(std.sys.Fs.exists(to)? && std.sys.Fs.read(to)? == std.sys.Fs.read(t)?) { std.sys.Fs.write_atomic(to, std.sys.Fs.read(t)?)? } }
+    std.sys.Fs.write_atomic("$root/$FICHE", text)?
+    std.sys.Fs.write_atomic("$root/$MADE", "${std.text.join(list, "\n")}\n")?
+
+    let wrong = messages_first(root)?
+    if wrong != 0 { return wrong }
+    let sources = sources(root)?
+    let built = compose_made(sources, false, all_made(sources))
+    let name = game_name(root)?
+    let hand = by_hand(kept, alone)
+    if !built.issues.is_empty() {
+        let said = report(built, name, "").trim()
+        std.sys.Stdio.write_out("${said[0..said.len() - 1]}$hand}\n")?
+        return 2
+    }
+    let handed = write_place(root, name, mut built)?
+    let ok = true
+    let plays = Vec.new<str>()
+    for p in play_all(root, sources, if has_whole(sources) { existing_session(binary_place(built)?)? } else { session(sources)? })? {
+        if p.ok() { plays.push("{\"name\":${quote(p.name)},\"ok\":true}") } else { ok = false; plays.push(p.json()) }
+    }
+    // The old places do not suit what is new: a whole new map, with what was changed by hand.
+    if !ok && held { return made_again("$root/$FICHE", root, false)? }
+    let changed = if spoken.unknown.is_empty() { "" } else { ",\"untranslated\":${quoted_list(spoken.unknown)}" }
+    changed.push(if again { ",\"written\":${fresh.len()},\"kept\":${quoted_list(kept)},\"removed\":${quoted_list(gone)}" } else { "" })
+    if !handed.aside.is_empty() { changed.push(",\"rendu\":${quoted_list(handed.aside)}") }
+    if !handed.waits.is_empty() { changed.push(",\"attend\":${quoted_list(handed.waits)}") }
+    if !mixed.is_empty() { changed.push(",\"mixed\":${quoted_list([f.path.clone() for f in mixed])}") }
+    if !hand_made.kept.is_empty() { changed.push(",\"retouches\":${quoted_list([i.told() for i in hand_made.kept])}") }
+    if !hand_made.waits.is_empty() { changed.push(",\"waiting\":${quoted_list(["${i.told()} (${i.why})" for i in hand_made.waits])},\"waiting_means\":${quote("these changes by hand do not fit the new map: they are kept in ${retouches.MEMORY} and come back when they fit again")}") }
+    if !still { changed.push(",\"redrawn\":${quoted_list([z.id.clone() for z in read.fiche.zones])}") }
+    if !hand_made.again.is_empty() { changed.push(",\"redrawn\":${quoted_list(hand_made.again)}") }
+    if !clashes.is_empty() { changed.push(",\"conflicts\":[${std.text.join([clash_json(c) for c in clashes], ",")}]") }
+    if !alone.is_empty() { changed.push(",\"alone\":${quoted_list(alone)}") }
+    if !lost.is_empty() { changed.push(",\"lost\":${quoted_list(lost)},\"warning\":${quote("players keep these under their old name. If the game is online, they no longer have them: write the old name under the new line, like avant Pioche en fer, or put the old names back, in the same order for the moneys")}") }
+    let blocks = lost_models(sources)
+    if !blocks.is_empty() { changed.push(",\"lost_models\":[${std.text.join(blocks, ",")}]") }
+    if !ok || !alone.is_empty() { changed.push(hand) }
+    let shown = if root.contains(" ") { "'$root'" } else { root.clone() }
+    let words = quoted_list(["edit ${std.path.join(root, FICHE)} then studio game $shown", "studio ux $shown", "studio make $shown", "studio find --licences $shown"])
+    std.sys.Stdio.write_out("{\"ok\":$ok,\"game\":${quote(name)},\"files\":${files.len()}$changed,\"kits\":${quoted_list(names)},\"output\":\"build/$name.rbxlx\",\"plays\":[${std.text.join(plays, ",")}],\"next\":$words}\n")?
+    if ok { 0 } else { 2 }
+}
+
+// The maps and the models of a game, in order.
+priv fn object_files(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Vec.new<str>()
+    for folder in ["maps", "models"] {
+        if !std.sys.Fs.exists("$root/$folder")? { continue }
+        for e in std.sys.Fs.list("$root/$folder")? { if !e.name.starts_with(".") && (e.kind is .File) && (folder == "models" || retouches.of_objects("$folder/${e.name}")) { out.push("$folder/${e.name}") } }
+    }
+    out.sort()
+    out
+}
+
+// Why a game no longer works when its owner changed some of its files, and what to do.
+priv fn by_hand(kept: Vec<str>, alone: Vec<str>) -> str {
+    let out = ""
+    if !kept.is_empty() { out.push("The fiche changed, but not these files, that you changed or deleted: ${std.text.join(kept, ", ")}. Change them too, or take the new ones: delete the file and its line in $MADE, then run again.") }
+    if !alone.is_empty() { out.push("${if out.is_empty() { "" } else { " " }}The fiche no longer asks for these files, that you changed: ${std.text.join(alone, ", ")}. Delete them, or put the lines of the fiche back.") }
+    if out.is_empty() { "" } else { ",\"reason\":${quote(out)}" }
+}
+
+priv fn game_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
+    if args.len() == 1 { std.sys.Stdio.write_out(game.guide())?; return 0 }
+    // `studio game FICHE "$FOLDER"` with an empty variable would write at the root of the disk.
+    if args[args.len() - 1].trim().is_empty() { fail BadTask { reason: "the folder of the game is empty. Write: studio game FICHE DIR" } }
+    if args[1] == "aide" {
+        let word = if args.len() > 2 { args[2].clone() } else { fail BadTask { reason: "aide veut un mot de la fiche : studio game aide objet" } }
+        std.sys.Stdio.write_out(game.guide_word(word) ?? fail BadTask { reason: "« $word » n'est pas un mot de la fiche. Les mots : ${std.text.join(game.read_kinds(), " ")}" })?
+        return 0
+    }
+    if args.len() == 3 { return make_from(args[1], args[2])? }
+    if std.sys.Fs.exists("${args[1]}/$FICHE")? { return make_from("${args[1]}/$FICHE", args[1])? }
+    // A folder of that name comes first: it is above.
+    if game.guide_of(args[1]) is .Some(text) { std.sys.Stdio.write_out(text)?; return 0 }
+    fail BadTask { reason: "give the fiche and the folder of the game: studio game FICHE DIR. studio game alone shows the words, studio game GENRE a whole fiche: ${std.text.join(game.genre_every(), ", ")}" }
+}
+
+test "a file is replaced only when nobody changed it" {
+    let old = text_hash("old")
+    assert fate(.None, "", "new", "") is .Write
+    assert fate(.None, old, "new", "") is .Keep
+    assert fate(.Some("new"), "", "new", "") is .Same
+    assert fate(.Some("old"), old, "new", "") is .Write
+    assert fate(.Some("mine"), old, "new", "") is .Keep
+    // A kit added by hand before the fiche asked for it.
+    assert fate(.Some("kit"), "", "new", "kit") is .Write
+    assert fate(.Some("mine"), "", "new", "kit") is .Keep
+}
+
+test "the list of made files reads back" {
+    let all = marks("${text_hash("a")} code/a b.blood\nwrong line\n")
+    assert all.len() == 1
+    assert mark_of(all, "code/a b.blood") == text_hash("a")
+    assert mark_of(all, "code/c.blood") == ""
+}
+
+test "a run that was stopped is known by its list" {
+    let all = marks("${text_hash("old")} a.ui\n${text_hash("new")} next/a.ui\n${text_hash("b")} next/b.ui\n")
+    assert written(all, "a.ui", text_hash("old")) && written(all, "a.ui", text_hash("new")) && !written(all, "a.ui", text_hash("mine"))
+    // Not written yet: it is new, and not deleted by its owner.
+    assert mark_of(all, "b.ui").is_empty() && written(all, "b.ui", text_hash("b"))
+    assert made_paths(all) == ["a.ui", "b.ui"]
+}
+
+// The fiche does not exist: even without the check, nothing could be written.
+priv fn refusal(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
+    let _ = game_command(args) catch {
+        BadTask { reason } => return reason,
+        std.sys.IoError { path, kind } => return "$path: $kind",
+        std.Malformed { .. } => return "no text",
+    }
+    "accepted"
+}
+
+test "an empty folder is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert refusal(["game", "no such.fiche", ""]).contains("is empty")
+        assert refusal(["game", "no such.fiche", " "]).contains("is empty")
+        assert refusal(["game", ""]).contains("is empty")
+    }
+}

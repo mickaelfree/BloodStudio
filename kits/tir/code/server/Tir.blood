@@ -1,0 +1,471 @@
+//! luau
+// Kit tir: who fires, when, and who is hit. A client only says "I fire, from here,
+// that way, and I saw this moment". The rhythm, the shots left, the wall between,
+// the range and the damage are decided here. TirParties makes the matches.
+//
+//   let Tir = require(game.GetService("ServerScriptService").Tir)
+//   Tir.on_kill({ fighter, by, weapon, head => … })   by: nil when nobody did it
+//   Tir.fighter(player)            his line in the arena, or nil when he is outside
+//   Tir.place(fighter, frame)      moves a fighter: walking faster than Speed is refused
+//   Tir.equip(fighter, "needle")   Tir.reload(fighter)
+//   Tir.hurt(fighter, 20, by, "needle", false)
+//
+// A fighter, player or opponent of the game: Id, Player, Name, Side, Root, Human,
+// Head, Up, Weapon, Ammo, Safe. Opponents fire by the same function as the players.
+namespace tir
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let RunService = game.GetService("RunService")
+    let Settings = require(ReplicatedStorage.TirSettings)
+    let Armes = require(ReplicatedStorage.TirArmes)
+    let Demandes = require(script.Parent.Demandes)
+
+    // `friends`: the match says who is on whose side.
+    let Tir = Table { all: Table {}, open: false }
+    let kills = Table {}
+    let flights = Table {}
+    let random = Random.new()
+    let number = 0
+    let solid = Armes.solid(Table {})
+    // A message that comes a little early because of the network, in seconds. It is a
+    // credit: the rhythm of many shots stays the one of the weapon.
+    let early = 0.15
+
+    // What everyone sees of a shot; losing one changes nothing.
+    let show = Instance.new("UnreliableRemoteEvent")
+    show.Name = "TirShow"
+    show.Parent = ReplicatedStorage
+    // What must arrive: harm, kills, what flies.
+    let tell = Instance.new("RemoteEvent")
+    tell.Name = "TirTell"
+    tell.Parent = ReplicatedStorage
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "TirAsk"
+
+    fn now_() { return workspace.GetServerTimeNow() }
+
+    fn Tir.tell(fighter, what, luau.args) {
+        if fighter.Player && fighter.Player.Parent { tell.FireClient(fighter.Player, what, luau.args) }
+    }
+    fn Tir.tell_all(what, luau.args) { tell.FireAllClients(what, luau.args) }
+
+    fn Tir.fighter(player) {
+        for (_, one) in Tir.all { if one.Player == player { return one } }
+        return ()
+    }
+
+    fn Tir.on_kill(f) { table.insert(kills, f) }
+
+    fn Tir.enemies(a, b) {
+        return a != b && (Settings.Friends || !a.Side || a.Side != b.Side)
+    }
+
+    // The folder of the opponents and every character: a shot finds them by itself.
+    fn bodies() {
+        let list = Table {}
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(list, player.Character) } }
+        for (_, name) in ["TirAdversaires", "EnnemisVivants", "SonsVoix"] {
+            let folder = workspace.FindFirstChild(name)
+            if folder { table.insert(list, folder) }
+        }
+        solid.FilterDescendantsInstances = list
+        return solid
+    }
+    Tir.solid = bodies
+
+    fn Tir.clear(from_, to) {
+        return workspace.Raycast(from_, to - from_, solid) == ()
+    }
+
+    // Where he was ------------------------------------------------------------
+
+    fn note(fighter, now) {
+        let past = fighter.Past
+        let (at, head) = (fighter.Root.Position, fighter.Head.Position)
+        // A head that is not on its body comes from a changed client.
+        if !((head - at).Magnitude < 4) { head = at + Vector3.new(0, 1.6, 0) }
+        table.insert(past, Table { Time: now, At: at, Head: head })
+        while luau.len(past) > 2 && past[2].Time < now - 1 { table.remove(past, 1) }
+    }
+
+    // The middle and the head of a fighter at this moment, between two notes.
+    fn Tir.seen(fighter, time) {
+        let past = fighter.Past
+        for i in luau.range(luau.len(past), 2, -1) {
+            let (a, b) = (past[i - 1], past[i])
+            if a.Time <= time {
+                let part = if b.Time > a.Time { math.clamp((time - a.Time) / (b.Time - a.Time), 0, 1) } else { 1 }
+                return (a.At.Lerp(b.At, part), a.Head.Lerp(b.Head, part))
+            }
+        }
+        return (past[1].At, past[1].Head)
+    }
+
+    // A body to fight with, full of shots. TirParties calls it at each return.
+    fn Tir.body(fighter, human, root, head) {
+        (fighter.Human, fighter.Root, fighter.Head) = (human, root, head)
+        fighter.Ammo = Table {}
+        for (_, about) in Settings.Weapons { fighter.Ammo[about.Id] = about.Magazine }
+        (fighter.Next, fighter.Heat, fighter.HeatAt, fighter.Loading, fighter.Aim, fighter.Seen) = (0, 0, 0, (), (), 0)
+        (fighter.Up, fighter.Last, fighter.Past, fighter.Good) = (true, (), Table {}, root.CFrame)
+        (fighter.Budget, fighter.Ground, fighter.Air, fighter.Check) = (4, root.CFrame, (), 0)
+        fighter.Weapon = fighter.Weapon || (Armes.by(Settings.First) || Settings.Weapons[1]).Id
+        note(fighter, now_())
+        Tir.tell(fighter, "full")
+    }
+
+    fn Tir.place(fighter, frame) {
+        fighter.Root.CFrame = frame
+        fighter.Good = frame
+        (fighter.Budget, fighter.Ground, fighter.Air, fighter.Check) = (4, frame, (), 0)
+        fighter.Past = Table {}
+        note(fighter, now_())
+    }
+
+    // Is a wall between these two places? Messages that come in bunches cut a corner:
+    // then one of the two ways around it is free.
+    // Looked at a little farther than b: nobody comes so close to a wall that the next
+    // look would start inside it, where a ray sees nothing. A body keeps half a stud.
+    fn crossed(a, b) {
+        b += (b - a).Unit * 0.2
+        if Tir.clear(a, b) { return false }
+        for (_, by) in [Vector3.new(b.X, a.Y, a.Z), Vector3.new(a.X, a.Y, b.Z)] { if (b - a).Magnitude > 2 && Tir.clear(a, by) && Tir.clear(by, b) { return false } }
+        return true
+    }
+
+    // A ladder: the block of Roblox for that, or a rung. Any other wall holds nobody.
+    fn climbed(hit) {
+        let part = hit && hit.Instance
+        return part && (part.IsA("TrussPart") || (!part.IsA("Terrain") && part.Size.Y <= 2))
+    }
+
+    // Something under his feet, be it the edge of a box, or a ladder that he climbs.
+    fn held(place) {
+        let down = Vector3.new(0, -6.5, 0)
+        if workspace.Raycast(place, down, solid) { return true }
+        for (_, off) in [Vector3.new(1.4, 0, 0), Vector3.new(-1.4, 0, 0), Vector3.new(0, 0, 1.4), Vector3.new(0, 0, -1.4)] {
+            if workspace.Raycast(place + off, down, solid) || climbed(workspace.Raycast(place, off * 1.5, solid)) { return true }
+        }
+        return false
+    }
+
+    // Someone who goes faster than legs can is put back where he was. What he may
+    // still do grows with time, for the players whose messages come in bunches.
+    fn walk(fighter, dt, clock) {
+        let at = fighter.Root.Position
+        let way = at - fighter.Good.Position
+        // Who aims walks slower: a changed client would aim and run.
+        let aims = fighter.Aim && clock - fighter.Aim > 0.3
+        let most = Settings.Speed * 1.3 * (if aims { Settings.AimSpeed } else { 1 })
+        fighter.Budget = math.min(fighter.Budget + most * dt, if aims { 10 } else { most + 4 })
+        // A fall is free, a jump costs less than a step.
+        let far = Vector3.new(way.X, math.max(way.Y, 0) * 0.4, way.Z).Magnitude
+        
+        // So small that it is not looked at: then it is not kept either, and many of them
+        // become one that is.
+        let moved = way.Magnitude > 0.01
+        if !(far <= fighter.Budget) || (moved && crossed(fighter.Good.Position, at)) {
+            fighter.Root.CFrame = fighter.Good
+            return
+        }
+        if moved {
+            fighter.Budget -= far
+            fighter.Good = fighter.Root.CFrame
+        }
+        // On the ground: one look each half second. In the air: each time, until he
+        // comes down. A jump lasts less than a second with the gravity of Roblox.
+        if clock < fighter.Check { return }
+        if held(at) {
+            (fighter.Ground, fighter.Air, fighter.Check) = (fighter.Good, (), clock + 0.5)
+            return
+        }
+        fighter.Air = fighter.Air || clock
+        let long = (if at.Y < fighter.Ground.Position.Y - 3 { 4 } else { 1.5 }) * math.max(196.2 / math.max(workspace.Gravity, 1), 1)
+        if clock - fighter.Air > long { Tir.place(fighter, fighter.Ground) }
+    }
+
+    // Harm --------------------------------------------------------------------
+
+    fn Tir.fall(fighter) {
+        if !fighter.Up { return }
+        fighter.Up = false
+        let last = fighter.Last
+        // Falling from the map just after being hit is the work of the one who hit.
+        if last && (os.clock() - last.Time > 6 || !table.find(Tir.all, last.By)) { last = () }
+        Tir.tell_all("kill", fighter.Id, last && last.By.Id, last && last.Weapon, last && last.InHead)
+        for (_, f) in kills { task.spawn(f, fighter, last && last.By, last && last.Weapon, last && last.InHead) }
+    }
+
+    // Who leaves just after being hit has lost: the one who hit does not lose his kill.
+    fn Tir.quit(fighter) {
+        let (last, long) = (fighter.Last, if Settings.LeaveSeconds == () { 6 } else { Settings.LeaveSeconds })
+        if !Tir.open || !fighter.Up || !last || long <= 0 || os.clock() - last.Time > long || !table.find(Tir.all, last.By) { return }
+        // `fall` has its own time for a blow that is too old.
+        last.Time = os.clock()
+        Tir.fall(fighter)
+    }
+
+    fn Tir.hurt(fighter, damage, by, weapon, in_head) {
+        if !fighter.Up || !Tir.open || damage <= 0 { return false }
+        if fighter.Safe && os.clock() < fighter.Safe { return false }
+        if by && by != fighter { fighter.Last = Table { By: by, Weapon: weapon, InHead: in_head, Time: os.clock() } }
+        fighter.Human.TakeDamage(damage)
+        if by { Tir.tell(fighter, "hurt", by.Root.Position) }
+        if fighter.Human.Health <= 0 { Tir.fall(fighter) }
+        return true
+    }
+
+    fn Tir.unsafe_(fighter) {
+        fighter.Safe = ()
+        if fighter.Shield { fighter.Shield.Destroy() }
+        fighter.Shield = ()
+    }
+
+    // To the one who fired: a mark at the middle, a number at the place of the blow.
+    fn strike(by, victim, damage, weapon, in_head, place) {
+        damage = math.floor(damage + 0.5)
+        if Tir.hurt(victim, damage, by, weapon, in_head) { Tir.tell(by, "hit", damage, in_head, !victim.Up, place) }
+        else { Tir.tell(by, "hit", 0, false, false, place) }
+    }
+
+    // What flies --------------------------------------------------------------
+
+    fn show_burst(id, place, normal) { Tir.tell_all("burst", id, place, normal) }
+
+    fn burst(flight, place, normal) {
+        flights[flight.Id] = ()
+        let about = flight.About
+        show_burst(flight.Id, place, normal)
+        if !about.Blast { return }
+        bodies()
+        // A little out of the wall, to see what is around.
+        let middle = place + (normal || Vector3.zero) * 0.4
+        for (_, victim) in table.clone(Tir.all) {
+            if !victim.Up || !Tir.enemies(flight.By, victim) { continue }
+            let far = math.max((victim.Root.Position - middle).Magnitude - 1.5, 0)
+            if far >= about.Blast || victim == flight.Struck { continue }
+            if !Tir.clear(middle, victim.Root.Position) && !Tir.clear(middle, victim.Head.Position) { continue }
+            strike(flight.By, victim, about.Damage * (1 - 0.7 * far / about.Blast), about.Id, false, victim.Root.Position)
+        }
+    }
+
+    fn fly(flight, dt) {
+        let (from_, walls) = Armes.along(flight.Corners, flight.Far)
+        let goal = math.min(flight.Far + flight.About.Speed * dt, flight.Long)
+        // One corner at a time, so that the shot never cuts the angle of two walls.
+        while flight.Far < goal {
+            let stop = goal
+            for (_, corner) in flight.Corners { if corner.Far > flight.Far + 0.001 && corner.Far < stop { stop = corner.Far } }
+            let to = Armes.along(flight.Corners, stop)
+            let (best, found, in_head) = ()
+            for (_, victim) in Tir.all {
+                if !victim.Up || !Tir.enemies(flight.By, victim) { continue }
+                let (near, head) = Armes.touch(from_, to, victim.Root.Position, victim.Head.Position)
+                if near && (!best || near < best) { (best, found, in_head) = (near, victim, head) }
+            }
+            if found {
+                let place = from_ + (to - from_).Unit * best
+                let about = flight.About
+                flight.Struck = found
+                strike(flight.By, found, (about.Damage + (about.More || 0) * walls) * (if in_head { about.Head } else { 1 }), about.Id, in_head, place)
+                return burst(flight, place, ())
+            }
+            flight.Far = stop
+            (from_, walls) = Armes.along(flight.Corners, stop + 0.001)
+            from_ = to
+        }
+        if flight.Far >= flight.Long - 0.001 {
+            let last = flight.Corners[luau.len(flight.Corners)]
+            burst(flight, last.At, last.Normal)
+        }
+    }
+
+    // Firing ------------------------------------------------------------------
+
+    fn loaded(fighter, now) {
+        if fighter.Loading && now >= fighter.Loading {
+            fighter.Loading = ()
+            fighter.Ammo[fighter.Weapon] = Armes.by(fighter.Weapon).Magazine
+            Tir.tell(fighter, "ammo", fighter.Weapon, fighter.Ammo[fighter.Weapon])
+        }
+    }
+
+    fn Tir.reload(fighter) {
+        let about = Armes.by(fighter.Weapon)
+        let now = os.clock()
+        loaded(fighter, now)
+        if !fighter.Up || fighter.Loading || fighter.Ammo[about.Id] >= about.Magazine { return false }
+        fighter.Loading = now + about.Reload - early / 2
+        return true
+    }
+
+    fn Tir.equip(fighter, id) {
+        if !Armes.by(id) { return false }
+        if fighter.Weapon == id { return true }
+        // A reload that is not over is lost.
+        fighter.Loading = ()
+        fighter.Weapon = id
+        fighter.Next = math.max(fighter.Next || 0, os.clock() + Settings.Switch)
+        fighter.Heat = 0
+        if fighter.Player { fighter.Player.SetAttribute("TirWeapon", id) } else { fighter.Human.Parent.SetAttribute("TirWeapon", id) }
+        return true
+    }
+
+    fn Tir.aim(fighter, on) {
+        if !fighter.Up || (fighter.Aim != ()) == on { return }
+        fighter.Aim = if on { os.clock() } else { () }
+        // Aiming well is paid by walking slower: here, not on the client.
+        if fighter.Player { fighter.Human.WalkSpeed = Settings.Speed * (if on { Settings.AimSpeed } else { 1 }) }
+    }
+
+    // One shot of a fighter. `from_`: where his eye is, `time`: what he was seeing.
+    // "ok", or why it is refused: "closed" "dead" "other_weapon" "loading" "no_shot"
+    // "fast" "far_away" "behind_wall".
+    fn Tir.fire(fighter, id, from_, way, time, mine) {
+        if !Tir.open { return "closed" }
+        if !fighter.Up || fighter.Human.Health <= 0 { return "dead" }
+        if fighter.Weapon != id { return "other_weapon" }
+        let about = Armes.by(id)
+        let (clock, now) = (os.clock(), now_())
+        loaded(fighter, clock)
+        if fighter.Loading { return "loading" }
+        if fighter.Ammo[id] < 1 { return "no_shot" }
+        if clock < fighter.Next - early { return "fast" }
+
+        // The eye must be at his head, now or a moment ago, with nothing between.
+        bodies()
+        let (known, far) = ((), math.huge)
+        for (i, one) in fighter.Past {
+            // The last one always counts: a server under load notes less often.
+            if now - one.Time > Settings.MostBack + 0.05 && i < luau.len(fighter.Past) { continue }
+            let apart = (one.Head - from_).Magnitude
+            if apart < far { (known, far) = (one.Head, apart) }
+        }
+        // The opponents of the game are moved here: nobody lies about them.
+        if !fighter.Player { (known, far) = (from_, 0) }
+        if !known || !(far <= Settings.Loose) { return "far_away" }
+        // However near it is, and a little farther: a shot that starts in a wall leaves it.
+        if far > 0 && !Tir.clear(known, from_ + (from_ - known).Unit * 0.05) { return "behind_wall" }
+
+        Tir.unsafe_(fighter)
+        fighter.Next = math.max(fighter.Next, clock) + about.Every
+        fighter.Ammo[id] -= 1
+        // Shots in a row open the cone; it closes again in half a second.
+        fighter.Heat = math.max(fighter.Heat - (clock - fighter.HeatAt) * 12, 0)
+        fighter.HeatAt = clock
+        let aimed = fighter.Aim && clock - fighter.Aim > 0.15
+        let cone = about.Spread[if aimed { 2 } else { 1 }] + math.min(fighter.Heat, 12) * about.Grow
+        fighter.Heat += 1
+
+        if about.Speed {
+            number += 1
+            let way_ = Armes.spread(way, cone, random)
+            let corners = Armes.path(from_, way_, about, solid)
+            let flight = Table { Id: number, By: fighter, About: about, Corners: corners, Far: 0, Long: corners[luau.len(corners)].Far }
+            flights[number] = flight
+            let list = Table {}
+            for (i, corner) in corners { list[i] = corner.At }
+            Tir.tell_all("fly", number, fighter.Id, id, list, mine)
+            return "ok"
+        }
+
+        // What he saw: never the future, never before his last shot, never too old.
+        time = math.clamp(time, now - Settings.MostBack, now)
+        time = math.max(time, fighter.Seen)
+        fighter.Seen = time
+        let (ends, normals) = (Table {}, Table {})
+        // Nine small shots in one body are one number.
+        let struck = Table {}
+        for i in 1..=(about.Pellets || 1) {
+            let way_ = Armes.spread(way, cone, random)
+            let corners = Armes.path(from_, way_, about, solid)
+            let last = corners[2]
+            let (best, found, in_head) = ()
+            for (_, victim) in Tir.all {
+                if !victim.Up || !Tir.enemies(fighter, victim) { continue }
+                let (middle, head) = Tir.seen(victim, time)
+                let (near, high) = Armes.touch(from_, last.At, middle, head)
+                if near && (!best || near < best) { (best, found, in_head) = (near, victim, high) }
+            }
+            if found {
+                let place = from_ + way_ * best
+                let sum = ()
+                for (_, one) in struck { if one.Victim == found { sum = one } }
+                if !sum {
+                    sum = Table { Victim: found, Damage: 0, InHead: false, Place: place }
+                    table.insert(struck, sum)
+                }
+                sum.Damage += about.Damage * (if in_head { about.Head } else { 1 })
+                sum.InHead = sum.InHead || in_head
+                // A zero: a body, where no mark stays.
+                (ends[i], normals[i]) = (place, Vector3.zero)
+            } else { (ends[i], normals[i]) = (last.At, last.Normal || Vector3.zero) }
+        }
+        show.FireAllClients(fighter.Id, id, ends, normals, mine)
+        for (_, sum) in struck { strike(fighter, sum.Victim, sum.Damage, id, sum.InHead, sum.Place) }
+        return "ok"
+    }
+
+    // What clients ask --------------------------------------------------------
+
+    fn right_way(way) {
+        return typeof(way) == "Vector3" && way.Magnitude > 0.5 && way.Magnitude < 2
+    }
+
+    // A shot as a client sends it: anything, at any speed.
+    fn Tir.shoot(player, id, from_, way, time, mine) {
+        let fighter = Tir.fighter(player)
+        if !fighter { return "closed" }
+        if typeof(id) != "string" || typeof(from_) != "Vector3" || !right_way(way) { return "not_a_shot" }
+        // NaN fails the comparison.
+        if typeof(time) != "number" || !(math.abs(time) < 1e12) { return "not_a_shot" }
+        return Tir.fire(fighter, id, from_, way.Unit, time, Demandes.whole(mine, 0, 1e12))
+    }
+
+    ask.OnServerEvent.Connect({ player, what, a, b, c, d, e =>
+        if what == "fire" {
+            // The fastest weapon needs twelve a second.
+            if !Demandes.allow(player, "TirFire", 30) { return }
+            let answer = Tir.shoot(player, a, b, c, d, e)
+            let fighter = answer != "ok" && Tir.fighter(player)
+            if fighter && fighter.Ammo { Tir.tell(fighter, "no", answer, fighter.Weapon, fighter.Ammo[fighter.Weapon]) }
+            return
+        }
+        if !Demandes.allow(player, "TirAsk", 20) { return }
+        let fighter = Tir.fighter(player)
+        if !fighter || !fighter.Up { return }
+        if what == "take" { if typeof(a) == "string" { Tir.equip(fighter, a) } }
+        else if what == "reload" { Tir.reload(fighter) }
+        else if what == "aim" { Tir.aim(fighter, a == true) }
+        // For the eyes of the others: how high he looks.
+        else if what == "look" && typeof(a) == "number" && a >= -90 && a <= 90 { player.SetAttribute("TirLook", math.round(a)) }
+    })
+    ask.Parent = ReplicatedStorage
+
+    RunService.Heartbeat.Connect({ dt =>
+        if luau.len(Tir.all) == 0 && next(flights) == () { return }
+        let (now, clock) = (now_(), os.clock())
+        bodies()
+        for (_, fighter) in Tir.all {
+            if !fighter.Up { continue }
+            if !fighter.Root.Parent { fighter.Up = false; continue }
+            if fighter.Player { walk(fighter, dt, clock) }
+            loaded(fighter, clock)
+            if fighter.Safe && clock >= fighter.Safe { Tir.unsafe_(fighter) }
+            note(fighter, now)
+        }
+        let ids = Table {}
+        for (id, _) in flights { table.insert(ids, id) }
+        table.sort(ids)
+        for (_, id) in ids { if flights[id] { fly(flights[id], dt) } }
+    })
+
+    // A new match, or nobody left: nothing of the old one stays in the air.
+    fn Tir.clean() {
+        for (id, flight) in table.clone(flights) { show_burst(id, Armes.along(flight.Corners, flight.Far), ()) }
+        table.clear(flights)
+    }
+    return Tir
+}

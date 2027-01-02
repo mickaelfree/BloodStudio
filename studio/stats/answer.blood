@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What Roblox answers, and the figures made from it. Pure functions.
+namespace stats
+
+pub struct Failure { reason: str, status: u32 = 0, stop: bool = false }
+
+// One figure of the analytics service, by day.
+pub struct Metric {
+    id: str,
+    label: str,
+    // Revenue adds up; everything else is an average of the days.
+    total: bool = false,
+    // Players must come back this many days later: the last days are not known yet.
+    lag: i64 = 0,
+    // Roblox keeps the performance figures 28 days.
+    recent: bool = false,
+    less_is_better: bool = false,
+}
+
+priv fn metrics() -> Vec<Metric> {
+    [
+        Metric { id: "DailyActiveUsers", label: "Joueurs par jour" },
+        Metric { id: "DailyRevenue", label: "Revenus de la période", total: true },
+        Metric { id: "AverageRevenuePerUser", label: "Revenu par joueur" },
+        Metric { id: "PayingUsersCVR", label: "Joueurs qui achètent (taux)" },
+        Metric { id: "AverageSessionLengthMinutes", label: "Minutes par visite" },
+        Metric { id: "ForwardD1Retention", label: "Reviennent le lendemain (taux)", lag: 1 },
+        Metric { id: "ForwardD7Retention", label: "Reviennent après 7 jours (taux)", lag: 7 },
+        Metric { id: "ForwardD30Retention", label: "Reviennent après 30 jours (taux)", lag: 30 },
+        Metric { id: "ClientFpsP10", label: "Images par seconde, appareils lents", recent: true },
+        Metric { id: "ClientMemoryUsageP90", label: "Mémoire, appareils chargés", recent: true, less_is_better: true },
+        Metric { id: "ClientCrashRate15m", label: "Plantages (taux)", recent: true, less_is_better: true },
+    ]
+}
+
+/// Days are counted from 1970. `first` to `last` is the period, `before` the day where the one before starts.
+@derive(Copy, Eq, Show)
+pub struct Period { before: i64, first: i64, last: i64 }
+
+/// `until` is the last day asked, `yesterday` the last day that is over.
+priv fn period_of(m: Metric, until: i64, days: i64, yesterday: i64) -> Period {
+    let last = std.num.min(until, yesterday - m.lag)
+    let first = last - days + 1
+    let before = first - days
+    if m.recent { before = std.num.max(before, yesterday - 26) }
+    Period { before, first, last }
+}
+
+priv fn day_text(day: i64) -> str { std.time.format_date(std.time.civil_from_days(day)) }
+
+priv fn day_of(text: str) -> Option<i64> {
+    if text.len() < 10 || !text.is_char_boundary(10) { return .None }
+    .Some(std.time.days_from_civil(std.time.parse_date(text[0..10].clone()) ?? return .None))
+}
+
+priv fn question(m: Metric, p: Period) -> str {
+    // The end is not included.
+    "{\"metric\":\"${m.id}\",\"granularity\":\"OneDay\",\"startTime\":\"${day_text(p.before)}T00:00:00Z\",\"endTime\":\"${day_text(p.last + 1)}T00:00:00Z\"}"
+}
+
+// Field names below are those of the Roblox API.
+@derive(std.Json)
+priv struct Problem { message: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Point { time: str, value: Option<f64> = Option.None, status: Option<str> = Option.None }
+
+// Which part of the players a line of points is about.
+@derive(std.Json)
+priv struct Share { dimension: Option<str> = Option.None, value: Option<str> = Option.None, displayValue: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Series { dataPoints: Option<Vec<Point>> = Option.None, breakdowns: Option<Vec<Share>> = Option.None }
+
+@derive(std.Json)
+priv struct Values { values: Option<Vec<Series>> = Option.None }
+
+@derive(std.Json)
+priv struct Operation {
+    path: Option<str> = Option.None,
+    done: Option<bool> = Option.None,
+    error: Option<Problem> = Option.None,
+    response: Option<Values> = Option.None,
+}
+
+@derive(std.Json, Copy)
+priv struct Game { id: u64 = 0, visits: Option<u64> = Option.None, playing: Option<u64> = Option.None, favoritedCount: Option<u64> = Option.None }
+
+@derive(std.Json)
+priv struct Games { data: Vec<Game> }
+
+@derive(std.Json, Copy)
+priv struct Vote { id: u64 = 0, upVotes: Option<u64> = Option.None, downVotes: Option<u64> = Option.None }
+
+@derive(std.Json)
+priv struct Votes { data: Vec<Vote> }
+
+@derive(std.Json, Copy)
+priv struct Owner { universeId: Option<u64> = Option.None }
+
+priv fn strange() -> Failure { Failure { reason: "Réponse de Roblox incompréhensible.", status: 200 } }
+
+pub struct Figure { metric: Metric, period: Period, value: f64, before: Option<f64>, days: i64, latest: i64, unsure: bool }
+
+priv fn finite(x: f64) -> bool { x - x == 0.0 }
+
+// An average without the noise of its last digits.
+priv fn tidy(x: f64) -> f64 { std.f64.round(x * 1000000.0) / 1000000.0 }
+
+/// The figure of one period, next to the period before. Nothing when no day has
+/// a value: that is not a zero, which Roblox gives as a day worth 0.
+priv fn figure(m: Metric, p: Period, found: Values) -> Option<Figure> fails { Failure } {
+    let all = found.values ?? []
+    // One line of points: nothing was asked by country or by device.
+    if all.len() > 1 { fail strange() }
+    let (now, old): (f64, f64) = (0.0, 0.0)
+    let (now_days, old_days, latest): (i64, i64, i64) = (0, 0, 0)
+    let unsure = false
+    let seen = Set.new<i64>()
+    for s in all {
+        for point in s.dataPoints ?? [] {
+            let day = day_of(point.time) ?? fail strange()
+            let .Some(value) = point.value else { continue }
+            if !finite(value) { fail strange() }
+            let status = (point.status ?? "").clone()
+            // A forecast is not a figure.
+            if status == "Projected" || day < p.before || day > p.last { continue }
+            if !seen.insert(day) { fail strange() }
+            if day >= p.first {
+                now = now + value
+                now_days += 1
+                latest = std.num.max(latest, day)
+                if status == "NotStatisticallySignificant" { unsure = true }
+            } else { old = old + value; old_days += 1 }
+        }
+    }
+    if now_days == 0 { return .None }
+    let length = p.last - p.first + 1
+    // Two totals compare only over periods of the same length.
+    let before: Option<f64> = if old_days == 0 || (m.total && p.first - p.before != length) { .None }
+        else { .Some(tidy(if m.total { old } else { old / old_days.to_f64() })) }
+    .Some(Figure { metric: m.clone(), period: p, value: tidy(if m.total { now } else { now / now_days.to_f64() }), before, days: now_days, latest, unsure })
+}
+
+/// Change since the period before, in whole percent.
+priv fn change(f: Figure) -> Option<i64> {
+    let .Some(old) = f.before else { return .None }
+    if old <= 0.0 { return .None }
+    .Some(std.num.clamp(std.f64.round((f.value - old) * 100.0 / old), -999999.0, 999999.0).to_i64())
+}
+
+// Worse by a fifth or more: to look at. Nothing starts by itself.
+priv fn worth_a_look(f: Figure) -> bool {
+    let moved = change(f) ?? return false
+    !f.unsure && (if f.metric.less_is_better { moved >= 20 } else { moved <= -20 })
+}
+
+priv fn digits(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 48 || b > 57 { return false } }
+    !text.is_empty()
+}
+
+priv fn valid_id(id: str) -> bool {
+    digits(id) && !id.starts_with("0") && id.len() <= 19 && (id.len() < 19 || id <= "9223372036854775807")
+}
+
+/// The address to ask again, from the path that Roblox gave: it must be an
+/// operation of this very game, whatever its beginning.
+priv fn operation_path(path: str, universe: str, what: str) -> Option<str> {
+    let mark = "universes/$universe/operations/$what/"
+    let at = path.find(mark) ?? return .None
+    let known = false
+    for start in ["", "/", "v1/", "/v1/", "analytics-query-api/v1/", "/analytics-query-api/v1/"] { if path[0..at] == start { known = true } }
+    let id = path[at + mark.len()..path.len()]
+    if !known || id.is_empty() || id.len() > 1024 { return .None }
+    for b in std.bytes.of_str(id.clone()) {
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 58 || b == 61 || b == 95 || b == 126
+        if !plain { return .None }
+    }
+    if id.starts_with(".") { return .None }
+    .Some("/analytics-query-api/v1/$mark$id")
+}
+
+// `exit` is the status of curl: 0 only when the whole answer arrived.
+priv struct Reply { exit: u8, status: u32, retry: Option<u64>, body: Vec<u8> }
+
+priv fn good(r: Reply) -> bool { r.exit == 0 && r.status >= 200 && r.status < 300 }
+
+// Split what `curl --include` wrote: each header block, then the body.
+priv fn parse_reply(raw: Vec<u8>, exit: u8) -> Reply {
+    let at: u64 = 0
+    while true {
+        let end = std.bytes.find(raw, at, raw.len(), "\r\n\r\n")
+        if !std.bytes.starts_with(raw[at..raw.len()], "HTTP/") || end == raw.len() { break }
+        let head = std.text.from_utf8_lossy(raw[at..end])
+        at = end + 4
+        let words = std.text.split_whitespace(head)
+        let status = if words.len() > 1 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+        // 100 Continue comes before the real answer.
+        if status >= 100 && status < 200 { continue }
+        let retry: Option<u64> = .None
+        for line in head.lines() {
+            let colon = line.find(":") ?? continue
+            if std.text.lower(line[0..colon]) == "retry-after" {
+                let value = line[colon + 1..line.len()].trim()
+                if digits(value.clone()) { retry = .Some(std.num.parse_u64(value.clone()) ?? 86400) }
+            }
+        }
+        return Reply { exit, status: status.to_u32(), retry, body: raw.slice(at, raw.len()) }
+    }
+    Reply { exit: if exit == 0 { 1 } else { exit }, status: 0, retry: .None, body: [] }
+}
+
+// See "EXIT CODES" in the curl manual.
+priv fn transport_reason(exit: u8) -> str {
+    if exit == 126 { return "Le programme indiqué par STUDIO_HTTPS est introuvable." }
+    if exit == 127 { return "La commande curl est introuvable. Installez curl." }
+    if exit == 5 || exit == 6 || exit == 7 { return "Roblox est injoignable. Vérifiez la connexion Internet." }
+    if exit == 28 { return "Roblox n'a pas répondu à temps." }
+    if exit == 35 || exit == 60 || exit == 77 { return "La connexion sécurisée à Roblox a échoué. Vérifiez le certificat du système." }
+    if exit == 63 { return "La réponse dépasse la taille permise." }
+    if exit == 18 || exit == 52 || exit == 56 || exit == 92 { return "La réponse de Roblox a été coupée." }
+    "La connexion à Roblox a échoué (curl $exit)."
+}
+
+// Text from Roblox, safe to show on one line and without the key. Only its start is read.
+priv fn clean(key: str, text: str) -> str { compte.shown(key, text, 200) }
+
+// The reason in an error, whatever its shape: {message}, {error: {message}} or {errors: [{message}]}.
+priv fn said(key: str, reply: Reply) -> str {
+    let found = std.json.Value.parse_bytes(reply.body) ?? return ""
+    let message = text_at(found, "message")
+    if message.is_empty() { if found.get_view("error") is .Some(e) { message = text_at(e, "message") } }
+    if message.is_empty() {
+        if found.get_view("errors") is .Some(all) { if all.at_view(0) is .Some(e) { message = text_at(e, "message") } }
+    }
+    clean(key, message)
+}
+
+priv fn text_at(v: std.json.Value, name: str) -> str {
+    let .Some(found) = v.get_view(name) else { return "" }
+    found.as_str() ?? ""
+}
+
+/// A question too big is refused with the same status as too many questions, but
+/// waiting changes nothing. Its number is in the list of errors of Roblox.
+priv fn too_big(reply: Reply) -> bool {
+    if reply.status != 429 { return false }
+    let found = std.json.Value.parse_bytes(reply.body) ?? return false
+    let .Some(e) = found.get_view("error") else { return false }
+    let .Some(code) = e.get_view("code") else { return false }
+    (code.as_f64() ?? 0.0) == 3000.0
+}
+
+/// `stop` is true when asking for the next figure would end the same way.
+priv fn refused(key: str, reply: Reply, right: str) -> Failure {
+    let s = reply.status
+    let reason = if s == 401 { compte.WRONG_KEY.clone() }
+        else if s == 403 { if right.is_empty() { "Accès refusé par Roblox." } else { "Accès refusé. La clé doit avoir le droit $right pour ce jeu." } }
+        else if too_big(reply) { "Question trop grande pour Roblox : demandez moins de jours." }
+        else if s == 404 { "Introuvable sur Roblox." }
+        else if s == 429 { if reply.retry is .Some(n) { "Limite de Roblox atteinte. Réessayez dans $n s." } else { "Limite de Roblox atteinte. Réessayez plus tard." } }
+        else if s >= 500 { "Roblox est en panne (code $s). Réessayez plus tard." }
+        else if s >= 300 && s < 400 { "Roblox renvoie vers une autre adresse. Elle n'a pas été suivie." }
+        else if reply.exit != 0 { transport_reason(reply.exit) }
+        else { "Demande refusée par Roblox (code $s)." }
+    let more = said(key, reply)
+    if !more.is_empty() { reason = "$reason Roblox : $more" }
+    let e = reply.exit
+    let lost = s == 0 && (e == 5 || e == 6 || e == 7 || e == 35 || e == 60 || e == 77 || e == 127)
+    Failure { reason, status: s, stop: lost || s == 401 || s == 403 || s == 404 || (s == 429 && !too_big(reply)) }
+}

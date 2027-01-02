@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of the flat-PBR GLB layout in Sculta 0.4.7 sculta-core/src/export.rs.
+// Port of the flat-PBR GLB layout in Sculta 0.6.0 sculta-core/src/export.rs.
 namespace scultab
 
 // GLB 2.0 writer for polygon meshes. Each corner carries a shading
@@ -122,14 +122,62 @@ priv struct GlbDocument {
     material_ids: Map<str,u64> = Map.new<str,u64>()
     boxes: Map<str,GlbBoxPrototype> = Map.new<str,GlbBoxPrototype>()
     acc_count: u64 = 0
+    // Parts of each group: one more node holds them.
+    groups: Map<str,str> = Map.new<str,str>()
+    group_names: Vec<str> = []
+    // The mesh of each shape that has copies, and what the next node says.
+    copies: Map<u64,u64> = Map.new<u64,u64>()
+    stand: str = ""
+    copying: bool = false
 }
 
 priv fn glb_index(mut bin: std.bytes.Bytes, index: u64, short: bool) {
     if short { bin.push_u16_le(index.to_u16()) } else { bin.push_u32_le(index.to_u32()) }
 }
 
+// A part that is one of several copies.
+priv fn glb_copy(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, s: Put, from: V) fails { Unsupported } {
+    let known = doc.copies.lookup(m.of)
+    let (q, t) = (s.quaternion(), glb_yup(s.at.sub(from).mul(scale)))
+    for x in [t.x, t.y, t.z, s.size.x, s.size.y, s.size.z] { if !x.to_f32().is_finite() { fail Unsupported {} } }
+    let stand = ""
+    if (q[0].abs() + q[1].abs() + q[2].abs()) > 1.0e-9 { stand.push(",\"rotation\":[${q[0].to_f32()},${q[1].to_f32()},${q[2].to_f32()},${q[3].to_f32()}]") }
+    if s.size.x != 1.0 || s.size.y != 1.0 || s.size.z != 1.0 { stand.push(",\"scale\":${glb_vec(v(s.size.x, s.size.z, s.size.y), false)}") }
+    if t.dot(t) > 1.0e-24 { stand.push(",\"translation\":${glb_vec(t, false)}") }
+    if known is .Some(mesh) {
+        if i != 0 { doc.nodes.push(",") }
+        doc.rooted(m, i, true)
+        doc.nodes.push("{\"mesh\":$mesh,\"name\":${std.json.encode(m.name)}$stand}")
+        return
+    }
+    doc.copies.insert(m.of, doc.mesh_count)
+    doc.stand = stand
+    doc.copying = true
+    let one = m.at_home()
+    one.group = m.group.clone()
+    glb_append(mut doc, one, i, scale, "origin", true)?
+    doc.stand = ""
+    doc.copying = false
+}
+
+// A part stands under its group, or alone.
+priv fn GlbDocument.rooted(mut doc: GlbDocument, m: Mesh, i: u64, scene: bool) {
+    if m.path == "" || !scene { if doc.roots != "" { doc.roots.push(",") }; doc.roots.push("$i"); return }
+    doc.hold(m.path, i)
+}
+priv fn GlbDocument.hold(mut doc: GlbDocument, group: str, i: u64) {
+    let kids = doc.groups.remove(group) ?? ""
+    if !doc.group_names.contains(group) { doc.group_names.push(group.clone()) }
+    if kids != "" { kids.push(",") }
+    kids.push("$i")
+    doc.groups.insert(group.clone(), move kids)
+}
+priv fn concat_paths(first: str, rest: Vec<str>) -> Vec<str> { let out = [first.clone()].to_vec(); for r in rest { out.push(r.clone()) }; out }
+
 priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str, scene: bool) fails { Unsupported } {
-    let anchor = glb_pivot(m, pivot)?
+    // The place written in the text comes before the one of the command.
+    let own = pivot == "origin" && m.pivot is .Some(_)
+    let anchor = if own { m.pivot ?? V {} } else { glb_pivot(m, pivot)? }
     let translation = glb_yup(anchor.mul(scale))
     if !translation.x.to_f32().is_finite() || !translation.y.to_f32().is_finite() || !translation.z.to_f32().is_finite() {
         fail Unsupported {}
@@ -154,8 +202,8 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
     if scene {
         let inv = measure(m)?
         let size = "[${inv.size.x},${inv.size.y},${inv.size.z}]"
-        metadata.push("\"extras\":{\"sculta\":{\"components\":${inv.components},\"non_manifold_edges\":${inv.non_manifold_edges},\"pivot\":\"$pivot\",\"size\":$size,\"tris\":${inv.tris},\"watertight\":${inv.watertight}}},")
-        if pivot == "origin" && glb_box(m, inv) {
+        metadata.push("\"extras\":{\"sculta\":{${m.sticker_notes(scale)}\"components\":${inv.components},\"non_manifold_edges\":${inv.non_manifold_edges},\"pivot\":\"$pivot\",\"size\":$size,\"tris\":${inv.tris},\"watertight\":${inv.watertight}}},")
+        if pivot == "origin" && !own && !doc.copying && glb_box(m, inv) {
             if doc.boxes.lookup(mat) is .Some(proto) {
                 let r = v(inv.size.x/proto.extent.x, inv.size.y/proto.extent.y, inv.size.z/proto.extent.z)
                 let offset = inv.lo.sub(v(proto.lo.x*r.x, proto.lo.y*r.y, proto.lo.z*r.z))
@@ -175,15 +223,14 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
             }
         }
     }
+    // Its group is at that place already.
+    if own && scene && m.group != "" { translation = V {} }
     if translation.dot(translation) > 1.0e-24 {
         shift.push(",\"translation\":${glb_vec(translation, false)}")
     }
-    if i != 0 {
-        doc.nodes.push(",")
-        doc.roots.push(",")
-    }
-    doc.roots.push("$i")
-    doc.nodes.push("{${metadata}\"mesh\":$mesh,\"name\":$name$shift}")
+    if i != 0 { doc.nodes.push(",") }
+    doc.rooted(m, i, scene)
+    doc.nodes.push("{${metadata}\"mesh\":$mesh,\"name\":$name$shift${doc.stand}}")
     if mesh != doc.mesh_count { return }
     doc.mesh_count += 1
     let start = doc.bin.len()
@@ -193,7 +240,9 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
     let corners = Vec.new<u64>()
     let low = V {}
     let high = V {}
-    let has_uv = m.uvs.len() == m.faces.len()
+    let tinted = m.tints.len() == m.faces.len()
+    let has_uv = m.uvs.len() == m.faces.len() || tinted
+    let colors = Vec.new<V>()
     let corner_uvs = Vec.new<V>()
     for fi in 0..m.faces.len() {
         let face = m.faces[fi]
@@ -201,11 +250,12 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
         for index in corners {
             if has_uv {
                 let uv = V {}
-                if m.uvs[fi].len() == face.len() {
-                    for j in 0u64..face.len() {
-                        if face[j] == index { uv = m.uvs[fi][j] }
-                    }
-                }
+                let tint = v(1.0, 1.0, 1.0)
+                for j in 0u64..face.len() { if face[j] == index {
+                    if m.uvs.len() == m.faces.len() { if m.uvs[fi].len() == face.len() { uv = m.uvs[fi][j] } }
+                    if tinted { tint = m.tints[fi][j] }
+                } }
+                if tinted { colors.push(tint) }
                 let vertex = normals.len()
                 let corner = glb_yup(glb_corner_normal(shading, fi, index))
                 let pt = glb_float3(corner)
@@ -245,6 +295,9 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
             doc.bin.push_u32_le(vtex.to_bits())
         }
     }
+    let color_start = doc.bin.len()
+    // glTF keeps them without the curve of the screen.
+    for c in colors { glb_write_vec(mut doc.bin, v(light_of(c.x), light_of(c.y), light_of(c.z)))? }
     let short = nv <= 65535
     let offset = doc.bin.len()
     let ni = indices.len()
@@ -262,22 +315,24 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
     let pos = doc.acc_count
     let nrm = pos + 1
     let uv_acc = pos + 2
-    let idx = if has_uv { pos + 3 } else { pos + 2 }
-    doc.acc_count += if has_uv { 4 } else { 3 }
+    let idx = (if has_uv { pos + 3 } else { pos + 2 }) + (if tinted { 1 } else { 0 })
+    doc.acc_count += (if has_uv { 4 } else { 3 }) + (if tinted { 1 } else { 0 })
     let nbytes = nv * 12
     let component: u64 = if short { 5123 } else { 5125 }
-    let uv_attr = if has_uv { ",\"TEXCOORD_0\":$uv_acc" } else { "" }
+    let uv_attr = if has_uv { ",\"TEXCOORD_0\":$uv_acc${if tinted { ",\"COLOR_0\":${uv_acc + 1}" } else { "" }}" } else { "" }
     doc.meshes.push("{\"name\":$name,\"primitives\":[{\"attributes\":{\"NORMAL\":$nrm,\"POSITION\":$pos$uv_attr},\"indices\":$idx$mat,\"mode\":4}]}")
     doc.views.push("{\"buffer\":0,\"byteLength\":$nbytes,\"byteOffset\":$start,\"target\":34962},")
     doc.views.push("{\"buffer\":0,\"byteLength\":$nbytes,\"byteOffset\":${start+nbytes},\"target\":34962},")
     if has_uv {
         doc.views.push("{\"buffer\":0,\"byteLength\":${nv*8},\"byteOffset\":$uv_start,\"target\":34962},")
+        if tinted { doc.views.push("{\"buffer\":0,\"byteLength\":$nbytes,\"byteOffset\":$color_start,\"target\":34962},") }
     }
     doc.views.push("{\"buffer\":0,\"byteLength\":$idx_bytes,\"byteOffset\":$offset,\"target\":34963}")
     doc.accessors.push("{\"bufferView\":$pos,\"componentType\":5126,\"count\":$nv,\"max\":${glb_vec(high, compact)},\"min\":${glb_vec(low, compact)},\"type\":\"VEC3\"},")
     doc.accessors.push("{\"bufferView\":$nrm,\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\"},")
     if has_uv {
         doc.accessors.push("{\"bufferView\":$uv_acc,\"componentType\":5126,\"count\":$nv,\"type\":\"VEC2\"},")
+        if tinted { doc.accessors.push("{\"bufferView\":${uv_acc + 1},\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\"},") }
     }
     doc.accessors.push("{\"bufferView\":$idx,\"componentType\":$component,\"count\":$ni,\"type\":\"SCALAR\"}")
 }
@@ -286,16 +341,50 @@ priv fn glb(parts: Vec<Mesh>, unit: str, pivot: str) -> Vec<u8> fails { Unsuppor
     glb_scene(parts, unit, pivot, parts.len() > 1)?
 }
 
-pub fn glb_scene(parts: Vec<Mesh>, unit: str, pivot: str, scene: bool) -> Vec<u8> fails { Unsupported } {
-    if parts.len() == 0 { fail Unsupported {} }
+pub fn glb_scene(all: Vec<Mesh>, unit: str, pivot: str, scene: bool) -> Vec<u8> fails { Unsupported } {
+    // A group turns around one place, and all that it holds with it.
+    let parts = all.clone()
+    let turns = Map.new<str,V>()
+    for p in mut parts { if p.path == "" { p.path = p.group.clone() } else if grouped(p.path) != p.group { p.path = p.group.clone() } }
+    if scene && pivot == "origin" { for p in parts { if p.path != "" && p.put is .None { if p.pivot is .Some(q) { turns.insert(p.path.clone(), q) } } } }
+    // Those that say no place take that of the nearest one above.
+    let place_in = Map.new<str,V>()
+    for p in parts { if p.path != "" {
+        let line = holders_of(p.path)
+        for g in concat_paths(p.path, line) { if place_in.contains(g) { continue }
+            let at = V {}
+            for h in concat_paths(g, holders_of(g)) { if turns.lookup(h) is .Some(q) { at = q; break } }
+            place_in.insert(g.clone(), at)
+        }
+    } }
+    for p in mut parts { if p.path != "" && p.put is .None { if place_in.lookup(p.path) is .Some(q) { if q.norm() > 0.0 { p.pivot = .Some(q) } } } }
     let scale = glb_scale(unit)?
     let doc = GlbDocument {}
-    for i in 0..parts.len() {
+    for i in 0u64..parts.len() {
+        // Copies share one shape; a node says where each one stands.
+        if scene { if parts[i].put is .Some(s) { glb_copy(mut doc, parts[i], i, scale, s, place_in.lookup(parts[i].path) ?? V {})?; continue } }
         glb_append(mut doc, parts[i], i, scale, pivot, scene)?
+    }
+    // One node for each group, in the one that holds it, also when that is empty.
+    let at = 0u64
+    while at < doc.group_names.len() {
+        let g = doc.group_names[at].clone()
+        let id = parts.len() + at
+        at += 1
+        let line = holders_of(g)
+        if line.is_empty() { if doc.roots != "" { doc.roots.push(",") }; doc.roots.push("$id") }
+        else { doc.hold(line[0], id) }
+    }
+    for g in doc.group_names {
+        let line = holders_of(g)
+        let here = (place_in.lookup(g) ?? V {}).sub(if line.is_empty() { V {} } else { place_in.lookup(line[0]) ?? V {} })
+        let stand = if here.norm() > 0.0 { ",\"translation\":${glb_vec(glb_yup(here.mul(scale)), false)}" } else { "" }
+        let words = g.split("/")
+        doc.nodes.push(",{\"children\":[${doc.groups.get_cloned(g) ?? ""}],\"name\":${std.json.encode(words[words.len() - 1])}$stand}")
     }
     let materials = ""
     if doc.material_count > 0 { materials.push(",\"materials\":[${doc.materials}]") }
-    let json = "{\"accessors\":[${doc.accessors}],\"asset\":{\"extras\":{\"sculta_unit\":\"$unit\",\"sculta_version\":\"0.4.7\",\"sculta_yup\":true},\"generator\":\"sculta-core 0.4.7\",\"version\":\"2.0\"},\"bufferViews\":[${doc.views}],\"buffers\":[{\"byteLength\":${doc.bin.len()}}]$materials,\"meshes\":[${doc.meshes}],\"nodes\":[${doc.nodes}],\"scene\":0,\"scenes\":[{\"nodes\":[${doc.roots}]}]}"
+    let json = "{\"accessors\":[${doc.accessors}],\"asset\":{\"extras\":{\"sculta_unit\":\"$unit\",\"sculta_version\":\"0.6.0\",\"sculta_yup\":true},\"generator\":\"sculta-blood\",\"version\":\"2.0\"},\"bufferViews\":[${doc.views}],\"buffers\":[{\"byteLength\":${doc.bin.len()}}]$materials,\"meshes\":[${doc.meshes}],\"nodes\":[${doc.nodes}],\"scene\":0,\"scenes\":[{\"nodes\":[${doc.roots}]}]}"
     while json.len() % 4 != 0 { json.push(" ") }
     let size = 28 + json.len() + doc.bin.len()
     if size > 4294967295 { fail Unsupported {} }

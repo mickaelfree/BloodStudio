@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio proof build: every program of build/, from its sources. A program takes
+// its place only once it is whole, so this one can build itself.
+namespace proof
+
+@derive(std.Json)
+pub struct Built { pub program: str, pub ok: bool, pub why: str, pub sha256: str, pub bytes: u64, pub milliseconds: u64 }
+
+priv const NEW: str = ".new-"
+
+priv fn tool(words: Vec<str>, dir: str, seconds: u64) -> str needs { std.sys.Process } fails { Stop } {
+    let r = start(Order { words: words.clone(), dir: dir.clone(), env: [], seconds })
+    must(r.ok(), "${std.text.join(words, " ")} stopped with ${r.code}:\n${brief(r.out)}${brief(r.err)}")?
+    r.out
+}
+
+priv fn rename(from: str, to: str) needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.rename(from, to) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$from: $kind" } }
+}
+
+/// True when `text` is somewhere in these bytes.
+pub fn holds(b: [u8], text: str) -> bool {
+    let want = std.bytes.of_str(text)
+    if want.is_empty() || b.len() < want.len() { return false }
+    for i in 0..=b.len() - want.len() {
+        if b[i] != want[0] { continue }
+        let same = for k in 1..want.len() { if b[i + k] != want[k] { break false } } else { true }
+        if same { return true }
+    }
+    false
+}
+
+// A program that tells where it was made would differ from one machine to the next.
+priv fn settle(root: str, program: str) -> (str, u64) needs { std.sys.Fs } fails { Stop } {
+    let data = bytes("$root/build/$NEW$program")?
+    must(!holds(data, "$root/"), "$program holds the path of this folder")?
+    rename("$root/build/$NEW$program", "$root/build/$program")?
+    (std.enc.hex_str(std.crypto.sha256(data)), data.len())
+}
+
+priv fn build_one(root: str, g: Goal) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Stop } {
+    let out = "$root/build/$NEW${g.program}"
+    if g.package == "photo" { return photo(root, out)? }
+    if g.package == "luau" { return luau_engine(root, g.folder, out)? }
+    let all = packs(root)?
+    // The compiler makes no program from a package that another one holds: it gets a workspace of its own.
+    for p in all { if p.deps.contains(g.package) { return own_space(root, g, with_deps(all, g.package), out)? } }
+    // The package `x` of the folder studio/y is in the workspace of studio, unless
+    // it has packages of its own.
+    let space = if there("$root/${g.folder}/package.lock") || g.folder.starts_with("tools/") { g.folder.clone() } else { g.folder.split("/")[0].clone() }
+    let words: Vec<str> = ["blood", "build", "--release", "${g.package}.main", "--opt", g.level.clone(), "-o", out]
+    // The ways that the games take, for the compiler: studio/vm/profile_tests.blood.
+    if g.package == "vm" { for w in ["--pgo", "use=vm/vm.profdata"] { words.push(w.clone()) } }
+    let _ = tool(words, "$root/$space", 900)?
+}
+
+priv fn own_space(root: str, g: Goal, held: Vec<Pack>, out: str) needs { std.sys.Process, std.sys.Fs } fails { Stop } {
+    let space = "$root/build/space-${g.package}"
+    if there(space) { clear(space)? }
+    for p in held { copy_tree("$root/${p.folder}", "$space/${p.name}", ["build"])? }
+    write("$space/workspace.blood", "Workspace {\n    members: ${std.json.encode([p.name.clone() for p in held])}\n    toolchain: \"0.0.29\"\n}\n")?
+    let _ = tool(["blood", "build", "--release", "${g.package}.main", "--opt", g.level.clone(), "-o", out.clone()], space, 900)?
+    clear(space)?
+}
+
+// Pictures need pango and libpng: their places on this machine go in a copy of the package.
+priv fn photo(root: str, out: str) needs { std.sys.Process, std.sys.Fs } fails { Stop } {
+    let space = "$root/build/photo-space"
+    if there(space) { clear(space)? }
+    copy_tree("$root/studio/photo", "$space/photo", [])?
+    write("$space/workspace.blood", "Workspace { members: [\"photo\"], toolchain: \"0.0.29\" }\n")?
+    let includes = [w.clone() for w in std.text.split_whitespace(tool(["pkg-config", "--cflags-only-I", "libpng", "pangocairo"], "", 30)?)]
+    let libs = [w[2..w.len()].clone() for w in std.text.split_whitespace(tool(["pkg-config", "--libs-only-l", "libpng", "pangocairo"], "", 30)?)]
+    libs.push("z")
+    let model = read("$space/photo/package.blood.in")?
+    write("$space/photo/package.blood", model.replace("@INCLUDES@", std.json.encode(includes)).replace("@LIBS@", std.json.encode(libs)))?
+    for line in ["check", "lint", "test photo --engine native --release"] { let _ = tool("blood $line".split(" "), space, 300)? }
+    let _ = tool(["blood", "build", "--release", "photo.main", "--opt", "3", "-o", out.clone()], space, 300)?
+    clear(space)?
+}
+
+priv fn clear(dir: str) needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
+}
+
+priv const MODULES: [str; 5] = ["Common", "Ast", "Compiler", "Bytecode", "VM"]
+// The 130 files of Rustudio a00f0eb8: each path, a zero and its SHA-256, in order.
+priv const LUAU_PIN: str = "0cfdc37b7a52c399287f676961fee86ebb4f137813395a478eada3ac5bf1eb6f"
+
+// Until the plays have an engine in Blood, the one in C++ is made here from
+// checked sources. The objects are shared with tools/outils/luau.blood.
+priv fn luau_engine(root: str, from: str, out: str) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Stop } {
+    must(there("$from/LICENSE"), "the sources of Luau are not in $from: tools/cloud-setup.sh puts them there")?
+    let paths: Vec<str> = ["LICENSE", "PATCHES.md"]
+    for m in MODULES { for f in files_under("$from/luau/$m", []) { paths.push("luau/$m/$f") } }
+    paths.sort()
+    let all = std.bytes.Bytes.new()
+    let work = "$root/build/luau-space"
+    if there(work) { clear(work)? }
+    for p in paths {
+        let data = bytes("$from/$p")?
+        all.push_str(p)
+        all.push_byte(0)
+        all.push_bytes(std.crypto.sha256(data))
+        folder(std.path.parent("$work/$p") ?? work)?
+        std.sys.Fs.write("$work/$p", data) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$work/$p: $kind" } }
+    }
+    must(std.enc.hex_str(std.crypto.sha256(all.view_of())) == LUAU_PIN, "the sources of Luau in $from are not those of Rustudio a00f0eb8")?
+    let flags: Vec<str> = ["-O2", "-DNDEBUG", "-std=c++17", "-ffile-prefix-map=.=."]
+    for m in MODULES { flags.push("-Iluau/$m/include") }
+    let key = std.bytes.Bytes.new()
+    key.push_str(tool(["g++", "--version"], "", 30)?)
+    key.push_byte(0)
+    key.push_str(tool(["g++", "-dumpmachine"], "", 30)?)
+    key.push_byte(0)
+    key.push_str(LUAU_PIN)
+    for f in flags { key.push_byte(0); key.push_str(f) }
+    let cache = "$root/build/luau-objects/${std.enc.hex_str(std.crypto.sha256(key.view_of()))}"
+    folder(cache)?
+    flags.push("-ffile-prefix-map=$work=.")
+    let sources = [p.clone() for p in paths]
+    sources.retain(|p| p.ends_with(".cpp"))
+    let objects = ["$cache/${p.replace("/", "-")}.o" for p in sources]
+    let done = std.tasks.for_n_bounded(sources.len(), 3) { i => if there(objects[i]) { "" } else { compile(flags, sources[i], objects[i], work) } }
+    for why in done { must(why.is_empty(), why)? }
+    write("$work/luau.cpp", read("$root/studio/native/luau.cpp")?)?
+    let last: Vec<str> = ["g++"]
+    for f in flags { last.push(f.clone()) }
+    last.push("luau.cpp")
+    for o in objects { last.push(o.clone()) }
+    for w in ["-s", "-o", out.clone()] { last.push(w.clone()) }
+    let _ = tool(last, work, 300)?
+    clear(work)?
+}
+
+priv fn compile(flags: Vec<str>, source: str, object: str, work: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let words: Vec<str> = ["g++"]
+    for f in flags { words.push(f.clone()) }
+    let part = last_word(object)
+    for w in ["-c", source.clone(), "-o", part.clone()] { words.push(w.clone()) }
+    try { let _ = tool(words, work, 600)?; rename("$work/$part", object)?; "" } catch { Stop { why } => why }
+}
+
+/// What `studio proof build NAMES` makes: all, or those whose program or package starts so.
+pub fn wanted_goals(root: str, luau_from: str, names: Vec<str>) -> Vec<Goal> needs { std.sys.Fs } fails { Stop } {
+    let all = goals(packs(root)?)
+    all.push(Goal { program: "bloodstudio-luau", package: "luau", folder: luau_from.clone(), level: "2" })
+    if names.is_empty() { return all }
+    let out = Vec.new<Goal>()
+    for n in names {
+        let found = false
+        for g in all { if g.program == n || g.package == n || g.program == "bloodstudio-$n" { found = true; out.push(Goal { ..g.clone() }) } }
+        must(found, "no program is named $n")?
+    }
+    out
+}
+
+/// Two at a time: the compiler uses several cores by itself.
+pub fn build_all(root: str, all: Vec<Goal>) -> Vec<Built> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    folder("$root/build")?
+    // The packages of the official registry. Without the network, those already there are used.
+    for top in ["studio", "sculta", "art"] { let _ = start(Order { words: ["blood", "pkg", "fetch"], dir: "$root/$top", env: [], seconds: 120 }) }
+    std.tasks.for_n_bounded(all.len(), 2) { i =>
+        let clock = std.time.Timer.start()
+        let b = Built { program: all[i].program.clone(), ok: false, why: "", sha256: "", bytes: 0, milliseconds: 0 }
+        b.why = try { build_one(root, all[i])?; let (sum, size) = settle(root, all[i].program)?; b.sha256 = sum; b.bytes = size; "" } catch { Stop { why } => why }
+        b.ok = b.why.is_empty()
+        b.milliseconds = clock.elapsed_ms()
+        b
+    }
+}

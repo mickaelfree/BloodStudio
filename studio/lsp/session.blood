@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A game that is open: its files as they are being written, which may not be those of the disk.
+namespace lsp
+
+priv fn collect(root: str, inside: str, deep: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if deep > 14 || out.len() > 20000 { return }
+    let names = Vec.new<(str, bool)>()
+    for e in std.sys.Fs.list("$root/$inside") catch { std.sys.IoError { .. } => return } { if !e.name.starts_with(".") { names.push((e.name.clone(), e.kind is .Dir)) } }
+    names.sort_by({ a, b => a.0.cmp(b.0) })
+    for (name, folder) in names {
+        let path = if inside.is_empty() { name.clone() } else { "$inside/$name" }
+        if !folder { out.push(path); continue }
+        // `tests/` holds native Blood, which never goes to Roblox.
+        if !(name is "build" | "node_modules" | "Packages" | "ServerPackages" | "tests") { collect(root, path, deep + 1, mut out) }
+    }
+}
+
+pub fn is_script(path: str) -> bool { path.ends_with(".blood") || path.ends_with(".luau") || path.ends_with(".lua") }
+
+/// What the files of a folder say of its objects: the others are not read.
+priv fn told(path: str) -> bool { path.ends_with(".scene") || path.ends_with(".place") || path.ends_with(".ui") || path == "tree.txt" }
+
+/// The files of a game, as (path, text). A model is only a name here.
+pub fn files_in(root: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let (paths, out) = (Vec.new<str>(), Vec.new<(str, str)>())
+    collect(root, "", 0, mut paths)
+    for path in paths {
+        if !is_script(path) && !told(path) { if path.ends_with(".sculta") { out.push((path.clone(), "")) }; continue }
+        let text = std.sys.Fs.read_text("$root/$path") catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        if text.len() > 1048576 { continue }
+        out.push((path.clone(), text))
+    }
+    out
+}
+
+fn new_file(path: str, src: str) -> File {
+    File {
+        path: path.clone(), src: src.clone(), tree: Tree { nodes: [], root: 0, notes: [], odd: [], blood: path.ends_with(".blood") }, scope: empty_scope(), ready: false
+        inst: 0, other: path.ends_with(".blood") && !convert.is_exact(src) || path.ends_with(".d.lua") || path.ends_with(".d.luau"), types: [], vars: [], backs: Map.new<u64, Step>(), looked: Set.new<u64>()
+    }
+}
+
+fn empty_scope() -> Scope {
+    Scope {
+        vars: [], decl: [], globals: Map.new<str, u64>(), writes: [], fields: Map.new<u64, Vec<u64>>(), returns: Map.new<u64, Vec<u64>>(), calls: Map.new<u64, Vec<u64>>()
+        told: Map.new<u64, Vec<u64>>(), metas: Map.new<u64, u64>(), open: Set.new<u64>(), puts: Map.new<u64, Vec<Src>>(), blind: [], regions: [], said: Map.new<str, Vec<u64>>(), types: Map.new<str, str>(), names: []
+    }
+}
+
+/// A script as `open` would read it, from its text alone: several can be read at once.
+pub fn read_file(path: str, src: str) -> File { let f = new_file(path, src); f.read(); f }
+
+pub fn open(move table: api.Table, move all: Vec<(str, str)>) -> Session { open_read(move table, move all, [], Map.new<str, api.Screen>()) }
+
+/// The same, with the scripts that `read_file` has already read, by their path. One of an
+/// other text is read again when it is needed. `screens`: what `api.read_file` says of each screen.
+pub fn open_read(move table: api.Table, move all: Vec<(str, str)>, move read: Vec<File>, screens: Map<str, api.Screen>) -> Session {
+    let have = Map.new<str, u64>()
+    for i in 0..read.len() { have.insert(read[i].path.clone(), i) }
+    let s = Session {
+        table, files: [], by_path: Map.new<str, u64>(), assets: [], world: World { all: [], by_name: Map.new<str, u64>() }, modules: Map.new<str, u64>()
+        shapes: [], shape_at: Map.new<str, u64>(), makers: .None, stray: .None, asking: NONE
+    }
+    for (path, text) in all {
+        if is_script(path) { s.by_path.insert(path.clone(), s.files.len()); s.files.push(taken(mut read, have.lookup(path), path, text)) } else { s.assets.push((path.clone(), text.clone())) }
+    }
+    s.place_with(screens)
+    s
+}
+
+priv fn taken(mut read: Vec<File>, at: Option<u64>, path: str, text: str) -> File {
+    if at is .Some(i) { if read[i].ready && read[i].src == text { return std.mem.replace(mut read[i], new_file("", "")) } }
+    new_file(path, text)
+}
+
+// The objects, and which script is which.
+fn Session.place(mut s: Session) { s.place_with(Map.new<str, api.Screen>()) }
+fn Session.place_with(mut s: Session, screens: Map<str, api.Screen>) {
+    let all = s.assets.clone()
+    for f in s.files { all.push((f.path.clone(), if f.src.contains("\npub fn main()") { "\npub fn main()" } else { "" })) }
+    s.world = build_world(s.table, all, s.by_path, screens)
+    s.modules = Map.new<str, u64>()
+    for i in 0..s.files.len() {
+        s.files[i].inst = 0
+        let (name, class) = script_name(s.files[i].path)
+        if class == "ModuleScript" { s.modules.insert(name.clone(), if s.modules.contains(name) { NONE } else { i }) }
+    }
+    for i in 0..s.world.all.len() { let f = s.world.all[i].script; if f != NONE { s.files[f].inst = i + 1 } }
+}
+
+// The names that a script gives to the objects that it makes.
+fn Session.made_here(s: Session, f: u64) -> str {
+    let out = ""
+    if s.files[f].ready { for n in s.files[f].scope.names { let node = s.files[f].tree.nodes[n]; for v in s.files[f].tree.nodes[node.kids[1]].kids { out.push("${s.files[f].tree.nodes[v].text}\n") } } }
+    out
+}
+
+fn Session.forget(mut s: Session, f: u64) {
+    if !s.files[f].ready { return }
+    s.files[f].types = Vec.filled<Step>(s.files[f].tree.nodes.len(), .New)
+    s.files[f].vars = Vec.filled<Step>(s.files[f].scope.vars.len(), .New)
+    s.files[f].backs = Map.new<u64, Step>()
+    s.files[f].looked = Set.new<u64>()
+}
+
+/// A file has an other text. What is known of the scripts that do not use it stays.
+pub fn Session.change(mut s: Session, path: str, text: str) {
+    if !is_script(path) {
+        let found = false
+        for i in 0..s.assets.len() { if s.assets[i].0 == path { s.assets[i].1 = text.clone(); found = true } }
+        if !found { s.assets.push((path.clone(), text.clone())) }
+        s.place()
+        for f in 0..s.files.len() { s.forget(f) }
+        return
+    }
+    let f = s.by_path.lookup(path) ?? NONE
+    if f == NONE {
+        s.files.push(new_file(path, text))
+        s.by_path.insert(path.clone(), s.files.len() - 1)
+        s.place()
+        for i in 0..s.files.len() { s.forget(i) }
+        s.makers = .None
+        s.stray = .None
+        return
+    }
+    if s.files[f].src == text { return }
+    let before = s.made_here(f)
+    let main = s.files[f].src.contains("\npub fn main()")
+    let inst = s.files[f].inst
+    s.files[f] = new_file(path, text)
+    s.files[f].inst = inst
+    s.ready(f)
+    if main != text.contains("\npub fn main()") { s.place() }
+    s.stray = .None
+    if before != s.made_here(f) || s.shapes.len() > 200000 {
+        if s.shapes.len() > 200000 { s.shapes = []; s.shape_at = Map.new<str, u64>() }
+        for i in 0..s.files.len() { s.forget(i) }
+        s.makers = .None
+        return
+    }
+    if s.makers.is_some() && s.files[f].src.contains("Instance.new") { s.makers = .None }
+    // Who looked at it, and who looked at them.
+    let (stale, grew) = (Set.new<u64>(), true)
+    stale.insert(f)
+    while grew {
+        grew = false
+        for i in 0..s.files.len() {
+            if stale.contains(i) || !s.files[i].ready { continue }
+            for g in s.files[i].looked.items_view() { if stale.contains(g) { stale.insert(i); grew = true; break } }
+        }
+    }
+    for i in stale.items_view().to_vec() { if i != f { s.forget(i) } }
+}
+
+/// A file that is gone.
+pub fn Session.remove(mut s: Session, path: str) {
+    let kept = [(f.path.clone(), f.src.clone()) for f in s.files if f.path != path]
+    for a in s.assets { if a.0 != path { kept.push(a.clone()) } }
+    if kept.len() == s.files.len() + s.assets.len() { return }
+    s.files = []
+    s.assets = []
+    s.by_path = Map.new<str, u64>()
+    for (p, text) in kept { if is_script(p) { s.by_path.insert(p.clone(), s.files.len()); s.files.push(new_file(p, text)) } else { s.assets.push((p.clone(), text.clone())) } }
+    s.makers = .None
+    s.stray = .None
+    s.place()
+}

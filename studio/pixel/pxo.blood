@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Reads and writes the .pxo files of Pixelorama: versions 1 to 8 of the format.
+// Written from src/Autoload/OpenSave.gd and src/Classes at revision 9328f96e.
+// Copyright (c) 2019-present Orama Interactive and contributors, MIT License.
+namespace pixel
+
+priv fn torn_pxo(why: str) -> BadPixel { BadPixel { reason: "ce .pxo ne se lit pas : $why" } }
+
+priv fn numbers_in(text: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let from = text.find("(") catch { std.NotFound { .. } => return out }
+    let end = text.find(")") catch { std.NotFound { .. } => return out }
+    if end <= from { return out }
+    let inside = text[from + 1..end].clone()
+    for part in inside.split(",") { out.push(std.num.parse_f64(part.trim()) catch { std.Malformed { .. } => return [] }) }
+    out
+}
+priv fn words_of(o: std.json.Value, key: str) -> str { if o.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn amount(o: std.json.Value, key: str, usual: f64) -> f64 { if o.get_view(key) is .Some(x) { x.as_f64() ?? usual } else { usual } }
+priv fn truth(o: std.json.Value, key: str, usual: bool) -> bool { if o.get_view(key) is .Some(x) { x.as_bool() ?? usual } else { usual } }
+priv fn items_of(o: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if o.get_view(key) is .Some(list) { let i = 0u64; while list.at_view(i) is .Some(x) { out.push(x.to_owned()); i += 1 } }
+    out
+}
+priv fn keys_of(o: std.json.Value) -> Vec<str> { let out: Vec<str> = []; if o is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }; out }
+
+// « (r, g, b, a) » from 0 to 1, or six or eight digits.
+priv fn tone_in(text: str) -> Option<Tone> {
+    if text.contains("(") {
+        let n = numbers_in(text)
+        if n.len() != 4 { return .None }
+        return .Some(Tone { r: byte(n[0]), g: byte(n[1]), b: byte(n[2]), a: byte(n[3]) })
+    }
+    tone_of(if text.starts_with("#") { text.clone() } else { "#$text" })
+}
+priv fn noted(o: std.json.Value) -> Note {
+    let t = tone_in(words_of(o, "ui_color"))
+    Note { text: words_of(o, "user_data"), tone: if t is .Some(c) { if c.a == 0 { .None } else { .Some(c) } } else { .None }, more: [] }
+}
+priv fn spot_of(o: std.json.Value, key: str) -> (i64, i64) { let n = numbers_in(words_of(o, key)); if n.len() == 2 { (n[0].round().to_i64(), n[1].round().to_i64()) } else { (0, 0) } }
+
+pub fn is_zip(data: [u8]) -> bool { data.len() > 4 && data[0] == 80 && data[1] == 75 && data[2] == 3 && data[3] == 4 }
+
+pub fn read_pxo(data: [u8]) -> Art fails { BadPixel } {
+    let files = Map.new<str, Vec<u8>>()
+    for f in unzip(data)? { files.insert(f.name.clone(), f.data.clone()) }
+    let raw = files.lookup("data.json") ?? fail torn_pxo("il n'a pas data.json")
+    let d = std.json.decode_value_bytes(raw, 64) catch { _ => fail torn_pxo("data.json est abîmé") }
+    let version = amount(d, "pxo_version", 1.0)
+    if version > 8.0 { fail torn_pxo("il vient d'une version plus neuve du format ($version)") }
+    let (w, h) = (amount(d, "size_x", 0.0), amount(d, "size_y", 0.0))
+    if !(w >= 1.0 && h >= 1.0 && w <= 8192.0 && h <= 8192.0) { fail torn_pxo("de 1 à 8192 pixels de côté") }
+    let a = Art.new(w.to_u64(), h.to_u64())
+    let mode = amount(d, "color_mode", 5.0)
+    a.indexed = mode < 0.0 || version <= 5.0 && (mode == 40.0 || mode == 48.0)
+    if mode >= 0.0 && mode != 5.0 && !a.indexed { fail torn_pxo("des couleurs d'un genre inconnu ($mode)") }
+    a.note.text = words_of(d, "user_data")
+    a.palette_in(d)
+    for (key, what) in [("guides", "des règles"), ("reference_images", "des images de référence"), ("brushes", "des pinceaux"), ("vanishing_points", "des points de fuite")] { if !items_of(d, key).is_empty() { a.lose(what) } }
+    if truth(d, "has_mask", false) { a.lose("le masque du mode carrelage") }
+    for s in items_of(d, "tilesets") { a.tiles_in(s, files)? }
+    let fps = amount(d, "fps", 6.0).max(0.01)
+    // In this format a group comes after what it holds: here it comes before.
+    let layers = items_of(d, "layers")
+    let order: Vec<(u64, u64)> = []
+    inside_of(layers, -1, 0, mut order)
+    if order.len() != layers.len() { fail torn_pxo("ses groupes") }
+    for (n, level) in order {
+        let o: view std.json.Value = layers[n]
+        let what = amount(o, "type", 0.0)
+        if what == 2.0 { a.lose("le calque en 3D ${words_of(o, "name")}"); continue }
+        if what == 4.0 { a.lose("le calque de son ${words_of(o, "name")}"); continue }
+        let l = layer_named(words_of(o, "name"), if what == 1.0 { .Group } else if what == 3.0 { .Tiles } else { .Paint }, level)
+        l.shown = truth(o, "visible", true)
+        l.locked = truth(o, "locked", false)
+        l.clip = truth(o, "clipping_mask", false)
+        l.opacity = byte(amount(o, "opacity", 1.0))
+        l.note = noted(o)
+        let mode = amount(o, "blend_mode", 0.0).to_i64()
+        if version < 4.0 && mode >= 1 { mode += 1 }
+        l.mode = mode_of_pxo(mode)
+        l.apart = l.kind == .Group && mode != -2
+        if !items_of(o, "effects").is_empty() { a.lose("les effets du calque ${l.name}") }
+        if l.kind == .Tiles {
+            l.set = amount(o, "tileset_index", 0.0).to_u64()
+            if l.set >= a.sets.len() { fail torn_pxo("le calque ${l.name} n'a pas de carreaux") }
+            if amount(o, "tile_shape", 0.0) != 0.0 { fail torn_pxo("le calque ${l.name} a des carreaux en losange ou en hexagone : à exporter en image") }
+        }
+        let frames = items_of(d, "frames")
+        for f in 0..frames.len() {
+            let cels = items_of(frames[f], "cels")
+            if n >= cels.len() { fail torn_pxo("une image du calque ${l.name}") }
+            l.cels.push(if l.kind == .Group { .None } else { a.cel_from(cels[n], l, files, "image_data/frames/${f + 1}", n + 1)? })
+        }
+        for s in items_of(o, "link_sets") {
+            let tied: Vec<u64> = []
+            for x in items_of(s, "cels") { if x.as_u64() is .Some(f) { if f < l.cels.len() { tied.push(f) } } }
+            tied.sort()
+            for i in 1u64..most(tied.len(), 1) { if l.cels[tied[i]] is .Some(had) { let cel = had.clone(); cel.same = .Some(tied[0]); cel.px = []; cel.dots = []; cel.squares = []; l.cels[tied[i]] = .Some(move cel) } }
+        }
+        a.layers.push(move l)
+    }
+    for f in items_of(d, "frames") { a.times.push((amount(f, "duration", 1.0) * 1000.0 / fps).round().max(1.0).min(65535.0).to_u64()) }
+    if a.times.is_empty() { fail torn_pxo("il n'a aucune image") }
+    for t in items_of(d, "tags") {
+        let (from, to) = (amount(t, "from", 1.0).to_u64(), amount(t, "to", 1.0).to_u64())
+        if from < 1 || to < from || to > a.times.len() { fail torn_pxo("une étiquette sort des images") }
+        a.tags.push(Tag { name: words_of(t, "name"), from: from - 1, to: to - 1, way: 0, repeat: 0, tone: tone_in(words_of(t, "color")) ?? Tone { r: 255, g: 255, b: 255, a: 255 }, note: Note { text: words_of(t, "user_data"), tone: .None, more: [] } })
+    }
+    a
+}
+
+priv fn inside_of(layers: [std.json.Value], parent: i64, level: u64, mut out: Vec<(u64, u64)>) {
+    if level > 64 { return }
+    for n in 0..layers.len() {
+        if amount(layers[n], "parent", -1.0).to_i64() != parent { continue }
+        out.push((n, level))
+        if amount(layers[n], "type", 0.0) == 1.0 { inside_of(layers, n.to_i64(), level + 1, mut out) }
+    }
+}
+
+priv fn Art.palette_in(mut a: Art, d: std.json.Value) {
+    let name = words_of(d, "project_current_palette_name")
+    // Number 0 is the transparent one; the first colour has number 1.
+    a.palette = [Swatch { name: "", tone: Tone { r: 0, g: 0, b: 0, a: 0 } }]
+    let all = items_of(d, "palettes")
+    if all.len() > 1 { a.lose("${all.len() - 1} autres palettes") }
+    for p in all { for key in keys_of(p) {
+        if key != name && all.len() > 1 { continue }
+        let text = words_of(p, key)
+        let body = std.json.decode_value_bytes(std.bytes.of_str(text), 16) catch { std.json.Bad { .. } => { a.lose("une palette abîmée"); continue } }
+        for c in items_of(body, "colors") {
+            let n = amount(c, "index", 0.0).to_u64() + 1
+            if n > 4096 { continue }
+            if tone_in(words_of(c, "color")) is .Some(t) {
+                while a.palette.len() <= n { a.palette.push(Swatch { name: "", tone: Tone { r: 0, g: 0, b: 0, a: 0 } }) }
+                a.palette[n].tone = t
+            }
+        }
+    } }
+}
+
+priv fn Art.tiles_in(mut a: Art, s: std.json.Value, files: Map<str, Vec<u8>>) fails { BadPixel } {
+    let (w, h) = spot_of(s, "tile_size")
+    let n = amount(s, "tile_amount", 0.0).to_u64()
+    if w < 1 || h < 1 || w > 1024 || h > 1024 || n > 65536 { fail torn_pxo("ses carreaux") }
+    let set = Tile_set { name: words_of(s, "name"), w: w.to_u64(), h: h.to_u64(), count: n, px: [], dots: [], base: 1, flags: 6, note: Note.none(), notes: [] }
+    for i in 0..n {
+        let px = files.lookup("tilesets/${a.sets.len()}/$i") ?? fail torn_pxo("le carreau $i manque")
+        if px.len() != set.w * set.h * 4 { fail torn_pxo("le carreau $i n'a pas la bonne taille") }
+        set.px.push_bytes(px)
+    }
+    // Empty squares use tile 0, which is always empty.
+    if n == 0 { set.count = 1; set.px = Vec.filled<u8>(set.w * set.h * 4, 0) }
+    if a.indexed { set.dots = a.numbers(set.px) }
+    if s.get_view("tile_data") is .Some(all) { for i in 0..n { set.notes.push(Note { text: if all.get_view("$i") is .Some(t) { words_of(t, "user_data") } else { "" }, tone: .None, more: [] }) } }
+    while set.notes.len() > 0 && set.notes[set.notes.len() - 1].is_none() { let _ = set.notes.pop() catch { std.NotFound { .. } => break } }
+    if !items_of(s, "terrain_data").is_empty() { a.lose("les terrains des carreaux ${set.name} : « carreaux auto » les refait") }
+    a.sets.push(move set)
+}
+
+// The number of each pixel in the palette; what is not there gets one.
+priv fn Art.numbers(mut a: Art, px: [u8]) -> Vec<u8> {
+    let known = Map.new<u32, u8>()
+    for n in 0..least(a.palette.len(), 256) { let t = a.palette[n].tone; if t.a > 0 && !known.contains(t.key()) { known.insert(t.key(), n.to_u8()) } }
+    let out = Vec.with_capacity<u8>(px.len() / 4)
+    for i in 0..px.len() / 4 {
+        let t = Tone { r: px[i * 4], g: px[i * 4 + 1], b: px[i * 4 + 2], a: px[i * 4 + 3] }
+        if t.a == 0 { out.push(a.clear); continue }
+        out.push(known.lookup(t.key()) ?? {
+            if a.palette.len() < 256 { a.palette.push(Swatch { name: "", tone: t }); known.insert(t.key(), (a.palette.len() - 1).to_u8()); (a.palette.len() - 1).to_u8() } else {
+                let (best, far) = (0u8, 99.0f64)
+                for n in 0u64..256 { if a.palette[n].tone.a > 0 { let d = a.palette[n].tone.apart(t); if d < far { far = d; best = n.to_u8() } } }
+                known.insert(t.key(), best)
+                best
+            }
+        })
+    }
+    out
+}
+pub fn Tone.key(t: Tone) -> u32 { (t.r.to_u32() << 24) | (t.g.to_u32() << 16) | (t.b.to_u32() << 8) | t.a.to_u32() }
+
+priv fn Art.cel_from(mut a: Art, o: std.json.Value, l: Sheet_layer, files: Map<str, Vec<u8>>, dir: str, number: u64) -> Option<Cel> fails { BadPixel } {
+    let (x, y) = spot_of(o, "offset")
+    let c = Cel { x, y, w: 0, h: 0, px: [], dots: [], squares: [], opacity: byte(amount(o, "opacity", 1.0)), z: amount(o, "z_index", 0.0).to_i64(), same: .None, note: noted(o), extra: [] }
+    if l.kind == .Tiles {
+        let held_cells = o.get_view("cell_data")
+        let places = if held_cells is .Some(cells) { keys_of(cells) } else { Vec.new<str>() }
+        let (low_x, low_y, high_x, high_y) = (0i64, 0i64, -1i64, -1i64)
+        let put: Vec<(i64, i64, Square)> = []
+        for key in places {
+            let at = numbers_in(key)
+            if at.len() != 2 || held_cells is .None { continue }
+            let (i, j) = (at[0].to_i64(), at[1].to_i64())
+            if i.abs() > 4096 || j.abs() > 4096 { fail torn_pxo("une case du calque ${l.name}") }
+            if held_cells is .Some(cells) { if cells.get_view(key) is .Some(q) {
+                let n = amount(q, "index", 0.0).to_u32()
+                if n == 0 { continue }
+                if n.to_u64() >= a.sets[l.set].count { fail torn_pxo("le calque ${l.name} demande le carreau $n") }
+                if put.is_empty() { low_x = i; high_x = i; low_y = j; high_y = j }
+                low_x = std.num.min(low_x, i); high_x = std.num.max(high_x, i); low_y = std.num.min(low_y, j); high_y = std.num.max(high_y, j)
+                put.push((i, j, Square { tile: n, across: truth(q, "flip_h", false), down: truth(q, "flip_v", false), swap: truth(q, "transpose", false) }))
+            } }
+        }
+        if put.is_empty() { return .None }
+        c.w = (high_x - low_x + 1).to_u64()
+        c.h = (high_y - low_y + 1).to_u64()
+        c.x += low_x * a.sets[l.set].w.to_i64()
+        c.y += low_y * a.sets[l.set].h.to_i64()
+        c.squares = Vec.filled<Square>(c.w * c.h, Square { tile: 0, across: false, down: false, swap: false })
+        for (i, j, q) in put { c.squares[(j - low_y).to_u64() * c.w + (i - low_x).to_u64()] = q }
+        return .Some(move c)
+    }
+    let size = spot_of(o, "image_size")
+    c.w = if size.0 > 0 { size.0.to_u64() } else { a.w }
+    c.h = if size.1 > 0 { size.1.to_u64() } else { a.h }
+    let px = files.lookup("$dir/layer_$number") ?? fail torn_pxo("$dir/layer_$number manque")
+    if px.len() != c.w * c.h * 4 { fail torn_pxo("$dir/layer_$number n'a pas la bonne taille") }
+    let drawn = false
+    for i in 0..px.len() / 4 { if px[i * 4 + 3] != 0 { drawn = true; break } }
+    // An empty picture is kept as one transparent pixel: nothing is there.
+    if !drawn { return .None }
+    if a.indexed {
+        if files.get_view("$dir/indices_layer_$number") is .Some(dots) { if dots.len() == c.w * c.h { c.dots = dots.to_owned() } }
+        if c.dots.is_empty() { c.dots = a.numbers(px) }
+    }
+    c.px = move px
+    .Some(move c)
+}
+
+// What Godot writes for a colour and for two numbers.
+priv fn share(n: u8) -> str { "${n.to_f64() / 255.0}" }
+priv fn godot(t: Tone) -> str { "\"(${share(t.r)}, ${share(t.g)}, ${share(t.b)}, ${share(t.a)})\"" }
+priv fn beside(n: Note) -> str { let t = n.tone ?? Tone { r: 0, g: 0, b: 0, a: 0 }; "\"ui_color\":${godot(t)}${if n.text.is_empty() { "" } else { ",\"user_data\":${std.json.encode(n.text)}" }}" }
+
+/// Pixelorama 1.2 opens it. What this format does not know is refused or said.
+pub fn write_pxo(a: Art, mut lost: Vec<str>) -> Vec<u8> {
+    let clears = true
+    for s in a.slices { if clears { lost.push("les tranches (${s.name}…) : Pixelorama n'en a pas"); clears = false } }
+    for t in a.tags { if t.way != 0 || t.repeat != 0 { lost.push("le sens et les répétitions de l'étiquette ${t.name}") } }
+    // The place of each layer in a list where a group comes after what it holds.
+    let order: Vec<u64> = []
+    a.behind(0, a.layers.len(), mut order)
+    let place = Vec.filled<u64>(a.layers.len(), 0)
+    for i in 0..order.len() { place[order[i]] = i }
+    let files: Vec<Packed> = []
+    let layers: Vec<str> = []
+    for n in order {
+        let l: view Sheet_layer = a.layers[n]
+        let parent = -1i64
+        let k = n
+        while k > 0 { k -= 1; if a.layers[k].level < l.level { parent = place[k].to_i64(); break } }
+        let links: Vec<str> = []
+        let tied = Map.new<u64, Vec<u64>>()
+        for f in 0..l.cels.len() { if l.cels.get_view(f) is .Some(had) { if had is .Some(c) { if c.same is .Some(to) { let list = tied.lookup(to) ?? [to]; list.push(f); tied.insert(to, move list) } } } }
+        for to in tied.keys_view() { let all: Vec<str> = []; for f in tied.lookup(to) ?? [] { all.push("$f") }; links.push("{\"cels\":[${std.text.join(all, ",")}],\"hue\":0.33}") }
+        let more = if l.kind == .Tiles { let s: view Tile_set = a.sets[l.set]; ",\"tileset_index\":${l.set},\"place_only_mode\":false,\"tile_size\":\"(${s.w}, ${s.h})\",\"tile_shape\":0,\"tile_layout\":0,\"tile_offset_axis\":0" } else { "" }
+        let mode = if l.kind == .Group && !l.apart { -2i64 } else { l.mode.pxo() }
+        layers.push("{\"name\":${std.json.encode(l.name)},\"visible\":${l.shown && !l.model},\"locked\":${l.locked},\"blend_mode\":$mode,\"clipping_mask\":${l.clip},\"opacity\":${share(l.opacity)},${beside(l.note)},\"parent\":$parent,\"effects\":[],\"new_cels_linked\":false,\"metadata\":{},\"type\":${match l.kind { .Paint => 0u64, .Group => 1, .Tiles => 3 }}$more${if links.is_empty() { "" } else { ",\"link_sets\":[${std.text.join(links, ",")}]" }}}")
+    }
+    let frames: Vec<str> = []
+    for f in 0..a.times.len() {
+        let cels: Vec<str> = []
+        for i in 0..order.len() {
+            let l: view Sheet_layer = a.layers[order[i]]
+            let empty = Cel { x: 0, y: 0, w: 1, h: 1, px: [0, 0, 0, 0], dots: [0], squares: [], opacity: 255, z: 0, same: .None, note: Note.none(), extra: [] }
+            let c = if a.cel(order[i], f) is .Some(had) { had.to_owned() } else { move empty }
+            let text = "{\"opacity\":${share(c.opacity)},\"z_index\":${c.z},${beside(c.note)},\"offset\":\"(${c.x}, ${c.y})\",\"metadata\":{}"
+            if l.kind == .Paint {
+                files.push(Packed { name: "image_data/frames/${f + 1}/layer_${i + 1}", data: c.px.clone() })
+                let dots = Vec.filled<u8>(1, 0)
+                if a.indexed { dots = Vec.new<u8>(); for d in c.dots { dots.push(a.pxo_number(d)) } }
+                files.push(Packed { name: "image_data/frames/${f + 1}/indices_layer_${i + 1}", data: move dots })
+                text.push(",\"image_size\":\"Vector2i(${c.w}, ${c.h})\"")
+            } else if l.kind == .Tiles {
+                let cells: Vec<str> = []
+                for k in 0..c.squares.len() { let q = c.squares[k]; if q.tile > 0 { cells.push("\"(${k % c.w}, ${k / c.w})\":{\"index\":${q.tile},\"flip_h\":${q.across},\"flip_v\":${q.down},\"transpose\":${q.swap}}") } }
+                text.push(",\"image_size\":\"Vector2i(1, 1)\",\"cell_data\":{${std.text.join(cells, ",")}}")
+                files.push(Packed { name: "image_data/frames/${f + 1}/layer_${i + 1}", data: [0, 0, 0, 0] })
+                files.push(Packed { name: "image_data/frames/${f + 1}/indices_layer_${i + 1}", data: [0] })
+            }
+            cels.push("$text}")
+        }
+        // At 100 pictures a second, a length is a number of hundredths.
+        frames.push("{\"cels\":[${std.text.join(cels, ",")}],\"duration\":${a.times[f].to_f64() / 10.0},\"metadata\":{}}")
+    }
+    let sets: Vec<str> = []
+    for i in 0..a.sets.len() {
+        let s: view Tile_set = a.sets[i]
+        let tiles: Vec<str> = []
+        for n in 0..s.count {
+            files.push(Packed { name: "tilesets/$i/$n", data: s.px[n * s.w * s.h * 4..(n + 1) * s.w * s.h * 4].to_vec() })
+            tiles.push("\"$n\":{\"times_used\":0,\"probability\":1.0,\"user_data\":${std.json.encode(if n < s.notes.len() { s.notes[n].text } else { "" })}}")
+        }
+        sets.push("{\"name\":${std.json.encode(s.name)},\"tile_size\":\"(${s.w}, ${s.h})\",\"tile_amount\":${s.count},\"tile_shape\":0,\"tile_data\":{${std.text.join(tiles, ",")}},\"terrain_data\":[]}")
+    }
+    let tags: Vec<str> = []
+    for t in a.tags { tags.push("{\"name\":${std.json.encode(t.name)},\"color\":\"${Tone { r: t.tone.r, g: t.tone.g, b: t.tone.b, a: 255 }.text()[1..7]}ff\",\"from\":${t.from + 1},\"to\":${t.to + 1}${if t.note.text.is_empty() { "" } else { ",\"user_data\":${std.json.encode(t.note.text)}" }}}") }
+    let colors: Vec<str> = []
+    for n in 0..a.palette.len() { if a.palette[n].tone.a > 0 && n != a.clear.to_u64() { colors.push("{\"color\":${godot(a.palette[n].tone)},\"index\":${a.pxo_number(n.to_u8()).to_u64() - 1}}") } }
+    let list = "{\"comment\":\"\",\"colors\":[${std.text.join(colors, ",")}],\"width\":8,\"height\":${(colors.len() + 7) / 8 + 1}}"
+    let about = "{\"pixelorama_version\":\"v1.2.3-stable\",\"pxo_version\":8,\"size_x\":${a.w},\"size_y\":${a.h},\"color_mode\":${if a.indexed { -1i64 } else { 5 }},\"tile_mode_x_basis_x\":${a.w},\"tile_mode_x_basis_y\":0,\"tile_mode_y_basis_x\":0,\"tile_mode_y_basis_y\":${a.h},\"layers\":[${std.text.join(layers, ",")}],\"tags\":[${std.text.join(tags, ",")}],\"guides\":[],\"frames\":[${std.text.join(frames, ",")}],\"current_frame\":0,\"current_layer\":0,\"brushes\":[],\"palettes\":[{\"Palette\":${std.json.encode(list)}}],\"project_current_palette_name\":\"Palette\",\"reference_images\":[],\"tilesets\":[${std.text.join(sets, ",")}],\"vanishing_points\":[],\"fps\":100.0,\"user_data\":${std.json.encode(a.note.text)},\"metadata\":{}}"
+    let all: Vec<Packed> = [Packed { name: "data.json", data: std.bytes.of_str(about) }, Packed { name: "mimetype", data: std.bytes.of_str("application/x-pixelorama") }, Packed { name: "preview.png", data: png(a.shot(0, [])) }]
+    for f in files { all.push(f.clone()) }
+    zip(all)
+}
+
+// 0 is transparent there; here any number can be.
+priv fn Art.pxo_number(a: Art, d: u8) -> u8 { if d == a.clear { 0 } else if d < a.clear { d + 1 } else { d } }
+
+priv fn Art.behind(a: Art, from: u64, to: u64, mut out: Vec<u64>) {
+    let n = from
+    while n < to { let end = a.after(n); if a.layers[n].kind == .Group { a.behind(n + 1, end, mut out) }; out.push(n); n = end }
+}

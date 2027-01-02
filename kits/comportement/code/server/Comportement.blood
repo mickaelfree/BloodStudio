@@ -1,0 +1,1086 @@
+//! luau
+// Kit comportement: what a body does, from a few lines of text. Its life, its steps, its way
+// around the walls and its blows belong to the kit ennemis: here one only decides.
+//
+//   let Comportement = require(game.GetService("ServerScriptService").Comportement)
+//   Comportement.spawn("garde", place)       a new body at this Vector3; nil: no such conduct
+//   Comportement.take(enemy, "garde")        an enemy that is already there; false: it cannot
+//   Comportement.leave(enemy)                back to the kit ennemis
+//   Comportement.noise(place, 40)            heard by who listens, up to 40 studs
+//   Comportement.know(enemy, "alerte", 10)   its memory, for 10 seconds; nothing: for ever
+//   Comportement.knows(enemy, "alerte")
+//   Comportement.condition("riche", { enemy, player, value => return true })
+//                                            a word for `si riche 100 :`; called very often, and
+//                                            must neither wait nor change anything
+//   Comportement.action("danser", { enemy, player, value, first => return true })
+//                                            a word for `danser`: true it is done, false it
+//                                            cannot, nil not yet; first: it begins now
+//   Comportement.on_work({ enemy, place => … })        `travailler` is over
+//   Comportement.on_carry({ enemy, thing, place => … })  carried to this place, or nil: dropped
+//   Comportement.why(enemy)                  what it does, and why not what comes before
+//   Comportement.trace({ enemy, line => … })   each change of line, from now on; nil: no more
+//   Comportement.lines("garde")              the tree that was read
+//
+// Words of a game are to be given before the first body comes, at the start of a script.
+namespace comportement
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let CollectionService = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.ComportementSettings)
+    let Texte = require(ReplicatedStorage.ComportementTexte)
+    let Kinds = require(ReplicatedStorage.EnnemisSettings).Kinds
+    let Ennemis = require(script.Parent.Ennemis)
+
+    let Comportement = Table {}
+    // Name → its tree; `Run` is the work of its root.
+    let trees = Table {}
+    // Model → its state, and the same states in order.
+    let (bodies, crowd) = (Table {}, Table {})
+    let groups = Table {}
+    let (works, carries) = (Table {}, Table {})
+    let tracer = ()
+    // Name → its lines that a body did.
+    let taken = Table {}
+    let number = 0
+    // Words of the game.
+    let (own_conditions, own_actions) = (Table {}, Table {})
+
+    fn clock() {
+        return os.clock()
+    }
+
+    fn flat(way) {
+        return Vector3.new(way.X, 0, way.Z)
+    }
+
+    // What the bodies can know ---------------------------------------------------------------
+
+    // Living players, read ten times a second: where, and how fast.
+    let (people, last_read) = (Table {}, 0)
+    // Name → where it is, since then.
+    let marks = Table {}
+    let noises = Table {}
+    let solid = RaycastParams.new()
+    solid.FilterType = Enum.RaycastFilterType.Exclude
+    solid.RespectCanCollide = true
+    solid.IgnoreWater = true
+
+    fn look_around(now) {
+        let old = Table {}
+        for (_, one) in people { old[one.player] = one }
+        people = Table {}
+        marks = Table {}
+        let hidden = [workspace.FindFirstChild("EnnemisVivants")]
+        for (_, player) in Players.GetPlayers() {
+            let body = player.Character
+            if body { table.insert(hidden, body) }
+            let (human, root) = (body && body.FindFirstChildOfClass("Humanoid"), body && body.FindFirstChild("HumanoidRootPart"))
+            if !human || !root || human.Health <= 0 { continue }
+            let (before, at) = (old[player], root.Position)
+            let fast = if before && now > last_read { flat(at - before.at).Magnitude / (now - last_read) } else { 0 }
+            table.insert(people, Table { player: player, at: at, root: root, fast: fast })
+        }
+        last_read = now
+        solid.FilterDescendantsInstances = hidden
+        while noises[1] && noises[1].over < now { table.remove(noises, 1) }
+    }
+
+    // A block or a model. The folder of a map may have the same name: it is not one.
+    fn thing_named(name) {
+        fn fits(item) { return item.IsA("BasePart") || item.IsA("Model") }
+        let found = workspace.FindFirstChild(name, true)
+        if !found || fits(found) { return found }
+        for (_, item) in workspace.GetDescendants() { if item.Name == name && fits(item) { return item } }
+        return ()
+    }
+
+    // A block of the map: Lieu_Pont, which is hidden, or Pont.
+    let (spots, missing) = (Table {}, Table {})
+    fn spot(name) {
+        let found = spots[name]
+        if found && found.Parent { return found }
+        let now = clock()
+        if missing[name] && now < missing[name] { return () }
+        found = thing_named("Lieu_${name}") || thing_named(name)
+        if found { spots[name] = found; return found }
+        if !missing[name] { warn("Comportement: no block of the map is called ${name} or Lieu_${name}") }
+        missing[name] = now + 5
+        return ()
+    }
+
+    // A place to stand on it, as the middle of a player. Read again at each look around: it
+    // may move.
+    fn place_of(name) {
+        let at = marks[name]
+        if at { return at }
+        let block = spot(name)
+        if !block { return () }
+        at = if block.IsA("Model") { block.GetPivot().Position } else { block.Position + Vector3.new(0, block.Size.Y / 2 + 2.5, 0) }
+        marks[name] = at
+        return at
+    }
+
+    // The player that counts for this body: the nearest one, and it does not change its mind
+    // for a stud. Found once for each decision.
+    fn nearest(s) {
+        if s.sought == s.tick { return s.who }
+        s.sought = s.tick
+        let (at, tree, mine) = (s.root.Position, s.tree, s.player)
+        let keep = tree.Keep && place_of(tree.Keep)
+        let (found, best, real) = ((), math.huge, math.huge)
+        for (_, one) in people {
+            let long = (one.at - at).Magnitude
+            let rank = if mine == one.player { long * 0.8 } else { long }
+            if rank < best && (!keep || flat(one.at - keep).Magnitude <= tree.Far) && (tree.Calm || Ennemis.allows(one.player, s.model)) { found = one; best = rank; real = long }
+        }
+        s.who = found
+        s.far = real
+        s.player = found && found.player
+        return found
+    }
+
+    // In front of it and no wall between them; three times a second is enough.
+    fn sees(s, far) {
+        let one = nearest(s)
+        if !one || s.far > far { return false }
+        let now = clock()
+        if now >= s.looked {
+            s.looked = now + 0.3
+            let (at, way) = (s.root.Position, one.at - s.root.Position)
+            // What it already saw may turn around it. Very near, it is felt.
+            let front = s.seen || s.far < 6 || flat(way).Unit.Dot(s.root.CFrame.LookVector) > 0.35
+            s.seen = front && !workspace.Raycast(at, way, solid)
+        }
+        if s.seen { s.trail = one.at }
+        return s.seen
+    }
+
+    fn hears(s, far) {
+        let one = nearest(s)
+        if one && one.fast > 4 && s.far <= far { s.trail = one.at; return true }
+        for (_, noise) in noises {
+            if (noise.at - s.root.Position).Magnitude <= math.min(far, noise.far) { s.trail = noise.at; return true }
+        }
+        return false
+    }
+
+    fn memory(s, shared) {
+        return if shared { s.group.memory } else { s.memory }
+    }
+
+    fn known(s, word, shared) {
+        let over = memory(s, shared)[word]
+        return over != () && clock() < over
+    }
+
+    fn mate(s) {
+        let (found, best) = ((), math.huge)
+        for (_, other) in s.group.bodies {
+            let far = (other.root.Position - s.root.Position).Magnitude
+            if other != s && far < best { found = other; best = far }
+        }
+        return (found, best)
+    }
+
+    // The one that was near is probably still there: without it, eight others are asked at each
+    // decision. A pack of fifty is known after seven.
+    fn beside(s, far) {
+        let (at, friend, all) = (s.root.Position, s.friend, s.group.bodies)
+        if friend && bodies[friend.model] && (friend.root.Position - at).Magnitude <= far { return true }
+        let many = luau.len(all)
+        for _ in 1..=math.min(many, 8) {
+            s.asked = s.asked % many + 1
+            let other = all[s.asked]
+            if other != s && (other.root.Position - at).Magnitude <= far { s.friend = other; return true }
+        }
+        return false
+    }
+
+    // The nearest call of another one that reaches it: those who call at the same moment hear
+    // each other. A group keeps its last four.
+    fn called(s) {
+        let (found, best, now) = ((), math.huge, clock())
+        for (_, call) in s.group.calls {
+            if call.who == s || now >= call.over { continue }
+            let far = (call.at - s.root.Position).Magnitude
+            if far <= call.far && far < best { found = call; best = far }
+        }
+        return found
+    }
+
+    fn hush(s) {
+        let calls = s.group.calls
+        for i in luau.range(luau.len(calls), 1, -1) { if calls[i].who == s { table.remove(calls, i) } }
+    }
+
+    fn round(value) {
+        return math.floor(value * 10 + 0.5) / 10
+    }
+
+    // A word → whether it is true for this body, and what was found, for `why`.
+    let checks = Table {
+        joueur: { s, ask => return nearest(s) != () && (s.far > ask.Args[1]) == (ask.More == true) },
+        voit: { s, ask => return sees(s, ask.Args[1] || 30) },
+        entend: { s, ask => return hears(s, ask.Args[1] || 15) },
+        vie: { s, ask =>
+            let part = s.human.Health / s.human.MaxHealth * 100
+            return if ask.More { part > ask.Args[2] } else { part < ask.Args[2] }
+        },
+        touche: { s => return clock() - s.hurt < 3 },
+        appele: { s => return called(s) != () },
+        lieu: { s, ask =>
+            let place = place_of(ask.Args[2])
+            return place != () && (flat(place - s.root.Position).Magnitude > ask.Args[1]) == (ask.More == true)
+        },
+        porte: { s, ask => return s.holds != () && (!ask.Args[1] || s.holds.Name == ask.Args[1]) },
+        sait: { s, ask => return known(s, ask.Args[1], ask.Group) },
+        ami: { s, ask => return beside(s, ask.Args[1]) },
+    }
+    let founds = Table {
+        joueur: { s => return if nearest(s) { "le plus près est à ${round(s.far)}" } else { "aucun joueur qui compte" } },
+        voit: { s, ask =>
+            if !nearest(s) { return "aucun joueur qui compte" }
+            if s.far > (ask.Args[1] || 30) { return "le plus près est à ${round(s.far)}" }
+            return if workspace.Raycast(s.root.Position, s.who.at - s.root.Position, solid) { "un mur est entre eux" } else if s.seen { "il le voit" } else { "il regarde ailleurs" }
+        },
+        entend: { s => return if nearest(s) { "le plus près est à ${round(s.far)}, à ${round(s.who.fast)} studs par seconde" } else { "aucun joueur qui compte" } },
+        vie: { s => return "${round(s.human.Health / s.human.MaxHealth * 100)} %" },
+        touche: { s => return if s.hurt > 0 { "il y a ${round(clock() - s.hurt)} s" } else { "jamais" } },
+        appele: { s => let call = called(s); return if call { "par ${call.who.model.Name}" } else { "aucun appel d'un autre" } },
+        lieu: { s, ask => let place = place_of(ask.Args[2]); return if place { "il est à ${round(flat(place - s.root.Position).Magnitude)}" } else { "ce lieu n'est pas dans la carte" } },
+        porte: { s => return if s.holds { "porte ${s.holds.Name}" } else { "ne porte rien" } },
+        sait: { s, ask => return if known(s, ask.Args[1], ask.Group) { "retenu" } else { "pas retenu" } },
+        ami: { s => let (one, far) = mate(s); return if one { "${one.model.Name} est à ${round(far)}" } else { "seul dans son groupe" } },
+    }
+
+    // What the bodies can do ------------------------------------------------------------------
+
+    // Each work is a function (s, now, mine, act, first): true it is done, false it cannot,
+    // nil not yet. `mine` is its own Table, new each time it begins.
+
+    // Walks there. It gives up when it does not come nearer for eight seconds.
+    fn go(s, place, mine, pace, near) {
+        let way = place - s.root.Position
+        let long = flat(way).Magnitude
+        // Another floor is not there yet.
+        if long <= near && math.abs(way.Y) < 6 { return true }
+        let now = clock()
+        if !mine.best || long < mine.best - 1 { mine.best = long; mine.since = now }
+        if now - mine.since > 8 { s.cannot = "n'approche plus"; return false }
+        s.goal = place
+        s.pace = pace
+        // Those who go to the same place share the same search, if the kit ennemis takes it.
+        s.way = ()
+        return ()
+    }
+
+    fn go_to(s, name, mine, pace, near) {
+        let place = place_of(name)
+        if !place { s.cannot = "${name} n'est pas dans la carte"; return false }
+        let there = go(s, place, mine, pace, near)
+        s.way = name
+        return there
+    }
+
+    // Turns where it stands. Nothing is sent to the players while it already looks there.
+    fn face(s, place) {
+        let way = flat(place - s.root.Position)
+        if way.Magnitude < 0.5 || way.Unit.Dot(s.root.CFrame.LookVector) > 0.98 { return }
+        s.root.CFrame = CFrame.lookAt(s.root.Position, s.root.Position + way)
+    }
+
+    // Who it goes after: the one it sees, hears or feels, else the one of the last call.
+    fn prey(s) {
+        let one = nearest(s)
+        let call = (!one || s.far > 30) && called(s)
+        if call && call.player {
+            for (_, other) in people { if other.player == call.player { return other } }
+        }
+        if !one { s.cannot = "aucun joueur qui compte" }
+        return one
+    }
+
+    // Four or five steps away from a wall, on the side that is free.
+    let turns = [0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4]
+
+    // Name → what was put there, in rows of three, then higher.
+    let stores = Table {}
+    fn shelf_of(name, thing) {
+        let (at, size) = (place_of(name), thing.Size)
+        let store = stores[name]
+        if !store {
+            let ground = workspace.Raycast(at, Vector3.new(0, -12, 0), solid)
+            store = Table { low: if ground { ground.Position.Y } else { at.Y - 3 }, list: Table {} }
+            stores[name] = store
+        }
+        let rank = 0
+        while store.list[rank] && store.list[rank].Parent && store.list[rank].GetAttribute("Pose") == name { rank += 1 }
+        store.list[rank] = thing
+        let (row, high) = (luau.idiv(rank, 3) % 3, luau.idiv(rank, 9))
+        return Vector3.new(at.X + (rank % 3 - 1) * size.X * 1.1, store.low + size.Y * (high + 0.5), at.Z + (row - 1) * size.Z * 1.1)
+    }
+
+    fn let_go(s, place, name) {
+        let thing = s.holds
+        s.holds = ()
+        if !thing { return }
+        thing.RemoveTag("ComportementPorte")
+        thing.SetAttribute("Pose", name)
+        if thing.Parent {
+            thing.CFrame = CFrame.new(place)
+            thing.CanCollide = s.stiff
+            thing.Parent = s.shelf
+        }
+        for (_, f) in carries { task.spawn(f, s.model, thing, name) }
+    }
+
+    fn free(thing) {
+        return thing.IsA("BasePart") && !thing.HasTag("ComportementPorte")
+    }
+
+    // Name → the blocks that can be carried, read again each second when they are asked.
+    let things = Table {}
+    fn things_of(name, now) {
+        let known_ones = things[name]
+        if !known_ones || now > known_ones.over {
+            known_ones = Table { over: now + 1, list: Table {} }
+            things[name] = known_ones
+            for (_, one) in workspace.GetDescendants() { if one.Name == name && free(one) { table.insert(known_ones.list, one) } }
+        }
+        return known_ones.list
+    }
+
+    // Player → the attack that the kit attaques throws for this body.
+    fn throw(s, attack) {
+        let kit = script.Parent.FindFirstChild("Attaques")
+        if !kit { s.cannot = "il faut le kit attaques"; return false }
+        let one = prey(s)
+        if !one { return false }
+        let about = require(ReplicatedStorage.AttaquesSettings).Attacks[attack]
+        if !about { s.cannot = "l'attaque ${attack} n'existe pas"; return false }
+        if s.far > about.Range { s.cannot = "${attack} va à ${about.Range} studs"; return false }
+        face(s, one.at)
+        s.caster = s.caster || Table { Character: s.model, Name: s.model.Name, UserId: 0, Parent: Players }
+        if !(require(kit).launch)(s.caster, attack, one.at) { s.cannot = "une attaque est déjà partie"; return false }
+        return true
+    }
+
+    let does = Table {
+        suivre: { s, now, mine, act =>
+            let one = prey(s)
+            if !one { return false }
+            s.trail = one.at
+            if flat(one.at - s.root.Position).Magnitude <= (act.Args[1] || 6) && math.abs(one.at.Y - s.root.Position.Y) < 6 { face(s, one.at) } else { s.goal = one.at; s.pace = 1; s.way = one.player }
+            return ()
+        },
+        fuir: { s, now, mine, act =>
+            let far = act.Args[1]
+            if typeof(far) == "string" { return go_to(s, far, mine, 1.25, 3) }
+            let one = nearest(s)
+            if !one || s.far >= (far || 40) { return true }
+            if !mine.to || now >= mine.again {
+                mine.again = now + 1
+                let at = s.root.Position
+                let way = flat(at - one.at)
+                way = if way.Magnitude > 0.1 { way.Unit } else { s.root.CFrame.LookVector }
+                mine.to = at + way * 12
+                for (_, angle) in turns {
+                    let side = CFrame.Angles(0, angle, 0).VectorToWorldSpace(way) * 12
+                    // A hole is not a way out.
+                    if !workspace.Raycast(at, side, solid) && workspace.Raycast(at + side, Vector3.new(0, -12, 0), solid) { mine.to = at + side; break }
+                }
+            }
+            s.goal = mine.to
+            s.pace = 1.25
+            return ()
+        },
+        patrouiller: { s, now, mine, act =>
+            // Where it was is kept when something else takes it away.
+            let rank = s.rounds[act.Id] || 1
+            if mine.until && now < mine.until { return () }
+            if mine.until { mine.until = (); rank = rank % luau.len(act.Args) + 1; s.rounds[act.Id] = rank }
+            let done = go_to(s, tostring(act.Args[rank]), mine, 0.6, 2)
+            if done != () {
+                mine.best = ()
+                mine.until = now + (if done { 1 } else { 0.2 })
+                // No place at all is a mistake; one of them is only passed.
+                if !done && luau.len(act.Args) == 1 { return false }
+            }
+            return ()
+        },
+        // To one place, then a pause: then another line may have its turn.
+        flaner: { s, now, mine, act =>
+            if mine.until && now < mine.until { return () }
+            if mine.there { return true }
+            if !mine.to {
+                let (angle, far) = (s.luck.NextNumber() * math.pi * 2, math.sqrt(s.luck.NextNumber()) * (act.Args[1] || 15))
+                mine.to = (s.tree.Keep && place_of(s.tree.Keep) || s.home) + Vector3.new(math.cos(angle) * far, 0, math.sin(angle) * far)
+                // A wall, or nothing under its feet: it does not go there.
+                let way = mine.to - s.root.Position
+                if workspace.Raycast(s.root.Position, way, solid) || !workspace.Raycast(mine.to, Vector3.new(0, -12, 0), solid) { mine.to = (); mine.until = now + 0.4; return () }
+            }
+            if go(s, mine.to, mine, 0.5, 1.5) != () { mine.there = true; mine.until = now + 1 + s.luck.NextNumber() * 2 }
+            return ()
+        },
+        aller: { s, now, mine, act => return go_to(s, tostring(act.Args[1]), mine, 1, 2) },
+        attendre: { s, now, mine, act =>
+            let (least, most) = (act.Args[1], act.Args[2])
+            if !least { return () }
+            if !mine.until { mine.until = now + least + (if most { s.luck.NextNumber() * (most - least) } else { 0 }) }
+            return if now >= mine.until { true } else { () }
+        },
+        regarder: { s, now, mine, act =>
+            let one = prey(s)
+            if !one { return false }
+            face(s, one.at)
+            mine.until = mine.until || now + (act.Args[1] || 1)
+            return if now >= mine.until { true } else { () }
+        },
+        // A place that the player does not see: eight sides, two at each decision.
+        cacher: { s, now, mine, act =>
+            let one = nearest(s)
+            if !one { return true }
+            if mine.to {
+                let there = go(s, mine.to, mine, 1.25, 1.5)
+                if there == () { return () }
+                if there { mine.until = mine.until || now + (act.Args[1] || 3) }
+                if there && now < mine.until && workspace.Raycast(one.at, s.root.Position - one.at, solid) { return () }
+                if there && now >= mine.until { return true }
+                mine.to = (); mine.until = (); mine.rank = 0; mine.best = ()
+            }
+            let at = s.root.Position
+            for _ in 1..=2 {
+                let rank = mine.rank || 0
+                if rank >= 24 { s.cannot = "aucun endroit caché à 24 studs"; return false }
+                mine.rank = rank + 1
+                let (angle, far) = (rank % 8 * math.pi / 4, 8 + math.floor(rank / 8) * 8)
+                let to = at + Vector3.new(math.cos(angle) * far, 0, math.sin(angle) * far)
+                if workspace.Raycast(one.at, to - one.at, solid) && workspace.Raycast(to, Vector3.new(0, -6, 0), solid) { mine.to = to; break }
+            }
+            return ()
+        },
+        appeler: { s, now, mine, act =>
+            let one = nearest(s)
+            hush(s)
+            if luau.len(s.group.calls) > 3 { table.remove(s.group.calls, 1) }
+            table.insert(s.group.calls, Table { who: s, player: one && one.player, at: s.root.Position, far: act.Args[1] || 40, over: now + 10 })
+            return true
+        },
+        // The kit ennemis chases and strikes as it always does.
+        attaquer: { s, now, mine, act =>
+            if act.Args[1] { return throw(s, act.Args[1]) }
+            if !nearest(s) { s.cannot = "aucun joueur qui compte"; return false }
+            s.fight = true
+            return ()
+        },
+        prendre: { s, now, mine, act =>
+            if s.holds { return true }
+            let (name, shelf) = (act.Args[1], act.Args[2])
+            if !mine.thing || mine.thing.Name != name || !free(mine.thing) {
+                let (at, best) = (s.root.Position, math.huge)
+                mine.thing = ()
+                for (_, one) in things_of(name, now) {
+                    let far = (one.Position - at).Magnitude
+                    if far < best && free(one) && one.GetAttribute("Pose") == shelf { mine.thing = one; best = far }
+                }
+                if !mine.thing { s.cannot = "aucun ${name} à prendre"; return false }
+            }
+            let thing = mine.thing
+            let there = go(s, Vector3.new(thing.Position.X, s.root.Position.Y, thing.Position.Z), mine, 1, 2 + thing.Size.Magnitude / 3)
+            if !there { return there }
+            s.holds = thing
+            s.stiff = thing.CanCollide
+            s.shelf = thing.Parent
+            thing.Anchored = true
+            thing.CanCollide = false
+            // In the body it is no wall for anybody, and the screens draw it over its head.
+            thing.Parent = s.model
+            thing.AddTag("ComportementPorte")
+            return true
+        },
+        poser: { s, now, mine, act =>
+            let (thing, name) = (s.holds, act.Args[1])
+            if !thing { s.cannot = "ne porte rien"; return false }
+            if name {
+                // Up to the side of the heap.
+                let there = go_to(s, name, mine, 1, 3 + math.max(thing.Size.X, thing.Size.Z) * 1.7)
+                if !there { return there }
+                let_go(s, shelf_of(name, thing), name)
+                return true
+            }
+            let root = s.root
+            let_go(s, root.Position + Vector3.new(0, (thing.Size.Y - root.Size.Y) / 2, 0), ())
+            return true
+        },
+        dire: { s, now, mine, act =>
+            let key = tostring(act.Args[1])
+            // Between quotes it is shown as it is written.
+            let words = typeof(Settings.Words) == "table" && Settings.Words[key] || key
+            s.model.SetAttribute("Dit", words)
+            s.silent = now + 2 + utf8.len(words) * 0.05
+            return true
+        },
+        travailler: { s, now, mine, act =>
+            let (name, long) = (act.Args[1], act.Args[2])
+            if !mine.until {
+                let there = go_to(s, tostring(name), mine, 1, 3)
+                if !there { return there }
+                mine.until = now + long
+            }
+            let place = place_of(name)
+            if place { face(s, place) }
+            if now < mine.until { return () }
+            for (_, f) in works { task.spawn(f, s.model, name) }
+            return true
+        },
+        retenir: { s, now, mine, act => memory(s, act.Shared)[act.Args[1]] = now + (act.Args[2] || math.huge); return true },
+        oublier: { s, now, mine, act => memory(s, act.Shared)[act.Args[1]] = (); return true },
+        chercher: { s, now, mine =>
+            if !s.trail { s.cannot = "aucune trace"; return false }
+            mine.to = mine.to || s.trail
+            let there = go(s, mine.to, mine, 0.9, 3)
+            if there != () { s.trail = () }
+            return there
+        },
+        // All its life in ten seconds.
+        soigner: { s, now, mine, act =>
+            let most = s.human.MaxHealth * (act.Args[1] || 100) / 100
+            let more = (now - (mine.last || now)) * s.human.MaxHealth / 10
+            mine.last = now
+            if s.human.Health < most && more > 0 { s.human.Health = math.min(s.human.Health + more, most) }
+            return if s.human.Health >= most - 0.01 { true } else { () }
+        },
+    }
+
+    // From the tree to the work ----------------------------------------------------------------
+
+    // A word of the game that stops with an error is false; the others go on. Said once.
+    let broken = Table {}
+    fn safe(word, f, model, player, value, first) {
+        let (fine, answer) = pcall(f, model, player, value, first)
+        if fine { return answer }
+        if !broken[word] { broken[word] = true; warn("Comportement: the word ${word} of the game stopped: ${answer}") }
+        return false
+    }
+
+    // What a node keeps while it works. Left for one decision, it begins again: nothing has to
+    // be told to what is interrupted.
+    fn own(s, node) {
+        let mine = s.kept[node.Id]
+        let first = !mine || mine.tick != s.tick - 1
+        if first { mine = Table {}; s.kept[node.Id] = mine }
+        mine.tick = s.tick
+        return (mine, first)
+    }
+
+    let (build, make) = ((), ())
+
+    fn builds(node) {
+        let out = Table {}
+        for (_, kid) in node.Kids { table.insert(out, build(kid)) }
+        return out
+    }
+
+    // One function for all the conditions of a line. Most lines have one.
+    fn judge(tests) {
+        let first = tests[1]
+        if luau.len(tests) == 1 && luau.len(first) == 1 {
+            let ask = first[1]
+            let (run, no) = (ask.Run, ask.Not)
+            return { s => return run(s, ask) != no }
+        }
+        return { s =>
+            for (_, all) in tests {
+                let good = true
+                for (_, ask) in all { if (ask.Run)(s, ask) == ask.Not { good = false; break } }
+                if good { return true }
+            }
+            return false
+        }
+    }
+
+    let builders = Table {
+        choice: { node =>
+            let kids = builds(node)
+            return { s, now =>
+                for (_, run) in kids {
+                    let done = run(s, now)
+                    if done != false { return done }
+                }
+                return false
+            }
+        },
+        random: { node =>
+            let (kids, total) = (builds(node), 0)
+            for (_, share) in node.Shares { total += share }
+            return { s, now =>
+                let (mine, first) = own(s, node)
+                if first {
+                    let pick = s.luck.NextNumber() * total
+                    mine.kid = 1
+                    for (i, share) in node.Shares { pick -= share; if pick < 0 { mine.kid = i; break } }
+                }
+                let done = (kids[mine.kid])(s, now)
+                if done != () { s.kept[node.Id] = () }
+                return done
+            }
+        },
+        branch: { node =>
+            let run = build(node.Kid)
+            let (tests, rest, most, times, firm, id) = (node.Tests, node.Rest, node.Most, node.Times, node.Firm, node.Id)
+            let free_way = luau.len(tests) == 0
+            let good = !free_way && judge(tests)
+            // Most lines have a condition and nothing else.
+            if !rest && !most && !times && !firm {
+                if free_way { return run }
+                return { s, now =>
+                    if !good(s) { return false }
+                    return run(s, now)
+                }
+            }
+            return { s, now =>
+                let mine = s.kept[id]
+                let going = mine && mine.tick == s.tick - 1
+                if !going && rest && now < (s.rests[id] || 0) { return false }
+                if !(going && firm) && good && !good(s) { return false }
+                if !going { mine = Table { begin: now, count: 0 }; s.kept[id] = mine }
+                if most && now - mine.begin > most { s.failed[id] = "le temps est passé"; s.failed_at[id] = s.tick; s.kept[id] = (); return false }
+                mine.tick = s.tick
+                let done = run(s, now)
+                if rest && done != false { s.rests[id] = now + rest }
+                if done == true && times {
+                    mine.count += 1
+                    if mine.count < times { return () }
+                }
+                if done != () { s.kept[id] = () }
+                return done
+            }
+        },
+        row: { node =>
+            let (kids, id) = (builds(node), node.Id)
+            return { s, now =>
+                let (mine, first) = own(s, node)
+                if first { mine.at = 1 }
+                while true {
+                    let done = (kids[mine.at])(s, now)
+                    if done == () { return () }
+                    if !done { s.kept[id] = (); return false }
+                    mine.at += 1
+                    if !kids[mine.at] { s.kept[id] = (); return true }
+                }
+            }
+        },
+        both: { node =>
+            let (kids, id) = (builds(node), node.Id)
+            return { s, now =>
+                let (mine, first) = own(s, node)
+                let all = true
+                for (i, run) in kids {
+                    if mine[i] { continue }
+                    let done = run(s, now)
+                    if done == false { s.kept[id] = (); return false }
+                    if done { mine[i] = true } else { all = false }
+                }
+                if all { s.kept[id] = (); return true }
+                return ()
+            }
+        },
+        act: { node =>
+            let (work, id) = (does[node.Do], node.Id)
+            if node.Do == "faire" {
+                return make(trees[node.Args[1]])
+            }
+            let f = own_actions[node.Do]
+            if f { work = { s, now, mine, act, first => let one = nearest(s); return safe(node.Do, f, s.model, one && one.player, act.Args[1], first) } }
+            return { s, now =>
+                let (mine, first) = own(s, node)
+                let done = work(s, now, mine, node, first)
+                if done != () { s.kept[id] = () }
+                // Said by the one that lasts, or by the last one that was done.
+                if done != false { s.doing = node } else { s.failed[id] = s.cannot || "ne peut pas"; s.failed_at[id] = s.tick; s.cannot = () }
+                return done
+            }
+        },
+    }
+    build = { node => return (builders[node.Kind])(node) }
+
+    // The work of a conduct, made when the first body needs it. nil: it has a mistake.
+    make = { tree =>
+        if tree.Run || luau.len(tree.Mistakes) > 0 { return tree.Run }
+        for (_, node) in tree.Nodes {
+            for (_, all) in node.Tests || Table {} {
+                for (_, ask) in all {
+                    let f = own_conditions[ask.Do]
+                    ask.Run = if f { { s, ask => let one = nearest(s); return safe(ask.Do, f, s.model, one && one.player, ask.Args[1]) == true } } else { checks[ask.Do] }
+                }
+            }
+        }
+        tree.Run = build(tree.Root)
+        return tree.Run
+    }
+
+    // The conducts of the settings ------------------------------------------------------------
+
+    fn complain(name, line, why) {
+        warn("ComportementSettings: ${name}, ligne ${line} : ${why}")
+    }
+
+    // `faire` in a circle would never end.
+    fn circle(name, passed) {
+        for (other, _) in trees[name].Does {
+            if passed[other] { return other }
+            if trees[other] {
+                let next_ones = table.clone(passed)
+                next_ones[other] = true
+                let found = circle(other, next_ones)
+                if found { return found }
+            }
+        }
+        return ()
+    }
+
+    // The nodes of all the conducts have different numbers: `faire` mixes them.
+    let (ready, many_nodes) = (false, 0)
+    fn read_one(name, lines) {
+        if typeof(name) != "string" || typeof(lines) != "table" { warn("ComportementSettings: Conduites needs lines such as garde: [\"sinon : flâner 15\"]"); return }
+        let tree = Texte.read(name, lines)
+        for (_, node) in tree.Nodes { many_nodes += 1; node.Id = many_nodes; node.Of = name }
+        taken[name] = Table {}
+        trees[name] = tree
+    }
+    // At once, while the game begins. The words that are not known are asked at the first body.
+    for (name, lines) in if typeof(Settings.Conduites) == "table" { Settings.Conduites } else { Table {} } { read_one(name, lines) }
+
+    fn prepare() {
+        if ready { return }
+        ready = true
+        let all = Table {}
+        for (name) in trees { table.insert(all, name) }
+        table.sort(all)
+        for (_, name) in all {
+            let tree = trees[name]
+            for (other, line) in tree.Does { if !trees[other] { table.insert(tree.Mistakes, Table { Line: line, Why: "la conduite « ${other} » n'existe pas" }) } }
+            for (_, one) in tree.Unknown {
+                let words = if one.Action { own_actions } else { own_conditions }
+                if !words[one.Word] { table.insert(tree.Mistakes, Table { Line: one.Line, Why: "${if one.Action { "action" } else { "condition" }} inconnue : « ${one.Word} »" }) }
+            }
+            let round_way = next(tree.Does) != () && circle(name, Table.of([(name, true)]))
+            if round_way { table.insert(tree.Mistakes, Table { Line: 0, Why: "« faire ${round_way} » tourne en rond" }) }
+            if tree.Body && !Kinds[tree.Body] { table.insert(tree.Mistakes, Table { Line: 0, Why: "le corps ${tree.Body} n'est pas dans EnnemisSettings" }) }
+        }
+        // A conduct with a mistake is refused whole, and those that use it too.
+        let again = true
+        while again {
+            again = false
+            for (_, name) in all {
+                let tree = trees[name]
+                for (other, line) in tree.Does { if trees[other] && luau.len(trees[other].Mistakes) > 0 && luau.len(tree.Mistakes) == 0 { table.insert(tree.Mistakes, Table { Line: line, Why: "la conduite « ${other} » a une faute" }); again = true } }
+            }
+        }
+        for (_, name) in all {
+            let tree = trees[name]
+            table.sort(tree.Mistakes, { a, b => return if a.Line == b.Line { a.Why < b.Why } else { a.Line < b.Line } })
+            for (_, one) in tree.Mistakes { complain(name, one.Line, one.Why) }
+        }
+        for (kind, name) in if typeof(Settings.Kinds) == "table" { Settings.Kinds } else { Table {} } {
+            if !Kinds[kind] { warn("ComportementSettings: ${kind} in Kinds is not in EnnemisSettings") }
+            if !trees[name] { warn("ComportementSettings: ${kind} wants the conduct ${name}, which is not in Conduites") }
+        }
+    }
+
+    // One decision -----------------------------------------------------------------------------
+
+    // Ten times a second the kit ennemis asks where to go: only this runs between two
+    // decisions. In a crowd each body makes longer steps, less often: WALKS of them by image.
+    // `pause` is the time between two steps of one body, `walks` those of this image.
+    let WALKS = 5
+    let (pause, walks, walkers, fighters) = (0, 0, 0, 0)
+    fn leader(s) {
+        return { model, player, dt =>
+            let goal = s.goal
+            if !goal { return true }
+            s.owed += dt
+            if s.owed < pause || walks >= WALKS { return true }
+            let long = s.owed * s.speed
+            s.owed = 0
+            walks += 1
+            Ennemis.walk(model, goal, if long < 1 { long } else { 1 }, s.way)
+            return true
+        }
+    }
+
+    fn think(s, now) {
+        s.tick += 1
+        let went = s.goal
+        s.goal = ()
+        s.fight = false
+        s.doing = ()
+        s.cannot = ()
+        let life = s.human.Health
+        if life < s.life - 0.01 { s.hurt = now }
+        s.life = life
+        if s.silent && now >= s.silent { s.silent = (); s.model.SetAttribute("Dit", ()) }
+        if (s.tree.Run)(s, now) == false && s.tree.Keep {
+            // Nothing to do: back to what it guards.
+            if go_to(s, s.tree.Keep, s.back, 0.8, 3) == false { s.back = Table {} }
+        } else if s.back.best { s.back = Table {} }
+        if s.fight != s.fighting {
+            s.fighting = s.fight
+            fighters += if s.fight { 1 } else { -1 }
+            Ennemis.lead(s.model, if s.fight { () } else { s.lead })
+        }
+        if s.goal {
+            s.speed = s.pace * s.tree.Pace
+            if !went { s.owed = 0; walkers += 1 }
+        } else if went { walkers -= 1 }
+        if s.doing != s.said {
+            s.said = s.doing
+            let line = s.doing && s.doing.Line || 0
+            if s.doing { taken[s.doing.Of][line] = true }
+            if tracer { tracer(s.model, line) }
+        }
+    }
+
+    fn forget(s) {
+        if !bodies[s.model] { return }
+        bodies[s.model] = ()
+        table.remove(crowd, table.find(crowd, s))
+        table.remove(s.group.bodies, table.find(s.group.bodies, s))
+        if s.goal { walkers -= 1 }
+        if s.fighting { fighters -= 1 }
+        hush(s)
+        if s.holds { let_go(s, s.root.Position, ()) }
+        s.model.SetAttribute("Dit", ())
+    }
+
+    fn Comportement.take(model, name) {
+        prepare()
+        let tree = trees[name]
+        if !tree || !make(tree) || typeof(model) != "Instance" || !model.HasTag("Ennemi") { return false }
+        if bodies[model] { forget(bodies[model]) }
+        number += 1
+        let root = model.HumanoidRootPart
+        // Without a group, each conduct is one.
+        let key = tree.Group || name
+        if !groups[key] { groups[key] = Table { memory: Table {}, bodies: Table {}, calls: Table {} } }
+        let s = Table {
+            model: model, root: root, human: model.Humanoid, tree: tree, home: root.Position, group: groups[key], number: number,
+            luck: Random.new((if typeof(Settings.Seed) == "number" { Settings.Seed } else { 1 }) * 7919 + number), tick: 0, sought: 0, far: math.huge, looked: 0, seen: false, asked: 0, owed: 0, speed: 1, hurt: 0, life: model.Humanoid.Health,
+            kept: Table {}, rests: Table {}, rounds: Table {}, memory: Table {}, back: Table {}, failed: Table {}, failed_at: Table {}, pace: 1, fighting: false,
+        }
+        s.lead = leader(s)
+        bodies[model] = s
+        table.insert(crowd, s)
+        table.insert(s.group.bodies, s)
+        model.SetAttribute("Conduite", name)
+        return Ennemis.lead(model, s.lead)
+    }
+
+    fn Comportement.leave(model) {
+        let s = bodies[model]
+        if !s { return false }
+        forget(s)
+        model.SetAttribute("Conduite", ())
+        return Ennemis.lead(model)
+    }
+
+    // The kind of the line `corps`, or one that walks: always the same.
+    fn kind_of(tree) {
+        let names = Table {}
+        for (kind, about) in Kinds { if kind == tree.Body { return kind }; if Ennemis.known(kind) && about.Speed > 0 && about.Boss != true { table.insert(names, kind) } }
+        table.sort(names)
+        return names[1]
+    }
+
+    fn Comportement.spawn(name, place) {
+        prepare()
+        let tree = trees[name]
+        if !tree || !make(tree) || typeof(place) != "Vector3" { return () }
+        let kind = kind_of(tree)
+        // The conduct says how far it looks and goes.
+        let model = kind && Ennemis.spawn(kind, place, Table { Leash: 500, Sight: if tree.Calm { 0 } else { 500 } })
+        if model { Comportement.take(model, name) }
+        return model
+    }
+
+    fn Comportement.noise(place, far) {
+        if typeof(place) != "Vector3" || typeof(far) != "number" || !(far > 0) || luau.len(noises) > 50 { return false }
+        table.insert(noises, Table { at: place, far: far, over: clock() + 0.6 })
+        return true
+    }
+
+    fn Comportement.know(model, word, long) {
+        let s = bodies[model]
+        if s { s.memory[word] = clock() + (long || math.huge) }
+        return s != ()
+    }
+
+    fn Comportement.knows(model, word) {
+        let s = bodies[model]
+        return s != () && (known(s, word, false) || known(s, word, true))
+    }
+
+    fn Comportement.condition(word, f) {
+        if ready { warn("Comportement: the word ${word} comes after the first body") }
+        own_conditions[word] = f
+        founds[word] = { s, ask => return if (ask.Run)(s, ask) { "vrai" } else { "faux" } }
+    }
+
+    fn Comportement.action(word, f) {
+        if ready { warn("Comportement: the word ${word} comes after the first body") }
+        own_actions[word] = f
+    }
+
+    fn Comportement.on_work(f) { table.insert(works, f) }
+    fn Comportement.on_carry(f) { table.insert(carries, f) }
+
+    // Why ----------------------------------------------------------------------------------------
+
+    // The first condition that says no, and what was found.
+    fn refusal(s, node, now) {
+        if node.Rest && now < (s.rests[node.Id] || 0) { return "se repose encore ${round(s.rests[node.Id] - now)} s" }
+        let words = Table {}
+        for (_, all) in node.Tests {
+            for (_, ask) in all {
+                if (ask.Run)(s, ask) == ask.Not { table.insert(words, "${ask.Said} : ${(founds[ask.Do])(s, ask)}"); break }
+            }
+        }
+        return if luau.len(words) == luau.len(node.Tests) && words[1] { table.concat(words, " ; ") } else { () }
+    }
+
+    fn holds_node(node, wanted) {
+        if node == wanted { return true }
+        if node.Do == "faire" { return holds_node(trees[node.Args[1]].Root, wanted) }
+        for (_, kid) in node.Kids { if holds_node(kid, wanted) { return true } }
+        return node.Kid != () && holds_node(node.Kid, wanted)
+    }
+
+    // Something in this branch could not be done at the last decision.
+    fn stopped(s, node) {
+        if s.failed_at[node.Id] == s.tick { return "${node.Said} : ${s.failed[node.Id]}" }
+        for (_, kid) in node.Kids { let why = stopped(s, kid); if why { return why } }
+        if node.Do == "faire" { return stopped(s, trees[node.Args[1]].Root) }
+        return node.Kid && stopped(s, node.Kid)
+    }
+
+    // Body, conduct, the line under way, and each line before it with the reason.
+    fn Comportement.why(model) {
+        let s = bodies[model]
+        if !s { return () }
+        let (now, out) = (clock(), Table { Name: model.Name, Conduct: s.tree.Name, Of: s.tree.Name, Line: 0, Said: "rien à faire", Step: 0, Steps: 0, Refused: Table {} })
+        if s.doing { out.Of = s.doing.Of; out.Line = s.doing.Line; out.Said = s.doing.Said }
+        if !s.doing && s.tree.Keep { out.Said = "garder ${s.tree.Keep}" }
+        fn visit(node) {
+            if node.Kid { return visit(node.Kid) }
+            if node.Do == "faire" { return visit(trees[node.Args[1]].Root) }
+            for (i, kid) in node.Kids {
+                if s.doing && holds_node(kid, s.doing) {
+                    // Of `a puis b puis c`, which one.
+                    if node.Kind == "row" { out.Step = i; out.Steps = luau.len(node.Kids) }
+                    return visit(kid)
+                }
+                // Of a row or of a draw, only what is under way says something.
+                if node.Kind != "choice" { continue }
+                let why = if kid.Kind == "branch" { refusal(s, kid, now) } else { () }
+                table.insert(out.Refused, Table { Line: kid.Line, Of: kid.Of, Said: kid.Said, Why: why || stopped(s, kid) || "pas encore regardé" })
+            }
+        }
+        visit(s.tree.Root)
+        return out
+    }
+
+    fn Comportement.trace(f) {
+        tracer = f
+    }
+
+    fn Comportement.lines(name) {
+        prepare()
+        return trees[name]
+    }
+
+    // Conduct → the lines that a body did: Table { garde: Table { [2]: true } }. The others were
+    // never of any use.
+    fn Comportement.taken() {
+        return taken
+    }
+
+    // Everybody ------------------------------------------------------------------------------------
+
+    // Who is peaceful is not fought, and never fights.
+    Ennemis.add_rule({ player, model => return !(bodies[model] && bodies[model].tree.Calm) })
+    Ennemis.on_gone({ model => if bodies[model] { forget(bodies[model]) } })
+
+    // Each one decides five times a second, THINKS of them by image at most, less when many
+    // walk: fifty decide three times a second.
+    let THINKS = 6
+    let (turn, credit, rate) = (0, 0, 1 / math.clamp(if typeof(Settings.Every) == "number" { Settings.Every } else { 0.2 }, 0.05, 2))
+    let last = clock()
+    fn beat() {
+        let (now, many) = (clock(), luau.len(crowd))
+        let dt = now - last
+        last = now
+        if many == 0 { return }
+        if now - last_read >= 0.095 { look_around(now) }
+        // An image that was long does not make the next one longer.
+        credit = math.min(credit + many * dt * rate, THINKS - math.ceil(walks / 2) - (if fighters > 20 { 2 } else { 0 }))
+        walks = 0
+        // One step of thirty is lost to the clock of the kit ennemis.
+        pause = if walkers > WALKS * 3 { walkers / (WALKS * 30) - 0.03 } else { 0 }
+        while credit >= 1 && crowd[1] {
+            credit -= 1
+            turn = turn % luau.len(crowd) + 1
+            think(crowd[turn], now)
+        }
+    }
+    for i in 0..3 {
+        task.delay(i / 30, { => while true { task.wait(0.1); beat() } })
+    }
+
+    // The kinds of EnnemisSettings that have a conduct.
+    fn meet(model) {
+        let name = model.Parent && typeof(Settings.Kinds) == "table" && Settings.Kinds[model.GetAttribute("Kind")]
+        if name && !bodies[model] { Comportement.take(model, name) }
+    }
+    CollectionService.GetInstanceAddedSignal("Ennemi").Connect({ model => task.defer(meet, model) })
+
+    // The places of the map, which can come later: a block Conduite_NOM, whose body comes
+    // back, and the blocks Lieu_NOM, which nobody sees.
+    let (places, early) = (Table {}, Table {})
+    fn begin(block, name) {
+        prepare()
+        if !trees[name] { warn("Comportement: ${block.Name} is the place of a body, but ${name} is not in ComportementSettings"); return }
+        let model = Comportement.spawn(name, block.Position - Vector3.new(0, block.Size.Y / 2, 0))
+        if model { places[block] = Table { model: model, seconds: Kinds[model.GetAttribute("Kind")].Seconds } }
+    }
+    fn find(block) {
+        let name = string.match(block.Name, "^Conduite_(.+)$")
+        if (!name && !string.match(block.Name, "^Lieu_")) || !block.IsA("BasePart") || !block.IsDescendantOf(workspace) || places[block] { return }
+        block.Transparency = 1
+        block.CanCollide = false
+        block.CanQuery = false
+        block.CanTouch = false
+        if !name { return }
+        if early { table.insert(early, [block, name]) } else { begin(block, name) }
+    }
+    Ennemis.on_gone({ model =>
+        for (block, one) in places {
+            if typeof(one) != "table" || one.model != model { continue }
+            places[block] = ()
+            task.delay(one.seconds, { => if block.IsDescendantOf(workspace) { begin(block, string.sub(block.Name, 10)) } })
+            return
+        }
+    })
+    for (_, block) in workspace.GetDescendants() { find(block) }
+    workspace.DescendantAdded.Connect({ block => task.defer(find, block) })
+    // After the scripts that give their words.
+    task.delay(0.1, { =>
+        prepare()
+        let list = early
+        early = ()
+        for (_, one) in list { if one[1].Parent { begin(one[1], one[2]); task.wait() } }
+        for (_, model) in CollectionService.GetTagged("Ennemi") { meet(model) }
+    })
+    return Comportement
+}

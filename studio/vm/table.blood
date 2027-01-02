@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Tables, after ltable.cpp of Luau: the same sizes and the same places, so
+//! `pairs` walks in the same order and `#` finds the same border.
+namespace vm
+
+priv const MAXSIZE: u64 = 67108864
+/// A place in a table: an index of the array, or HASH + an index of the nodes.
+priv const HASH: u64 = 4294967296
+priv const NOWHERE: u64 = 18446744073709551615
+
+priv const EMPTY: Node = Node { name: 0, link: 0, bits: 0, val: V.Nil }
+
+// The types of a key, in the four low bits of `link`.
+priv const K_NIL: i32 = 0
+priv const K_BOOL: i32 = 1
+priv const K_NUM: i32 = 2
+priv const K_STR: i32 = 3
+priv const K_TAB: i32 = 4
+priv const K_FUN: i32 = 5
+priv const K_VEC: i32 = 6
+priv const K_CO: i32 = 7
+priv const K_BUF: i32 = 8
+priv const K_PROXY: i32 = 9
+
+@inline
+priv fn kind_at(n: Node) -> i32 { n.link & 15 }
+
+priv fn key_of(n: Node) -> V {
+    match kind_at(n) {
+        1 => V.Bool(n.name == 1), 2 => V.Num(std.f64.from_bits(n.bits)), 3 => V.Str { id: n.name, h: n.bits.to_u32() }, 4 => V.Tab(n.name), 5 => V.Fun(n.name)
+        6 => V.Vec3 { x: std.f32.from_bits(n.name), y: std.f32.from_bits(n.bits.to_u32()), z: std.f32.from_bits((n.bits >> 32).to_u32()) }
+        7 => V.Co(n.name), 8 => V.Buf(n.name), 9 => V.Proxy(n.name), _ => V.Nil
+    }
+}
+
+priv fn set_key(mut n: Node, key: V) {
+    let (kind, name, bits) = match key {
+        .Bool(b) => (K_BOOL, if b { 1u32 } else { 0u32 }, 0u64), .Num(x) => (K_NUM, 0u32, x.to_bits()), .Str { id, h } => (K_STR, id, h.to_u64()), .Tab(id) => (K_TAB, id, 0u64), .Fun(id) => (K_FUN, id, 0u64)
+        .Vec3 { x, y, z } => (K_VEC, x.to_bits(), y.to_bits().to_u64() | z.to_bits().to_u64() << 32)
+        .Co(id) => (K_CO, id, 0u64), .Buf(id) => (K_BUF, id, 0u64), .Proxy(id) => (K_PROXY, id, 0u64), .Nil | .Iter(_) | .Cell(_) => (K_NIL, 0u32, 0u64)
+    }
+    n.name = name
+    n.bits = bits
+    n.link = n.link & -16 | kind
+}
+
+/// How far the next place of the same chain is, or 0.
+@inline
+priv fn next_of(n: Node) -> i32 { n.link >> 4 }
+@inline
+@overflow(wrap)
+priv fn set_next(mut n: Node, far: i32) { n.link = far << 4 | n.link & 15 }
+
+@inline
+priv fn is_name(n: Node, id: u32) -> bool { n.name == id && n.link & 15 == K_STR }
+
+@overflow(wrap)
+@inline
+priv fn hash_num(n: f64) -> u32 {
+    let bits = n.to_bits()
+    let h1 = bits.to_u32()
+    let h2 = (bits >> 32).to_u32() & 2147483647
+    let m: u32 = 1540483477
+    h1 = h1 ^ (h2 >> 18); h1 *= m
+    h2 = h2 ^ (h1 >> 22); h2 *= m
+    h1 = h1 ^ (h2 >> 17); h1 *= m
+    h2 = h2 ^ (h1 >> 19); h2 *= m
+    h2
+}
+
+@overflow(wrap)
+priv fn hash_object(kind: u32, id: u32) -> u32 {
+    // Objects are 16 bytes or more apart in the official machine.
+    let h = (id * 16) ^ (kind << 28)
+    h = h ^ (h >> 16); h *= 2246577771
+    h = h ^ (h >> 13); h *= 3266489909
+    h ^ (h >> 16)
+}
+
+@overflow(wrap)
+priv fn hash_vector(x: f32, y: f32, z: f32) -> u32 {
+    let a = if x == 0.0 { 0u32 } else { x.to_bits() }
+    let b = if y == 0.0 { 0u32 } else { y.to_bits() }
+    let c = if z == 0.0 { 0u32 } else { z.to_bits() }
+    a = a ^ (a >> 17)
+    b = b ^ (b >> 17)
+    c = c ^ (c >> 17)
+    (a * 73856093) ^ (b * 19349663) ^ (c * 83492791)
+}
+
+priv fn hash_of(v: V) -> u32 {
+    match v {
+        .Num(n) => hash_num(n),
+        .Str { h, .. } => h,
+        .Bool(b) => if b { 1u32 } else { 0u32 },
+        .Vec3 { x, y, z } => hash_vector(x, y, z),
+        .Tab(id) => hash_object(0, id),
+        .Fun(id) => hash_object(1, id),
+        .Co(id) => hash_object(2, id),
+        .Buf(id) => hash_object(3, id),
+        .Proxy(id) => hash_object(4, id),
+        .Nil | .Iter(_) | .Cell(_) => 0
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn home(t: Tab, h: u32) -> u64 { (h.to_u64() & (t.node.len() - 1)) }
+
+@inline
+@overflow(wrap)
+priv fn step_to(at: u64, next: i32) -> u64 { (at.to_i64() + next.to_i64()).to_u64() }
+
+/// Where the object `id` is among the nodes.
+priv fn find_object(t: Tab, kind: i32, id: u32) -> u64 {
+    if t.node.len() == 0 { return NOWHERE }
+    let at = home(t, hash_object((kind - K_TAB).to_u32(), id))
+    loop {
+        if t.node[at].name == id && kind_at(t.node[at]) == kind { return HASH + at }
+        let next = next_of(t.node[at])
+        if next == 0 { return NOWHERE }
+        at = step_to(at, next)
+    }
+}
+
+priv fn find_node(t: Tab, key: V) -> u64 {
+    if t.node.len() == 0 { return NOWHERE }
+    if key is .Tab(id) { return find_object(t, K_TAB, id) }
+    if key is .Num(n) {
+        let at = home(t, hash_num(n))
+        loop {
+            if kind_at(t.node[at]) == K_NUM && std.f64.from_bits(t.node[at].bits) == n { return HASH + at }
+            let next = next_of(t.node[at])
+            if next == 0 { return NOWHERE }
+            at = step_to(at, next)
+        }
+    }
+    let at = home(t, hash_of(key))
+    loop {
+        if same(key_of(t.node[at]), key) { return HASH + at }
+        let next = next_of(t.node[at])
+        if next == 0 { return NOWHERE }
+        at = step_to(at, next)
+    }
+}
+
+/// Where the string `id` is among the nodes.
+priv fn find_str(t: Tab, id: u32, h: u32) -> u64 {
+    if t.node.len() == 0 { return NOWHERE }
+    let at = home(t, h)
+    loop {
+        if is_name(t.node[at], id) { return HASH + at }
+        let next = next_of(t.node[at])
+        if next == 0 { return NOWHERE }
+        at = step_to(at, next)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn find_int(t: Tab, k: i32) -> u64 {
+    let i = (k - 1).to_u32().to_u64()
+    if i < t.arr.len() { return i }
+    if t.node.len() == 0 { return NOWHERE }
+    find_node(t, V.Num(k.to_f64()))
+}
+
+priv fn find(t: Tab, key: V) -> u64 {
+    match key {
+        .Nil => NOWHERE,
+        .Str { id, h } => find_str(t, id, h),
+        .Num(n) => {
+            let k = to_int(n)
+            if k.to_f64() == n { find_int(t, k) } else { find_node(t, key) }
+        },
+        _ => find_node(t, key)
+    }
+}
+
+@inline
+priv fn at_slot(t: Tab, slot: u64) -> V {
+    if slot < HASH { t.arr[slot] } else if slot == NOWHERE { V.Nil } else { t.node[slot - HASH].val }
+}
+
+@inline
+priv fn put_slot(mut t: Tab, slot: u64, v: V) {
+    if slot < HASH { t.arr[slot] = v } else { t.node[slot - HASH].val = v }
+}
+
+priv fn get(t: Tab, key: V) -> V { at_slot(t, find(t, key)) }
+priv fn get_int(t: Tab, k: i32) -> V { at_slot(t, find_int(t, k)) }
+priv fn get_str(t: Tab, key: V) -> V {
+    if key is .Str { id, h } { at_slot(t, find_str(t, id, h)) } else { V.Nil }
+}
+
+priv fn ceil_log2(n: u64) -> u32 {
+    let l: u32 = 0
+    while (1u64 << l) < n { l += 1 }
+    l
+}
+
+priv fn set_nodes(mut t: Tab, size: u64) {
+    if size == 0 { t.node = []; t.last = 0; return }
+    let n = 1u64 << ceil_log2(size)
+    t.node = Vec.filled<Node>(n, EMPTY)
+    t.last = n.to_i32()
+}
+
+priv fn free_place(mut t: Tab) -> u64 {
+    while t.last > 0 {
+        t.last -= 1
+        let at = t.last.to_u64()
+        if kind_at(t.node[at]) == K_NIL { return at }
+    }
+    NOWHERE
+}
+
+/// Make room in `mp`, the main place of a new key, with the free place `n`.
+@overflow(wrap)
+priv fn collide(mut t: Tab, mp: u64, n: u64) -> u64 {
+    let other = home(t, hash_of(key_of(t.node[mp])))
+    if other != mp {
+        while step_to(other, next_of(t.node[other])) != mp { other = step_to(other, next_of(t.node[other])) }
+        set_next(mut t.node[other], n.to_i32() - other.to_i32())
+        let moved = t.node[mp]
+        t.node[n] = moved
+        if next_of(moved) != 0 {
+            set_next(mut t.node[n], next_of(moved) + mp.to_i32() - n.to_i32())
+            set_next(mut t.node[mp], 0)
+        }
+        t.node[mp].val = V.Nil
+        return mp
+    }
+    let next = next_of(t.node[mp])
+    if next != 0 { set_next(mut t.node[n], mp.to_i32() + next - n.to_i32()) }
+    set_next(mut t.node[mp], n.to_i32() - mp.to_i32())
+    n
+}
+
+priv fn reinsert(mut t: Tab, key: V, val: V, array: bool) {
+    if array {
+        if key is .Num(n) {
+            let k = to_int(n)
+            if k.to_f64() == n && k >= 1 && k.to_u64() <= t.arr.len() { t.arr[k.to_u64() - 1] = val; return }
+        }
+    }
+    let mp = home(t, hash_of(key))
+    if !(t.node[mp].val is .Nil) { let n = free_place(mut t); mp = collide(mut t, mp, n) }
+    set_key(mut t.node[mp], key)
+    t.node[mp].val = val
+}
+
+priv fn resize(mut t: Tab, nasize: u64, nhsize: u64) {
+    let old = std.mem.take(mut t.node)
+    let oldsize = t.arr.len()
+    let lost: Vec<V> = []
+    if nasize > oldsize {
+        if nasize > t.arr.cap() { t.arr.reserve(nasize - oldsize) }
+        for _ in oldsize..nasize { t.arr.push(V.Nil) }
+    } else if nasize < oldsize {
+        lost = t.arr.view_of()[nasize..oldsize].to_vec()
+        t.arr = t.arr.view_of()[0..nasize].to_vec()
+    }
+    set_nodes(mut t, nhsize)
+    for i in 0..lost.len() { if !(lost[i] is .Nil) { reinsert(mut t, V.Num((nasize + i + 1).to_f64()), lost[i], false) } }
+    let i = old.len()
+    while i > 0 {
+        i -= 1
+        if !(old[i].val is .Nil) { reinsert(mut t, key_of(old[i]), old[i].val, true) }
+    }
+}
+
+priv fn adjust(t: Tab, start: u64, extra: i32) -> u64 {
+    let size = start
+    let bound = t.node.len() > 0 || size < t.arr.len()
+    while (size + 1).to_i64() == extra.to_i64() || bound && !(get_int(t, (size + 1).to_i32()) is .Nil) { size += 1 }
+    size
+}
+
+priv fn resize_array(mut t: Tab, nasize: u64) {
+    let n = adjust(t, nasize, -1)
+    let h = t.node.len()
+    resize(mut t, n, h)
+}
+
+priv fn rehash(mut t: Tab, int: bool, key: i32) {
+    let used: u64 = 0
+    if !int {
+        for n in t.node { if !(n.val is .Nil) { used += 1 } }
+        let size = t.arr.len()
+        resize(mut t, size, used + 1)
+        return
+    }
+    let nums = [0u64; 27]
+    let nasize: u64 = 0
+    // The array part, slice by slice: (2^(l-1), 2^l].
+    let i: u64 = 1
+    let lim: u64 = 1
+    for l in 0u64..27 {
+        let to = lim
+        if to > t.arr.len() { to = t.arr.len(); if i > to { break } }
+        let n: u64 = 0
+        while i <= to { if !(t.arr[i - 1] is .Nil) { n += 1 }; i += 1 }
+        nums[l] += n
+        nasize += n
+        lim *= 2
+    }
+    used = nasize
+    for n in t.node {
+        if n.val is .Nil { continue }
+        if key_of(n) is .Num(x) {
+            let k = to_int(x)
+            if k.to_f64() == x && k > 0 && k.to_u64() <= MAXSIZE { nums[ceil_log2(k.to_u64()).to_u64()] += 1; nasize += 1 }
+        }
+        used += 1
+    }
+    if key > 0 && key.to_u64() <= MAXSIZE { nums[ceil_log2(key.to_u64()).to_u64()] += 1; nasize += 1 }
+    used += 1
+    // The best size: more than half of it is used.
+    let a: u64 = 0
+    let na: u64 = 0
+    let n: u64 = 0
+    let two: u64 = 1
+    let l: u64 = 0
+    while two / 2 < nasize && l < 27 {
+        if nums[l] > 0 {
+            a += nums[l]
+            if a > two / 2 { n = two; na = a }
+        }
+        if a == nasize { break }
+        l += 1
+        two *= 2
+    }
+    let size = n
+    let nh = used - na
+    let adjusted = adjust(t, size, key)
+    let more = adjusted - size
+    if more != 0 {
+        nh = if nh > more { nh - more } else { 0 }
+        size = adjust(t, adjusted + more, key)
+    }
+    resize(mut t, size, nh)
+}
+
+/// The place of a new key. The key is not in the table, not nil and not NaN.
+@overflow(wrap)
+priv fn new_key(mut t: Tab, key: V) -> u64 {
+    let int = false
+    let k: i32 = -1
+    if key is .Num(n) { let i = to_int(n); if i.to_f64() == n { int = true; k = i } }
+    loop {
+        if int && k.to_i64() == t.arr.len().to_i64() + 1 {
+            rehash(mut t, true, k)
+            let i = (k - 1).to_u32().to_u64()
+            if i < t.arr.len() { return i }
+            continue
+        }
+        let size = t.node.len()
+        let mp: u64 = 0
+        if size > 0 { mp = home(t, hash_of(key)) }
+        if size == 0 || !(t.node[mp].val is .Nil) {
+            let n = if size == 0 { NOWHERE } else { free_place(mut t) }
+            if n == NOWHERE {
+                rehash(mut t, int, k)
+                if int { let i = (k - 1).to_u32().to_u64(); if i < t.arr.len() { return i } }
+                continue
+            }
+            mp = collide(mut t, mp, n)
+        }
+        set_key(mut t.node[mp], key)
+        return HASH + mp
+    }
+}
+
+/// What a table counts for. A place counts for 40 bytes, as when it took them:
+/// the moments of the collections, and then the numbers of the objects, depend on it.
+@inline
+priv fn weight(t: Tab) -> u64 { t.arr.len() * 16 + t.node.len() * 40 }
+
+/// `t[key] = v` without metamethod. The key is good, the table can change.
+priv fn put(mut vm: Vm, id: u32, key: V, v: V) {
+    let t = id.to_u64()
+    let slot = find(vm.tabs[t], key)
+    if slot == NOWHERE {
+        let before = weight(vm.tabs[t])
+        slot = new_key(mut vm.tabs[t], key)
+        let after = weight(vm.tabs[t])
+        if after > before { vm.bytes += after - before } else { vm.bytes -= std.num.min(before - after, vm.bytes) }
+    }
+    vm.tabs[t].tm = 0
+    put_slot(mut vm.tabs[t], slot, v)
+}
+
+priv fn put_int(mut vm: Vm, id: u32, k: i32, v: V) {
+    let t = id.to_u64()
+    let i = (k.to_i64() - 1).to_u64()
+    if i < vm.tabs[t].arr.len() { vm.tabs[t].arr[i] = v } else { put(mut vm, id, V.Num(k.to_f64()), v) }
+}
+
+priv fn keep_border(mut t: Tab, border: u64) { if t.last <= 0 { t.last = -(border.to_i32()) } }
+
+/// A border of the table: what `#` gives.
+priv fn length(mut t: Tab) -> u64 {
+    let size = t.arr.len()
+    let b = if t.last < 0 { (-t.last).to_u64() } else { size }
+    if b > 0 {
+        if size > 0 && t.node.len() == 0 { if !(t.arr[size - 1] is .Nil) { return size } }
+        if b < size && !(t.arr[b - 1] is .Nil) && t.arr[b] is .Nil { return b }
+        if b < size && t.arr[b - 1] is .Nil {
+            if b >= 2 && !(t.arr[b - 2] is .Nil) { keep_border(mut t, b - 1); return b - 1 }
+        } else if b + 1 < size {
+            if !(t.arr[b] is .Nil) && t.arr[b + 1] is .Nil { keep_border(mut t, b + 1); return b + 1 }
+        }
+    }
+    if size > 0 && t.arr[size - 1] is .Nil {
+        let from: u64 = 0
+        let rest = size
+        while rest / 2 > 0 {
+            let half = rest / 2
+            if !(t.arr[from + half] is .Nil) { from += half }
+            rest -= half
+        }
+        let border = from + (if t.arr[from] is .Nil { 0 } else { 1 })
+        keep_border(mut t, border)
+        return border
+    }
+    size
+}
+
+priv fn copy_table(mut vm: Vm, id: u32) -> u32 {
+    let (narr, nnode) = (vm.tabs[id.to_u64()].arr.len(), vm.tabs[id.to_u64()].node.len())
+    let arr: Vec<V> = if narr > 0 && narr <= SMALL_PART { vm.spare_arrs[narr].try_pop() ?? [] } else { [] }
+    let node: Vec<Node> = if nnode > 0 && nnode <= SMALL_PART { vm.spare_nodes[nnode].try_pop() ?? [] } else { [] }
+    let o = vm.tabs[id.to_u64()]
+    if arr.len() == narr { for i in 0..narr { arr[i] = o.arr[i] } } else { arr = o.arr.clone() }
+    if node.len() == nnode { for i in 0..nnode { node[i] = o.node[i] } } else { node = o.node.clone() }
+    let t = Tab { arr: move arr, node: move node, meta: o.meta, last: 0, tm: o.tm, ro: false }
+    if t.arr.len() > 0 { let b = if o.last < 0 { -o.last } else { t.arr.len().to_i32() }; t.last = -b }
+    if t.node.len() > 0 { t.last = o.last }
+    vm.bytes += 64 + weight(t)
+    add_table(mut vm, move t)
+}
+
+priv fn clear_table(mut t: Tab) {
+    for i in 0..t.arr.len() { t.arr[i] = V.Nil }
+    keep_border(mut t, 0)
+    if t.node.len() > 0 {
+        t.last = t.node.len().to_i32()
+        for i in 0..t.node.len() { t.node[i] = EMPTY }
+    }
+    t.tm = 255
+}
+
+/// The place after `key` in a walk, or NONE64 when `key` is not in the table.
+priv fn place_after(t: Tab, key: V) -> Option<u64> {
+    if key is .Nil { return .Some(0) }
+    if key is .Num(n) {
+        let k = to_int(n)
+        if k.to_f64() == n && k > 0 && k.to_u64() <= t.arr.len() { return .Some(k.to_u64()) }
+    }
+    let at = find_node(t, key)
+    if at == NOWHERE { .None } else { .Some(at - HASH + t.arr.len() + 1) }
+}
+
+/// The first value at `from` or after: its place, or NOWHERE at the end.
+priv fn walk(t: Tab, from: u64) -> u64 {
+    let i = from
+    let size = t.arr.len()
+    while i < size { if !(t.arr[i] is .Nil) { return i }; i += 1 }
+    let end = size + t.node.len()
+    while i < end { if !(t.node[i - size].val is .Nil) { return i }; i += 1 }
+    NOWHERE
+}
+
+priv fn walk_key(t: Tab, at: u64) -> V { if at < t.arr.len() { V.Num((at + 1).to_f64()) } else { key_of(t.node[at - t.arr.len()]) } }
+priv fn walk_val(t: Tab, at: u64) -> V { if at < t.arr.len() { t.arr[at] } else { t.node[at - t.arr.len()].val } }

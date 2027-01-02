@@ -2,7 +2,9 @@
 // Play a game offline, then make its pictures, sounds and videos.
 namespace forge
 
-priv struct Fed { ok: bool, out: Vec<u8>, err: str }
+// `sure`: the program gave its answer, a yes or a no. One that was stopped, or that had no more
+// room on the disk, may answer something else another time.
+priv struct Fed { ok: bool, out: Vec<u8>, err: str, sure: bool = false }
 
 // The other programs live beside this one.
 priv fn beside(name: str) -> str needs { std.sys.Fs } {
@@ -11,9 +13,17 @@ priv fn beside(name: str) -> str needs { std.sys.Fs } {
     "$dir/$name"
 }
 
-priv fn start(dir: str, words: Vec<str>, seconds: u64) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.argv_command(words)
+// The Luau machine: the official one, or ours in Blood where it is not built.
+priv fn machine() -> str needs { std.sys.Fs } {
+    let official = beside("bloodstudio-luau")
+    if std.sys.Fs.exists(official) catch { std.sys.IoError { .. } => false } { official } else { beside("bloodstudio-vm") }
+}
+
+// `around`: the whole environment of the program, or nothing for ours.
+priv fn start(dir: str, words: Vec<str>, seconds: u64, around: Vec<str> = []) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(tied.words(tied.here(), words))
     if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    if !around.is_empty() { cmd.env = .Some(around.clone()) }
     std.sys.timeout(mut cmd, seconds * 1_000_000_000)
     std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
 }
@@ -27,37 +37,76 @@ priv fn talk(mut child: std.sys.IoChild, data: [u8]) -> Vec<u8> needs { std.sys.
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn feed(dir: str, words: Vec<str>, data: [u8], seconds: u64) -> Fed needs { std.sys.Process } {
+priv fn feed(dir: str, words: Vec<str>, data: [u8], seconds: u64, around: Vec<str> = []) -> Fed needs { std.sys.Fs, std.sys.Process } {
     try {
-        let child = start(dir, words, seconds)?
+        let child = start(dir, words, seconds, around)?
         // A program that stops early still explains itself on stderr.
         let out = talk(mut child, data) catch { std.sys.IoError { .. } => [] }
         let done = std.sys.IoChild.close(move child)?
-        Fed { ok: done.status == (.Code { code: 0 }), out, err: done.stderr.trim().clone() }
+        Fed { ok: done.status == (.Code { code: 0 }), out, err: done.stderr.trim().clone(), sure: done.status == (.Code { code: 0 }) || done.status == (.Code { code: 2 }) }
     } catch { std.sys.IoError { kind, .. } => Fed { ok: false, out: [], err: "${words[0]}: $kind" } }
 }
 
 /// Replace each .sculta source by the blocks made from it.
-priv fn shape_models(mut all: Vec<Source>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BadTask, std.sys.IoError } {
+// What `seams` measures, one comment a line.
+priv fn model_losses(obj: str, made: str, scale: f64) -> str {
+    let blocks = Vec.new<seams.Block>()
+    for line in made.lines() {
+        let w = line.split(" ")
+        if w.len() != 8 { continue }
+        let n = [std.num.parse_f64(w[i]) ?? 0.0 for i in 2u64..8]
+        blocks.push(seams.Block { name: w[1].clone(), at: seams.spot(n[0], n[1], n[2]), size: seams.spot(n[3], n[4], n[5]), look: 0 })
+    }
+    match seams.lost(obj, blocks, scale) { .Some(l) => std.text.join(["# lost: $fault\n" for fault in l.faults()], ""), _ => "" }
+}
+
+// A model with a hinge or a slide keeps its pieces, each at all its places: the scene
+// that `bloodstudio-model blocks` makes of `flat`. Any other model stays as it is.
+priv fn jointed(path: str, text: str, flat: str, scale: f64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BadModel, std.sys.IoError } {
+    if !text.contains("hinge") && !text.contains("slide") { return flat.clone() }
+    let bones = feed("", [beside("sculta-blood"), "pieces", path.clone()], [], 20)
+    if !bones.ok { fail BadModel { reason: bones.err } }
+    let temp = std.r#test.TempDir.with_prefix("studio-pieces")?
+    let done = try {
+        std.sys.Fs.write("${temp.path()}/pieces.json", bones.out)?
+        std.sys.write_text("${temp.path()}/flat.scene", flat)?
+        feed("", [beside("bloodstudio-model"), "blocks", "${temp.path()}/pieces.json", "${temp.path()}/flat.scene", "$scale"], [], 20)
+    } catch { std.sys.IoError { kind, .. } => Fed { ok: false, out: [], err: "its pieces: $kind" } }
+    temp.close()?
+    if !done.ok { fail BadModel { reason: done.err.replace("studio-model: ", "") } }
+    if done.out.is_empty() { flat.clone() } else { std.text.from_utf8_lossy(done.out) }
+}
+
+/// `tell`: also measure what each model loses, a comment line at the head of its scene.
+priv fn shape_models(root: str, mut all: Vec<Source>, tell: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BadTask, std.sys.IoError } {
     let tool = beside("sculta-blood")
     if !std.sys.Fs.exists(tool)? { return }
+    let any = false
+    for s in all { if kind_of(s.path) is .Mesh { any = true } }
+    if !any { return }
+    let shelf = shelf_of(root, tool)
     for i in 0u64..all.len() {
         if !(kind_of(all[i].path) is .Mesh) { continue }
         let path = all[i].path.clone()
+        if shelf.take(all[i].text, tell) is .Some(text) { all[i] = Source { path: "models/${stem(path)}.scene", text }; continue }
         let text = try {
             let shape = shape_of(all[i].text)?
             let temp = std.r#test.TempDir.with_prefix("studio-model")?
-            let made = feed(temp.path(), [tool.clone(), "eval", "--strict", "--no-fs", "--scene", "--json", "--out", "model.obj"], all[i].text, 20)
+            // A model reads files of its own folder, and nothing else.
+            let made = feed("", [tool.clone(), "eval", "--strict", "--files", "$root/models", "--scene", "--out", "${temp.path()}/model.obj"], all[i].text, 20)
             let obj = if made.ok { std.sys.Fs.read_text("${temp.path()}/model.obj") ?? "" } else { "" }
             temp.close()?
             if obj.is_empty() { fail BadModel { reason: if made.err.is_empty() { "Sculta refused this model" } else { made.err } } }
-            model_scene(obj, shape)?
+            let made = model_scene(obj, shape)?
+            "${if tell { model_losses(obj, made, shape.scale) } else { "" }}${jointed("$root/$path", all[i].text, made, shape.scale)?}"
         } catch {
             BadModel { reason } => fail BadTask { reason: "$path: $reason" },
             _ => ?,
         }
+        shelf.put(all[i].text, tell, text)
         all[i] = Source { path: "models/${stem(path)}.scene", text }
     }
+    shelf.close()
 }
 
 pub struct Session {
@@ -65,12 +114,34 @@ pub struct Session {
     parts: str,
     blocks: Vec<Block>,
     start: scene.Vec3,
+    sky: Sky,
     // Of an existing game. Zero for one born here: its build counts them.
     size: u64 = 0,
     scripts: u64 = 0,
+    // Of an existing game: its folder, and the Luau of each script. See lines.blood.
+    root: str = "",
+    held: Vec<(str, str)> = [],
 }
 
-priv fn session(all: Vec<Source>) -> Session fails { BadTask } {
+priv fn session(all: Vec<Source>) -> Session fails { BadTask } { world_of(all, play_program(all))? }
+
+/// `session`, when the built place of these very sources is there, already read again.
+priv fn session_of(all: Vec<Source>, read: Option<rbxl.Place>) -> Session needs { std.tasks.Tasks } fails { BadTask } {
+    let .Some(place) = read else { return session(all)? }
+    if !all.any({ s => s.path.starts_with("code/") && kit_exact(s.text) }) { return session(all)? }
+    // The blocks and the program know nothing of each other.
+    let told = std.tasks.for_n_bounded(2, 2) { i => try half_of(i == 0, all, place) }
+    let out = match told[0] { .Ok(s) => s.clone(), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } }
+    if told[1] is .Ok(s) { out.program = s.program.clone() }
+    out
+}
+
+priv fn half_of(world: bool, all: Vec<Source>, place: rbxl.Place) -> Session needs { std.tasks.Tasks } fails { BadTask } {
+    if world { return world_of(all, "")? }
+    Session { program: whole_program_wide(all, place), parts: "", blocks: [], start: scene.vec(0.0, 0.0, 0.0), sky: sky_of([]) }
+}
+
+priv fn world_of(all: Vec<Source>, program: str) -> Session fails { BadTask } {
     let maps = chunks(all) catch { BadModel { reason } => fail BadTask { reason } }
     let blocks = Vec.new<Block>()
     let start = scene.vec(0.0, 0.0, 0.0)
@@ -78,14 +149,14 @@ priv fn session(all: Vec<Source>) -> Session fails { BadTask } {
     for c in maps {
         for id in 1u64..(c.world.capacity() + 1) {
             let .Some(p) = c.world.part(id) else { continue }
-            blocks.push(Block { at: p.position, size: p.size, color: p.color ?? 0xbfcbd6 })
+            blocks.push(Block { at: p.position, size: if p.clear >= 1.0 { scene.vec(0.0, 0.0, 0.0) } else if p.tilted() { p.local_size() } else { p.size }, color: p.color ?? 0xbfcbd6, turn: if p.tilted() { p.orientation() } else { scene.vec(0.0, 0.0, 0.0) } })
             if !found && p.class_name() == "SpawnLocation" {
-                start = scene.vec(p.position.x, p.position.y + p.size.y * 0.5, p.position.z)
+                start = scene.vec(p.position.x, p.position.y + p.around().y * 0.5, p.position.z)
                 found = true
             }
         }
     }
-    Session { program: play_program(all), parts: play_parts(maps), blocks, start }
+    Session { program: program.clone(), parts: play_parts(maps), blocks, start, sky: sky_of(all) }
 }
 
 priv fn is_part(class: str) -> bool {
@@ -147,7 +218,7 @@ priv fn items_of(place: rbxl.Place) -> Objects {
             if name == "Source" || name == "Name" { continue }
             let kind = place.kind(id, name) ?? "opaque"
             let text = place.get(id, name) ?? "?"
-            if text != "?" && kind != "opaque" { props.push((name.clone(), kind, text)) }
+            if (text != "?" || kind == "string") && kind != "opaque" { props.push((name.clone(), kind, text)) }
         }
         items.push(sim.Item {
             id: numbered.lookup(id) ?? 0, parent: numbered.lookup(place.parent(id)) ?? -1,
@@ -160,31 +231,35 @@ priv fn items_of(place: rbxl.Place) -> Objects {
 
 /// A game that already existed, ready to play.
 pub fn existing_session(data: [u8]) -> Session needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
-    let place = rbxl.open(data) catch { rbxl.Bad { reason } => fail BadTask { reason } }
+    // A model alone is put in an empty place, for the play only.
+    let place = try { let p = rbxl.open(data)?; project.stage(mut p)?; p } catch { rbxl.Bad { reason } => fail BadTask { reason } }
     let found = items_of(place)
     let program = sim.existing(found.items)
     // Luau reads the whole program at once: set aside each script it cannot
     // read. The play then reports that script alone.
     for _ in 0u64..100 {
-        let ran = feed("/", [beside("bloodstudio-luau"), "--check"], program, 40)
+        let ran = feed("/", [machine(), "--check"], program, 40)
         let .Some(fixed) = sim.repair(program, ran.err) else { break }
         program = fixed
     }
     let scripts: u64 = 0
     for id in place.all() { if place.bytes(id, "Source").is_some() { scripts += 1 } }
-    Session { program, parts: "", blocks: found.blocks, start: found.start, size: data.len(), scripts }
+    let held = Vec.new<(str, str)>()
+    let paths = sim.script_paths(found.items)
+    let n = 0u64
+    for i in sim.script_order(found.items) { held.push((paths[n].clone(), found.items[i].source.clone())); n += 1 }
+    Session { program, parts: "", blocks: found.blocks, start: found.start, sky: sky_of_place(place), size: data.len(), scripts, held }
 }
 
 pub struct Moment { result: sim.Outcome, blocks: Vec<Block> }
 
 /// Play from the beginning until `stop`, and return the visible world.
 priv fn moment(s: Session, steps: Vec<sim.Step>, stop: f32) -> Moment needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
-    let words: Vec<str> = [beside("bloodstudio-luau")]
-    if s.size > 0 { words.push("--game") }
-    let ran = feed("/", words, sim.finish(s.program, s.parts, steps, stop), 40)
+    // The large limits: a long story of a big game, or a busy computer.
+    let ran = feed("/", [machine(), "--game"], sim.finish(s.program, s.parts, steps, stop), 130)
     let result = sim.read_log(ran.err)
     if !ran.ok && !result.finished {
-        fail BadTask { reason: if ran.err.is_empty() { "bloodstudio-luau is missing, run make luau" } else { ran.err } }
+        fail BadTask { reason: if ran.err.is_empty() { "the Luau machine is missing, run make game-tools" } else { ran.err } }
     }
     let blocks = s.blocks.clone()
     let text = std.text.from_utf8_lossy(ran.out)
@@ -207,7 +282,11 @@ priv fn steps_of(all: Vec<Source>, name: str) -> Vec<sim.Step> fails { BadTask }
     if name.is_empty() { return [] }
     for s in all {
         if (kind_of(s.path) is .Play) && stem(s.path) == name {
-            return sim.parse(s.text) catch { sim.Bad { line, reason } => fail BadTask { reason: "${s.path} line $line: $reason" } }
+            let steps = sim.parse(s.text) catch { sim.Bad { line, reason } => fail BadTask { reason: "${s.path} line $line: $reason" } }
+            for p in all {
+                if kind_of(p.path) is .Promise { steps = sim.promised(steps, p.text) catch { sim.Bad { line, reason } => fail BadTask { reason: "${p.path} line $line: $reason" } } }
+            }
+            return steps
         }
     }
     fail BadTask { reason: "play/$name.play does not exist" }
@@ -221,24 +300,48 @@ priv fn last_time(steps: Vec<sim.Step>) -> f32 {
 
 priv struct Played { name: str, seconds: f32, result: sim.Outcome }
 
-priv fn Played.ok(p: Played) -> bool {
+fn Played.ok(p: Played) -> bool {
     p.result.finished && p.result.errors == 0 && p.result.failed.is_empty() && !p.result.passed.is_empty()
 }
 
-priv fn Played.json(p: Played) -> str {
+fn Played.json(p: Played) -> str {
     "{\"name\":${quote(p.name)},\"ok\":${p.ok()},\"seconds\":${p.seconds},\"parts\":${p.result.parts},\"errors\":${p.result.errors},\"passed\":${quoted_list(p.result.passed)},\"failed\":${quoted_list(p.result.failed)},\"screen\":${quoted_list(p.result.texts)},\"log\":${quoted_list(p.result.log)}}"
 }
 
-priv fn play_all(all: Vec<Source>, s: Session) -> Vec<Played> needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+/// Why a play without a failed check is not a success. Nothing when it is one, or when it says it already.
+priv fn silence(r: sim.Outcome) -> str {
+    if r.errors > 0 || !r.failed.is_empty() || (r.finished && !r.passed.is_empty()) { return "" }
+    if !r.finished { return "the play stopped before its end: run it alone, then cut it in two to find the line" }
+    "this play checks nothing: end it with a line such as expect-stat Ana Coins 5 or expect-text Ana Hud.Goal YOU WIN. A wait on the last line looks at nothing"
+}
+
+/// How many plays run at once: the cores of this machine, or STUDIO_COEURS.
+priv fn lanes() -> u64 needs { std.sys.Env, std.tasks.Tasks } fails { BadTask } {
+    let .Some(asked) = std.sys.Env.var_non_empty("STUDIO_COEURS") else { return std.num.max(std.tasks.Tasks.width(), 1) }
+    let n = std.num.parse_u64(asked) ?? 0
+    if n < 1 || n > 256 { fail BadTask { reason: "STUDIO_COEURS: how many plays at once, 1 to 256" } }
+    n
+}
+
+priv fn play_one(all: Vec<Source>, s: Session, m: Memory, w: Waiting) -> Played needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let result = answer_of(s, m, w) catch { BadTask { reason } => if reason.contains(TOO_LONG) { too_long(s, w) } else { fail BadTask { reason } } }
+    let (name, stop) = (w.name.clone(), w.stop)
+    tell_places(all, s, w.steps, stop, mut result)
+    let why = silence(result)
+    if !why.is_empty() { result.failed.push(why) }
+    Played { name: name.clone(), seconds: stop, result: move result }
+}
+
+priv fn play_named(all: Vec<Source>, s: Session, m: Memory, name: str) -> Played needs { std.sys.Fs, std.sys.Process } fails { BadTask } { play_one(all, s, m, waiting(all, m, name)?)? }
+
+/// Every play, each in a program of its own, as many at once as there are cores. The answers
+/// are in the order of the files, and the first play that cannot run is the one that is told.
+priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
+    let names = play_names(all, wanted)?
+    let m = memory_of(root, s)
+    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try play_named(all, s, m, names[i]) }
     let out = Vec.new<Played>()
-    for source in all {
-        if !(kind_of(source.path) is .Play) { continue }
-        let name = stem(source.path)
-        let steps = steps_of(all, name)?
-        let stop = last_time(steps) + 0.5
-        let Moment { result, .. } = moment(s, steps, stop)?
-        out.push(Played { name, seconds: stop, result: move result })
-    }
+    for t in told { match t { .Ok(p) => out.push(p.clone()), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } } }
     out
 }
 
@@ -257,7 +360,7 @@ priv fn walker(s: Session, moves: Vec<sim.Move>, t: f32) -> scene.Vec3 {
     let from = s.start
     let from_time: f32 = 0.0
     for m in moves {
-        let feet = scene.vec(m.x, floor_at(s.blocks, m.x, m.z, m.y), m.z)
+        let feet = stand(s.blocks, from, scene.vec(m.x, floor_at(s.blocks, m.x, m.z, m.y), m.z))
         if t < m.at {
             // Leave one second before the touch.
             let k = ((t - from_time.max(m.at - 1.0)) / (m.at - from_time.max(m.at - 1.0)).max(0.01)).max(0.0).min(1.0)
@@ -277,114 +380,987 @@ priv fn keep(root: str, name: str, kind: str, data: Vec<u8>, mut out: Vec<Made>)
     out.push(Made { path, kind: kind.clone(), bytes: data.len(), sha256: bytes_hash(data) })
 }
 
-priv fn make_photo(root: str, all: Vec<Source>, s: Session, source: Source, mut out: Vec<Made>) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
-    let p = photo_of(source.text)?
-    let steps = steps_of(all, p.play)?
-    let now = moment(s, steps, p.at)?
-    let blocks = now.blocks.clone()
-    let feet = walker(s, now.result.moves, p.at)
-    for b in figure(feet, 0.35) { blocks.push(b) }
-    let w: u64 = if p.kind == "icon" { 1024 } else { 1920 }
-    let h: u64 = if p.kind == "icon" { 1024 } else { 1080 }
-    let lens = frame_all(now.blocks, p.yaw, p.pitch, p.distance)
-    let raw = png(smooth(picture(blocks, lens, w * 2, h * 2), w * 2, h * 2), w, h)
-    let words: Vec<str> = [beside("bloodstudio-photo"), p.kind.clone(), "100", "50", "50"]
-    for e in p.effects { words.push("$e") }
-    words.push(p.title.clone())
-    let edited = feed("", words, raw, 60)
-    if !edited.ok { fail BadTask { reason: "${source.path}: ${if edited.err.is_empty() { "Blood Photo failed" } else { edited.err }}" } }
-    keep(root, "${stem(source.path)}.png", p.kind, edited.out, mut out)?
+/// Where a work is done: the game, the environment of its programs.
+priv struct Bench { root: str, all: Vec<Source>, s: Session, around: Vec<str> }
+
+/// What was made by a work. `wide`: another play than the one of the recipe may have been
+/// looked at. `sure` is false when a program was stopped: it is not kept for the next time.
+priv struct Done { made: Vec<Made>, wide: bool = false, sure: bool = true, wrong: str = "", ms: u64 = 0 }
+
+// The picture or the film of a recipe, drawn as `studio film` draws: lights, glass,
+// corners, water, and a player. Empty when this program is not there, or when the
+// play has no good instant: the older drawing takes its place.
+priv fn shown_by(tool: str, b: Bench, source: Source, file: str, play: str, mut done: Done) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    done.wide = true
+    if !std.sys.Fs.exists(beside(tool))? { return [] }
+    let path = "${b.root}/build/media/.$file"
+    let made = feed("", [beside(tool), b.root.clone(), "--recette", source.path.clone(), "--vers", path.clone()], "", 600, b.around)
+    if !made.sure { done.sure = false }
+    if !made.ok || !std.sys.Fs.exists(path)? { return [] }
+    done.wide = !std.text.from_utf8_lossy(made.out).contains("\"partie\":${quote(play)}")
+    let data = std.sys.Fs.read(path)?
+    std.sys.Fs.remove(path)?
+    data
 }
 
-priv fn make_sound(root: str, source: Source, mut out: Vec<Made>) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
+priv fn make_photo(b: Bench, source: Source, mut done: Done) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
+    let p = photo_of(source.text)?
+    let steps = steps_of(b.all, p.play)?
+    let w: u64 = if p.kind == "icon" { 1024 } else { 1920 }
+    let h: u64 = if p.kind == "icon" { 1024 } else { 1080 }
+    let raw = shown_by("bloodstudio-vitrine", b, source, "${stem(source.path)}.png", p.play, mut done)?
+    if raw.is_empty() {
+        let s = b.s
+        let now = moment(s, steps, p.at)?
+        let blocks = now.blocks.clone()
+        for b in figure(walker(s, now.result.moves, p.at), 0.35) { blocks.push(b) }
+        let lens = frame_all(now.blocks, p.yaw, p.pitch, p.distance)
+        raw = png(smooth(picture(blocks, lens, w * 2, h * 2, s.sky), w * 2, h * 2), w, h)
+    }
+    let words: Vec<str> = [beside("bloodstudio-paint"), p.kind.clone(), "100", "50", "50"]
+    for e in p.effects { words.push("$e") }
+    words.push(p.title.clone())
+    if !p.font.is_empty() { words.push("--font"); words.push(p.font.clone()) }
+    let edited = feed("", words, raw, 60)
+    if !edited.ok { fail BadTask { reason: "${source.path}: ${if edited.err.is_empty() { "Blood Photo failed" } else { edited.err }}" } }
+    keep(b.root, "${stem(source.path)}.png", p.kind, edited.out, mut done.made)?
+}
+
+priv fn make_sound(b: Bench, source: Source, mut done: Done) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
     let s = sound_of(source.text)?
-    let path = "$root/build/media/${stem(source.path)}.wav"
+    let path = "${b.root}/build/media/${stem(source.path)}.wav"
     let words: Vec<str> = [beside("bloodstudio-audio")]
     if s.music.is_empty() {
         for w in ["sfx", "--preset", s.preset, "--seed", "${s.seed}", "--out", path.clone()] { words.push(w.clone()) }
     } else {
-        for w in ["music", "--preset", s.music, "--bars", "${s.bars}", "--out", path.clone()] { words.push(w.clone()) }
+        for w in ["music", "--preset", s.music.clone(), "--out", path.clone()] { words.push(w.clone()) }
+        if s.bars > 0 || s.music == "loop" || s.music == "adventure" || s.music == "battle" { words.push("--bars"); words.push("${if s.bars == 0 { 4 } else { s.bars }}") }
+        if !s.state.is_empty() { words.push("--state"); words.push(s.state.clone()) }
+        if !s.theme.is_empty() { words.push("--theme"); words.push(s.theme.clone()) }
     }
     if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     let ran = feed("", words, "", 60)
     if !ran.ok { fail BadTask { reason: "${source.path}: ${if ran.err.is_empty() { "the audio tool failed" } else { ran.err }}" } }
     let data = std.sys.Fs.read(path)?
-    keep(root, "${stem(source.path)}.wav", "sound", data, mut out)?
+    keep(b.root, "${stem(source.path)}.wav", "sound", data, mut done.made)?
 }
 
 priv const FRAMES: u64 = 24
 priv const LONGEST: f32 = 60.0
+// The game answers each twelfth of a second: two pictures.
+priv const ANSWERS: u64 = FRAMES / 2
 
-// Film a play script. The world is played again for each half second.
-priv fn make_video(root: str, all: Vec<Source>, s: Session, source: Source, mut out: Vec<Made>) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
-    let v = video_of(source.text)?
+// ---- The play, once, as the camera needs it
+
+/// What changed in the game between two answers.
+priv enum Cue {
+    Part { id: u64, block: Block },
+    Gone { id: u64 },
+    // The whole world again, for a game in the older Blood.
+    World { blocks: Vec<Block> },
+    Place { who: str, at: scene.Vec3 },
+    Touch { who: str, at: scene.Vec3, size: scene.Vec3, solid: bool },
+    Hit { who: str, at: scene.Vec3 },
+    Face { id: u64, cells: Vec<str> },
+}
+
+priv struct Reel { cues: Vec<Vec<Cue>>, fonts: Map<u64, str> }
+
+// One more order for the live game: the actions of studio play, by name, and
+// where the player touches. See docs/PLAY.md.
+priv const FILM_AT: str = "function orders.touch(name, id)"
+priv const FILM: str = r##"function orders.film(verb, ...)
+	local words = { ... }
+	if verb == "font" then
+		local item = numbered[tonumber(words[1])]
+		if not item or item[1].locked or item[1].info.props.Text == nil then return end
+		local face, font = item.FontFace, item.Font
+		local name = face and string.match(rawTostring(face.Family), "([%w]+)%.json$") or font and font.Name or ""
+		return say("film\tfont\t" .. words[1] .. "\t" .. name)
+	end
+	local function spot(how, item)
+		if not item or not item[1].part then return end
+		local p, s = item.Position, extents(item, dataOf(item))
+		say(string.format("film\t%s\t%s\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%d", how, words[1], p.X, p.Y, p.Z, s.X, s.Y, s.Z, item.CanCollide and 1 or 0))
+	end
+	for i, word in words do if string.match(word, "^#%d+$") then words[i] = tonumber(string.sub(word, 2)) end end
+	if verb == "touch" then
+		local who = person(words[1])
+		as(who, function() spot("touch", touchable(words[2])) end)
+	elseif verb == "click" then
+		local item = screenItem(words[1], words[2])
+		if item and item[1].class == "ClickDetector" then item = item.Parent end
+		if item and item[1].class == "Model" then item = touchable(words[2]) end
+		spot("hit", item)
+	end
+	actions[verb](table.unpack(words))
+end
+"##
+
+priv fn real_of(f: Vec<str>, i: u64) -> f32 { if i < f.len() { std.num.parse_f32(f[i]) ?? 0.0 } else { 0.0 } }
+priv fn point_in(f: Vec<str>, i: u64) -> scene.Vec3 { scene.vec(real_of(f, i), real_of(f, i + 1), real_of(f, i + 2)) }
+
+// The elements of the screens have numbers from here.
+priv const ELEMENTS: u64 = 1_000_000_000
+
+priv fn cue_of(line: str, mut fonts: Map<u64, str>) -> Option<Cue> {
+    let f = line.split("\t")
+    if f.len() < 2 { return .None }
+    let id = std.num.parse_u64(f[1]) ?? 0
+    match f[0] {
+        "part" => {
+            if f.len() < 16 { return .None }
+            // Nearly clear: only a place where something happens.
+            let clear = real_of(f, 12)
+            if clear >= 0.97 { return .Some(.Gone { id }) }
+            .Some(.Part { id, block: Block { at: point_in(f, 2), size: point_in(f, 5), clear: if clear < 0.03 { 0.0 } else { clear }, turn: scene.vec(real_of(f, 14), real_of(f, 11), real_of(f, 15)),
+                color: real_of(f, 8).to_i32().to_u32() * 65536 + real_of(f, 9).to_i32().to_u32() * 256 + real_of(f, 10).to_i32().to_u32() } })
+        },
+        "gone" => .Some(.Gone { id }),
+        "gui" => if f.len() < 46 { .None } else { .Some(.Face { id, cells: f }) },
+        "at" => .Some(.Place { who: f[1].clone(), at: point_in(f, 2) }),
+        "film" => {
+            if f[1] == "font" && f.len() > 3 { fonts.insert(std.num.parse_u64(f[2]) ?? 0, f[3].clone()); return .None }
+            if f.len() < 10 { return .None }
+            if f[1] == "hit" { return .Some(.Hit { who: f[2].clone(), at: point_in(f, 3) }) }
+            .Some(.Touch { who: f[2].clone(), at: point_in(f, 3), size: point_in(f, 6), solid: f[9] == "1" })
+        },
+        _ => .None,
+    }
+}
+
+// Two blocks with their tops at one height: the first of the map is seen, as
+// in `picture`. So an answer gives its blocks in the order of their numbers.
+priv fn in_order(all: Vec<Cue>) -> Vec<Cue> {
+    let (out, later) = (Vec.new<Cue>(), Vec.new<(u64, Cue)>())
+    for c in all {
+        match c {
+            .Part { id, .. } => later.push((id, c.clone())),
+            .Gone { id } => later.push((id, c.clone())),
+            _ => out.push(c.clone()),
+        }
+    }
+    later.sort_by({ (a: (u64, Cue), b: (u64, Cue)) -> std.Ordering => a.0.cmp(b.0) })
+    for (_, c) in later { out.push(c.clone()) }
+    out
+}
+
+priv fn cell(text: str) -> str { text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n") }
+
+// Play the whole story once, in a game that stays open.
+priv fn record(tool: str, s: Session, steps: Vec<sim.Step>, count: u64, w: u64, h: u64) -> Reel needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let program = sim.live(s.program, s.parts, [])
+    if !program.contains(FILM_AT) { fail BadTask { reason: "the simulator has changed: no $FILM_AT" } }
+    program = program.replace(FILM_AT, "$FILM$FILM_AT")
+    try {
+        let child = start("", [tool.clone(), "--live", "--game"], 300)?
+        let reel = Reel { cues: [], fonts: Map.new<u64, str>() }
+        let rest = std.bytes.Bytes.new()
+        let orders = "program ${program.len()}\n${program}screen\t$w\t$h\n"
+        let next: u64 = 0
+        let wrong = ""
+        let asked = Set.new<u64>()
+        for i in 0..count {
+            let now = i.to_f32() / ANSWERS.to_f32()
+            while next < steps.len() && steps[next].at <= now + 0.001 {
+                let a = steps[next]
+                next += 1
+                if a.action.starts_with("expect-") || a.action == "close" { continue }
+                orders.push("film\t${a.action}")
+                for word in a.args { orders.push("\t${cell(word)}") }
+                orders.push("\n")
+            }
+            orders.push("step\t${1.0 / ANSWERS.to_f32()}\n")
+            // A game that stopped says why in what it still answers.
+            let _ = try child.write_all(std.bytes.of_str(orders))
+            orders = ""
+            while !(rest.view_of() == b".\n" || std.bytes.ends_with(rest.view_of(), b"\n.\n")) {
+                if (child.read_stdout_some(mut rest) catch { std.sys.IoError { .. } => 0 }) == 0 { wrong = "the game stopped while it was filmed"; break }
+            }
+            let said = std.text.from_utf8_lossy(rest.view_of())
+            rest.clear()
+            let cues = Vec.new<Cue>()
+            for line in said.split("\n") {
+                if line.starts_with("fail\t") { wrong = line[5..line.len()].clone() }
+                if line.starts_with("log\terror\tfilm: ") { wrong = line[10..line.len()].clone() }
+                if cue_of(line, mut reel.fonts) is .Some(c) {
+                    if c is .Face { id, .. } && asked.insert(id) { orders.push("film\tfont\t$id\n") }
+                    cues.push(c)
+                }
+            }
+            reel.cues.push(in_order(cues))
+            if !wrong.is_empty() { break }
+        }
+        child.close_stdin()
+        let _ = std.sys.IoChild.close(move child)?
+        if !wrong.is_empty() { fail BadTask { reason: wrong } }
+        reel
+    } catch { std.sys.IoError { kind, .. } => fail BadTask { reason: "the Luau machine: $kind" }, _ => ? }
+}
+
+// A game in the older Blood cannot stay open: play again for each half second,
+// without its screens.
+priv fn replayed(s: Session, steps: Vec<sim.Step>, count: u64) -> Reel needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let out = Reel { cues: [], fonts: Map.new<u64, str>() }
+    let whole = moment(s, steps, count.to_f32() / ANSWERS.to_f32())?
+    for i in 0..count {
+        let cues = Vec.new<Cue>()
+        let now = i.to_f32() / ANSWERS.to_f32()
+        for m in whole.result.moves {
+            if m.at < now - 0.001 || m.at >= now + 1.0 / ANSWERS.to_f32() - 0.001 { continue }
+            let at = scene.vec(m.x, m.y, m.z)
+            cues.push(.Touch { who: m.who.clone(), at, size: scene.vec(3.0, 3.0, 3.0), solid: true })
+            cues.push(.Place { who: m.who.clone(), at })
+        }
+        if i == 0 { for a in steps { if a.action == "join" { cues.push(.Place { who: a.args[0].clone(), at: scene.vec(s.start.x, s.start.y + 3.0, s.start.z) }) } } }
+        if i % (ANSWERS / 2) == 0 { cues.push(.World { blocks: moment(s, steps, now + 0.01)?.blocks }) }
+        out.cues.push(cues)
+    }
+    out
+}
+
+// The blocks that are there, in the order they came.
+priv struct Stage { ids: Map<u64, u64>, blocks: Vec<Block> }
+
+fn Stage.hear(mut s: Stage, c: Cue) {
+    match c {
+        .Part { id, block } => {
+            if s.ids.lookup(id) is .Some(i) { s.blocks[i] = block } else { s.ids.insert(id, s.blocks.len()); s.blocks.push(block) }
+        },
+        .Gone { id } => {
+            if id >= ELEMENTS { return }
+            let none = scene.vec(0.0, 0.0, 0.0)
+            // One that is not seen yet keeps its place in the order.
+            if s.ids.lookup(id) is .Some(i) { s.blocks[i].size = none } else { s.ids.insert(id, s.blocks.len()); s.blocks.push(Block { at: none, size: none, color: 0 }) }
+        },
+        .World { blocks } => { s.blocks = blocks.clone() },
+        _ => {},
+    }
+}
+
+// As the film shows it: what the player carries is `off` from its place.
+fn Stage.shown(s: Stage, carried: Set<u64>, off: scene.Vec3) -> Vec<Block> {
+    let out = Vec.with_capacity<Block>(s.blocks.len() + 24)
+    for i in 0u64..s.blocks.len() {
+        let b = s.blocks[i]
+        if b.size.x <= 0.0 { continue }
+        if carried.contains(i) { b.at = scene.vec(b.at.x + off.x, b.at.y + off.y, b.at.z + off.z) }
+        out.push(b)
+    }
+    out
+}
+
+fn Stage.seen(s: Stage) -> Vec<Block> {
+    let out = Vec.with_capacity<Block>(s.blocks.len())
+    for b in s.blocks { if b.size.x > 0.0 { out.push(b) } }
+    out
+}
+
+// ---- The players, picture by picture
+
+priv struct Actor {
+    name: str,
+    feet: Vec<scene.Vec3>, yaws: Vec<f32>,
+    // How far the film shows him from where the game has him.
+    off: Vec<scene.Vec3>, hits: Vec<(u64, scene.Vec3)>,
+    // Pictures where the game put him elsewhere at once.
+    cuts: Vec<u64>,
+    here: bool, now: scene.Vec3, body: scene.Vec3,
+    // Where the game holds him while he stands in front of what he touched.
+    held: bool, fresh: Option<(scene.Vec3, scene.Vec3)>, shift: scene.Vec3,
+    busy: u64,
+}
+
+priv fn far_between(a: scene.Vec3, b: scene.Vec3) -> f32 { let d = minus(a, b); dot(d, d).sqrt() }
+
+// Where he stops to touch this, and his way there.
+priv fn Actor.touch(mut a: Actor, blocks: Vec<Block>, at: scene.Vec3, size: scene.Vec3, solid: bool, f: u64) {
+    let flat = solid && size.y <= 2.5 && size.x.min(size.z) >= 4.0
+    let goal = if flat { scene.vec(at.x, at.y + size.y * 0.5, at.z) } else {
+        let spot = stand(blocks, a.now, scene.vec(at.x, floor_under(blocks, at.x, at.z, at.y.max(a.now.y + 1.0), 60.0) ?? a.now.y, at.z))
+        scene.vec(spot.x, floor_under(blocks, spot.x, spot.z, spot.y + 1.0, 60.0) ?? spot.y, spot.z)
+    }
+    if far_between(goal, a.now) > 0.5 && f > 0 {
+        let points = way(blocks, a.now, goal)
+        let long: f32 = 0.0
+        for i in 1..points.len() { let d = minus(points[i], points[i - 1]); long += (d.x * d.x + d.z * d.z).sqrt() }
+        // Twenty studs a second, faster when the story does not leave the time.
+        let n = std.num.max(std.num.min((long / 20.0 * FRAMES.to_f32()).to_i32().to_u64() + 6, if f > a.busy { f - a.busy } else { 0 }), std.num.min(f, 8))
+        let steps = run_along(blocks, points, a.now, goal, n)
+        for i in 0..n {
+            let k = f - n + i
+            a.off[k] = scene.vec(a.off[k].x + steps[i].x - a.feet[k].x, a.off[k].y + steps[i].y - a.feet[k].y, a.off[k].z + steps[i].z - a.feet[k].z)
+            a.feet[k] = steps[i]
+        }
+    }
+    a.now = goal
+    a.fresh = .Some((at, size))
+}
+
+// The game says where he is, two pictures at once.
+priv fn Actor.place(mut a: Actor, at: scene.Vec3, f: u64) {
+    let feet = scene.vec(at.x, at.y - 3.0, at.z)
+    if !a.here { a.here = true; a.now = feet; a.body = at; for i in 0..f { a.feet[i] = feet }; return }
+    if a.fresh is .Some((thing, size)) {
+        // A touch may also send him elsewhere: a gate, a start line.
+        if (at.x - thing.x).abs() < size.x * 0.5 + 2.0 && (at.z - thing.z).abs() < size.z * 0.5 + 2.0 { a.held = true; a.body = at; return }
+    }
+    let far = far_between(at, a.body)
+    if a.held && far < 0.4 { return }
+    if far > 6.0 { a.now = feet; a.shift = scene.vec(0.0, 0.0, 0.0); a.cuts.push(f) }
+    else {
+        if a.held { a.shift = scene.vec(a.now.x - a.body.x, a.now.y - a.body.y + 3.0, a.now.z - a.body.z) }
+        a.shift = scene.vec(a.shift.x * 0.85, a.shift.y * 0.85, a.shift.z * 0.85)
+        a.now = scene.vec(feet.x + a.shift.x, feet.y + a.shift.y, feet.z + a.shift.z)
+    }
+    a.held = false
+    a.body = at
+}
+
+// Where the game has him.
+fn Actor.real(a: Actor, f: u64) -> scene.Vec3 { minus(a.feet[f], a.off[f]) }
+
+// The angle that looks along a way: 0 is towards -z.
+priv fn angle_to(d: scene.Vec3) -> f32 { (0.0 - d.x).atan2(0.0 - d.z) / 0.017453292 }
+
+// Where he looks: along his way, or at what he hits.
+priv fn Actor.turn(mut a: Actor, middle: scene.Vec3) {
+    let now = angle_to(minus(middle, a.feet[0]))
+    let want = now
+    for f in 0..a.feet.len() {
+        if a.cuts.contains(f) { now = want }
+        else if f > 0 {
+            let d = minus(a.feet[f], a.feet[f - 1])
+            if d.x * d.x + d.z * d.z > 0.0016 { want = angle_to(d) }
+        }
+        for (at, thing) in a.hits {
+            let d = minus(thing, a.feet[f])
+            if f + 3 >= at && f < at + 8 && d.x * d.x + d.z * d.z > 0.2 { want = angle_to(d) }
+        }
+        now += around(now, want) * 0.28
+        a.yaws.push(now)
+    }
+}
+
+fn Actor.blow(a: Actor, f: u64) -> f32 {
+    let out: f32 = 0.0
+    for (at, _) in a.hits { out = out.max(1.0 - (f.to_f32() - at.to_f32()).abs() / 5.0) }
+    out
+}
+
+priv fn is_act(name: str) -> bool { name is "touch" | "click" | "use" | "key" | "buy" | "send" | "go" | "join" }
+
+priv fn actors_of(reel: Reel, steps: Vec<sim.Step>, frames: u64) -> Vec<Actor> {
+    let out = Vec.new<Actor>()
+    let zero = scene.vec(0.0, 0.0, 0.0)
+    for s in steps {
+        if s.action != "join" { continue }
+        let known = false
+        for a in out { if a.name == s.args[0] { known = true } }
+        if !known { out.push(Actor { name: s.args[0].clone(), feet: Vec.filled<scene.Vec3>(frames, zero), off: Vec.filled<scene.Vec3>(frames, zero), yaws: [], hits: [], cuts: [], here: false, now: zero, body: zero, held: false, fresh: .None, shift: zero, busy: 0 }) }
+    }
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let next: u64 = 0
+    let first = Vec.new<Block>()
+    for i in 0u64..reel.cues.len() {
+        let f = i * 2
+        let was = [a.now for a in out]
+        for a in mut out { a.fresh = .None }
+        for c in reel.cues[i] {
+            stage.hear(c)
+            match c {
+                .Touch { who, at, size, solid } => {
+                    for k in 0u64..out.len() {
+                        if out[k].name != who { continue }
+                        out[k].touch(stage.seen(), at, size, solid, f)
+                        was[k] = out[k].now
+                        if solid && !(size.y <= 2.5 && size.x.min(size.z) >= 4.0) { out[k].hits.push((f, at)) }
+                    }
+                },
+                .Hit { who, at } => { for k in 0u64..out.len() { if out[k].name == who { out[k].hits.push((f, at)) } } },
+                .Place { who, at } => { for k in 0u64..out.len() { if out[k].name == who { out[k].place(at, f) } } },
+                _ => {},
+            }
+        }
+        if i == 0 { first = stage.seen() }
+        while next < steps.len() && steps[next].at <= i.to_f32() / ANSWERS.to_f32() + 0.001 {
+            if is_act(steps[next].action) { for k in 0u64..out.len() { if out[k].name == steps[next].args[0] { out[k].busy = f + 5 } } }
+            next += 1
+        }
+        for k in 0u64..out.len() {
+            let a = out[k].now
+            let cut = out[k].cuts.contains(f) || !out[k].here
+            let real = out[k].body
+            for j in f..std.num.min(f + 2, frames) { out[k].off[j] = scene.vec(a.x - real.x, a.y - real.y + 3.0, a.z - real.z) }
+            if f < frames { out[k].feet[f] = if cut { a } else { scene.vec(mix(was[k].x, a.x, 0.5), mix(was[k].y, a.y, 0.5), mix(was[k].z, a.z, 0.5)) } }
+            if f + 1 < frames { out[k].feet[f + 1] = a }
+        }
+    }
+    let (lo, hi) = bounds(first)
+    for a in mut out { a.turn(scene.vec((lo.x + hi.x) * 0.5, 0.0, (lo.z + hi.z) * 0.5)) }
+    out
+}
+
+// ---- The camera of each kind of game
+
+// A number of the settings of a kit, such as `High: 62,`.
+priv fn setting_number(all: Vec<Source>, kit: str, name: str) -> Option<f32> {
+    for s in all {
+        if s.path != "code/shared/${kit}Settings.blood" { continue }
+        let .Some(text) = setting(s.text, name) else { continue }
+        return .Some(std.num.parse_f32(text.split(",")[0].trim()) ?? continue)
+    }
+    .None
+}
+
+priv fn has_kit(all: Vec<Source>, kit: str) -> bool {
+    for s in all { if s.path == "code/shared/${kit}Settings.blood" { return true } }
+    false
+}
+
+/// What the file `.video` says, and for the rest what suits this game.
+priv fn stand_of(v: Video, all: Vec<Source>) -> Stand {
+    let out = if has_kit(all, "Vue") { Stand { view: "dessus", high: setting_number(all, "Vue", "High") ?? 62.0, distance: setting_number(all, "Vue", "Tilt") ?? 14.0 } }
+        // The gate that comes, and the road after it.
+        else if has_kit(all, "Course") { Stand { view: "epaule", high: 7.0, distance: 17.0, ahead: 7.0 } }
+        // From high enough to see what is under the platforms: nothing.
+        else if has_kit(all, "Obby") { Stand { view: "epaule", high: 12.0, distance: 19.0, ahead: 4.0 } }
+        // The factory grows all around the player.
+        else if has_kit(all, "Tycoon") { Stand { view: "orbite", high: 14.0, distance: 25.0 } }
+        else if has_kit(all, "Ennemis") { Stand { view: "epaule", high: 8.0, distance: 18.0 } }
+        else { Stand { view: "epaule", high: 9.0, distance: 19.0 } }
+    if !v.view.is_empty() && v.view != out.view {
+        out = match v.view {
+            "dessus" => Stand { view: "dessus", high: 62.0, distance: 14.0 },
+            "orbite" => Stand { view: "orbite", high: 12.0, distance: 22.0 },
+            _ => Stand { view: "epaule", high: 9.0, distance: 19.0 },
+        }
+    }
+    if v.high > 0.0 { out.high = v.high }
+    if v.distance >= 0.0 { out.distance = v.distance }
+    out
+}
+
+// Whole map at first, then the player: three seconds when the story leaves them.
+priv fn opening_of(steps: Vec<sim.Step>, frames: u64) -> u64 {
+    let first: f32 = 1000.0
+    for s in steps { if is_act(s.action) && s.action != "join" { first = first.min(s.at) } }
+    std.num.min(((first - 1.0).max(1.8).min(3.2) * FRAMES.to_f32()).to_i32().to_u64(), frames / 2)
+}
+
+// A boat around the player goes where he goes: it does not hide him, and it is
+// shown where he is shown. The places of its blocks on the stage.
+priv fn carried_by(hero: Actor, reel: Reel) -> Set<u64> {
+    let out = Set.new<u64>()
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let before = scene.vec(0.0, 0.0, 0.0)
+    for i in 0u64..reel.cues.len() {
+        let f = i * 2
+        if f >= hero.feet.len() { break }
+        let step = if i > 0 { minus(hero.real(f), hero.real(f - 2)) } else { before }
+        for c in reel.cues[i] {
+            if c is .Part { id, block } && stage.ids.lookup(id) is .Some(k) && stage.blocks[k].size.x > 0.0 && far_between(block.at, hero.real(f)) < 12.0 {
+                let moved = minus(block.at, stage.blocks[k].at)
+                // His own computer may move it one answer later.
+                for way in [step, before] { if dot(way, way) > 0.02 && far_between(moved, way) < 0.55 * dot(way, way).sqrt().min(2.0) { out.insert(k) } }
+            }
+            stage.hear(c)
+        }
+        before = step
+    }
+    out
+}
+
+/// One film before it is drawn: where everybody is, and the camera.
+priv struct Shoot { reel: Reel, actors: Vec<Actor>, lenses: Vec<Lens>, first: u64, scenes: Vec<Scene>, carried: Set<u64>, start: Vec<Block> }
+
+priv fn shoot(tool: str, all: Vec<Source>, s: Session, v: Video) -> Shoot needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
     let steps = steps_of(all, v.play)?
-    let length = (last_time(steps) + 2.0).min(LONGEST)
+    let frames = ((last_time(steps) + 2.0).min(LONGEST) * FRAMES.to_f32()).to_i32().to_u64()
+    let count = (frames + 1) / 2
+    let live = s.program.contains("function __live(") && !s.program.contains("function __live() error")
+    let reel = if live { record(tool, s, steps, count, (v.width.to_f32() / SCREEN).to_i32().to_u64(), (v.height.to_f32() / SCREEN).to_i32().to_u64())? } else { replayed(s, steps, count)? }
+    let actors = actors_of(reel, steps, frames)
+    if actors.is_empty() { fail BadTask { reason: "play/${v.play}.play has no player to film: add a line such as join Ana" } }
+    let hero = actors[0]
+    let stand = stand_of(v, all)
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let scenes = Vec.new<Scene>()
+    let start = Vec.new<Block>()
+    let first = opening_of(steps, frames)
+    let carried = carried_by(hero, reel)
+    for i in 0..count {
+        for c in reel.cues[i] { stage.hear(c) }
+        let near = Vec.new<Block>()
+        for k in 0u64..stage.blocks.len() { if stage.blocks[k].size.x > 0.0 && !carried.contains(k) { near.push(stage.blocks[k]) } }
+        if i == 0 { start = near.clone() }
+        scenes.push(Scene { blocks: close_to(near, hero.feet[i * 2], stand.distance + 20.0) })
+    }
+    let lenses = cameras(stand, scenes, hero.feet, hero.yaws, hero.cuts)
+    lenses = opening(start, hero.feet, lenses, first, v.width.to_f32(), v.height.to_f32())
+    Shoot { reel: move reel, actors, lenses, first, scenes, carried, start }
+}
+
+// ---- The screens of the game
+
+// Pixels of the film for one of the screen: letters one reads on a phone.
+priv const SCREEN: f32 = 1.25
+
+// The dots of a picture of ui that are not empty: where, red green blue, and
+// how much of what is under stays.
+priv struct Layer { dots: Vec<(u32, f32, f32, f32, f32)> }
+
+priv fn layer_of(doc: ui.Document, w: u64, h: u64, mut faces: ui.Fonts) -> Layer needs { std.sys.Fs } {
+    // The fonts are read once.
+    let missing = false
+    for n in doc.nodes { if ui.has_text(n.class_name) && faces.find(n.font).is_none() { missing = true } }
+    if missing { faces = ui.load_fonts(ui.Document { title: "", theme: "", device: "", nodes: every_font() }, ui.font_home()) }
+    let device = ui.Device { name: "film", width: w.to_u32(), height: h.to_u32(), inset_top: 0, inset_bottom: 0 }
+    let sheet = ui.sheet_of("film", doc, ui.resolve_with(doc, device, faces), faces, 1)
+    let out = Layer { dots: [] }
+    for i in 0u64..w * h {
+        let a = sheet.px[i * 4 + 3]
+        if a > 0.002 { out.dots.push((i.to_u32(), sheet.px[i * 4] * 255.0, sheet.px[i * 4 + 1] * 255.0, sheet.px[i * 4 + 2] * 255.0, 1.0 - a)) }
+    }
+    out
+}
+
+priv const FONTS: [str; 14] = ["SourceSans", "SourceSansBold", "GothamMedium", "GothamBold", "GothamBlack", "Sarpanch", "FredokaOne", "LuckiestGuy", "Bangers", "Fondamento", "GrenzeGotisch", "Merriweather", "PermanentMarker", "Gotham"]
+
+priv fn every_font() -> Vec<ui.Node> { [{ let n = ui.Node.blank("TextLabel", "F"); n.font = name.clone(); n } for name in FONTS] }
+
+priv fn known_font(name: str) -> bool { for f in FONTS { if f == name { return true } }; false }
+
+// The name that studio/ui knows for a family and its weight.
+priv fn font_named(family: str, bold: bool) -> str {
+    if bold && known_font("${family}Bold") { return "${family}Bold" }
+    if known_font(family) { return family.clone() }
+    if bold { "GothamBold" } else { "GothamMedium" }
+}
+
+priv fn Layer.over(l: Layer, mut rgb: Vec<u8>, strong: f32) {
+    for (i, r, g, b, keep) in l.dots {
+        let (k, under) = (i.to_u64() * 3, 1.0 - (1.0 - keep) * strong)
+        rgb[k] = byte_of(rgb[k].to_f32() * under + r * strong + 0.5)
+        rgb[k + 1] = byte_of(rgb[k + 1].to_f32() * under + g * strong + 0.5)
+        rgb[k + 2] = byte_of(rgb[k + 2].to_f32() * under + b * strong + 0.5)
+    }
+}
+
+priv fn margin(f: Vec<str>, i: u64) -> ui.UDim { ui.udim(0.0, (real_of(f, i) * SCREEN).round().to_i32()) }
+priv fn side_named(v: f32, names: [str; 3]) -> str { names[v.max(0.0).min(2.0).to_i32().to_u64()].clone() }
+
+priv fn add_node(mut all: Vec<ui.Node>, move n: ui.Node, parent: u64) -> u64 {
+    let id = all.len()
+    n.parent = parent.to_i32()
+    all.push(n)
+    all[parent].children.push(id)
+    id
+}
+
+priv fn unescaped(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    // A mark that no text of a game has holds the place of a true backslash.
+    s.replace("\\\\", "\u{1}").replace("\\n", "\n").replace("\\t", " ").replace("\u{1}", "\\")
+}
+
+priv fn tint_of(f: Vec<str>, i: u64) -> ui.Color { ui.rgb(byte_of(real_of(f, i)), byte_of(real_of(f, i + 1)), byte_of(real_of(f, i + 2))) }
+priv fn spot_of(x: f32, y: f32) -> ui.UDim2 { ui.udim2(0.0, (x * SCREEN).round().to_i32(), 0.0, (y * SCREEN).round().to_i32()) }
+
+/// What the game shows on the screen now, from its `gui` lines: docs/PLAY.md and
+/// the top of studio/sim/existing_gui.blood.
+priv fn screen_doc(faces: Map<u64, Vec<str>>, fonts: Map<u64, str>) -> ui.Document {
+    let rows = Vec.new<(f32, u64)>()
+    for id in faces.keys_view() { if faces.lookup(id) is .Some(f) { rows.push((real_of(f, 2), id)) } }
+    rows.sort_by({ (a: (f32, u64), b: (f32, u64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } })
+    let root = ui.Node.blank("ScreenGui", "Film")
+    root.ignore_inset = true
+    let all: Vec<ui.Node> = [root]
+    let z: i32 = 0
+    for (_, id) in rows {
+        let .Some(f) = faces.lookup(id) else { continue }
+        // The pictures of Roblox are not here.
+        if f[7] == "image" { continue }
+        z += 1
+        let (x, y, w, h) = (real_of(f, 20), real_of(f, 21), real_of(f, 22), real_of(f, 23))
+        let (cx, cy, cw, ch) = (real_of(f, 24), real_of(f, 25), real_of(f, 26), real_of(f, 27))
+        let (up, ox, oy): (u64, f32, f32) = (0, 0.0, 0.0)
+        if cx > x + 0.5 || cy > y + 0.5 || cx + cw < x + w - 0.5 || cy + ch < y + h - 0.5 {
+            let frame = ui.Node.blank("Frame", "Cut")
+            frame.background_transparency = 1.0
+            frame.clips = true
+            frame.zindex = z
+            frame.position = spot_of(cx, cy)
+            frame.size = spot_of(cw, ch)
+            up = add_node(mut all, move frame, 0)
+            ox = cx; oy = cy
+        }
+        let n = ui.Node.blank("TextLabel", "E")
+        n.zindex = z
+        n.position = spot_of(x - ox, y - oy)
+        n.size = spot_of(w, h)
+        n.background = tint_of(f, 8)
+        n.background_transparency = real_of(f, 11)
+        n.text_color = tint_of(f, 12)
+        n.text_transparency = real_of(f, 15)
+        n.text_size = real_of(f, 16) * SCREEN
+        n.text = unescaped(f[19])
+        n.font = font_named(fonts.lookup(id) ?? "", real_of(f, 31) >= 600.0)
+        n.text_x = side_named(real_of(f, 28), ["Left", "Center", "Right"])
+        n.text_y = side_named(real_of(f, 29), ["Top", "Center", "Bottom"])
+        let mode = real_of(f, 30).to_i32()
+        n.text_wrapped = mode % 2 == 1
+        let e = add_node(mut all, move n, up)
+        if real_of(f, 17) > 0.0 {
+            let corner = ui.Node.blank("UICorner", "C")
+            corner.corner = ui.udim(0.0, (real_of(f, 17) * SCREEN).round().to_i32())
+            let _ = add_node(mut all, move corner, e)
+        }
+        for (i, kind) in [(32u64, "Border"), (37u64, "Contextual")] {
+            if real_of(f, i + 4) <= 0.0 || real_of(f, i + 3) >= 1.0 { continue }
+            let edge = ui.Node.blank("UIStroke", "S")
+            edge.stroke_mode = kind.clone()
+            edge.stroke_color = tint_of(f, i)
+            edge.stroke_transparency = real_of(f, i + 3)
+            edge.stroke_thickness = real_of(f, i + 4) * SCREEN
+            let _ = add_node(mut all, move edge, e)
+        }
+        if real_of(f, 42) + real_of(f, 43) + real_of(f, 44) + real_of(f, 45) > 0.0 {
+            let p = ui.Node.blank("UIPadding", "P")
+            p.pad_left = margin(f, 42); p.pad_top = margin(f, 43); p.pad_right = margin(f, 44); p.pad_bottom = margin(f, 45)
+            let _ = add_node(mut all, move p, e)
+        }
+    }
+    ui.Document { title: "film", theme: "", device: "", nodes: all }
+}
+
+// The name of the game, large, over the map.
+priv fn title_doc(title: str, w: u64) -> ui.Document {
+    let root = ui.Node.blank("ScreenGui", "Film")
+    root.ignore_inset = true
+    let all: Vec<ui.Node> = [root]
+    let n = ui.Node.blank("TextLabel", "Title")
+    n.size = ui.udim2(0.92, 0, 0.3, 0)
+    n.position = ui.udim2(0.04, 0, 0.66, 0)
+    n.background_transparency = 1.0
+    n.text = title.clone()
+    n.font = "FredokaOne"
+    n.text_color = ui.rgb(255, 255, 255)
+    n.text_size = (w.to_f32() * 1.35 / title.char_count().to_f32().max(6.0)).min(w.to_f32() * 0.1)
+    n.text_wrapped = true
+    let e = add_node(mut all, move n, 0)
+    let edge = ui.Node.blank("UIStroke", "S")
+    edge.stroke_color = ui.rgb(24, 28, 52)
+    edge.stroke_thickness = w.to_f32() * 0.007
+    let _ = add_node(mut all, move edge, e)
+    ui.Document { title: "film", theme: "", device: "", nodes: all }
+}
+
+// ---- The film
+
+priv const SHIRTS: [u32; 4] = [0xe8453c, 0x3fa34d, 0xf2a93b, 0x8c5fd0]
+
+// Film a play script.
+priv fn make_video(b: Bench, source: Source, mut done: Done) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
+    let (root, all, s) = (b.root.clone(), b.all.clone(), b.s.clone())
+    let v = video_of(source.text)?
     let name = stem(source.path)
     let target = "$root/build/media/$name.mp4"
     if std.sys.Fs.exists(target)? { std.sys.Fs.remove(target)? }
-    let words: Vec<str> = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${v.width}x${v.height}", "-r", "$FRAMES", "-i", "-"]
+    let film = shown_by("bloodstudio-film", b, source, "$name.mp4", v.play, mut done)?
+    if !film.is_empty() { done.wide = false; keep(root, "$name.mp4", "video", film, mut done.made)?; return }
+    let words: Vec<str> = [beside("bloodstudio-clip"), "--size", "${v.width}x${v.height}", "--fps", "$FRAMES", "--out", target.clone()]
     let track = "$root/build/media/.$name-music.wav"
     if !v.music.is_empty() {
         if std.sys.Fs.exists(track)? { std.sys.Fs.remove(track)? }
         let made = feed("", [beside("bloodstudio-audio"), "music", "--preset", v.music.clone(), "--bars", "16", "--out", track.clone()], "", 60)
         if !made.ok { fail BadTask { reason: "${source.path}: ${made.err}" } }
-        for w in ["-stream_loop", "-1", "-i", track.clone(), "-shortest", "-c:a", "aac", "-b:a", "128k"] { words.push(w.clone()) }
+        // The music begins again until the film ends.
+        words.push("--sound")
+        words.push("$track+")
     }
-    for w in ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-threads", "2", "-map_metadata", "-1", "-fflags", "+bitexact", "-movflags", "+faststart", target.clone()] { words.push(w.clone()) }
-    let whole = moment(s, steps, length)?
-    let now = moment(s, steps, 0.01)?
+    let shot = shoot(machine(), all, s, v) catch { BadTask { reason } => fail BadTask { reason: "${source.path}: $reason" } }
+    let faces = ui.Fonts.none()
+    let title = if v.title.is_empty() { Layer { dots: [] } } else { layer_of(title_doc(v.title, v.width), v.width, v.height, mut faces) }
     let child = start("", words, 300)?
-    let loaded: u64 = 0
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let shown = Map.new<u64, Vec<str>>()
+    let (screen, stale) = (Layer { dots: [] }, false)
     let failed = try {
-        for f in 0..(length * FRAMES.to_f32()).to_i32().to_u64() {
-            let t = f.to_f32() / FRAMES.to_f32()
-            let slot = f / (FRAMES / 2)
-            if slot != loaded { loaded = slot; now = moment(s, steps, t + 0.01)? }
-            let feet = walker(s, whole.result.moves, t)
-            let before = walker(s, whole.result.moves, (t - 0.08).max(0.0))
-            let walking = (feet.x - before.x).abs() + (feet.z - before.z).abs() > 0.001
-            let blocks = now.blocks.clone()
-            for b in figure(feet, if walking { (t * 14.0).sin() * 0.7 } else { 0.0 }) { blocks.push(b) }
-            // Open on the whole map, then follow the player.
-            let far = frame_all(s.blocks, 35.0 + (t * 0.5).sin() * 18.0, 26.0, 0.95)
-            let close = orbit(scene.vec(feet.x, feet.y + 3.0, feet.z), 22.0, 35.0 + (t * 0.5).sin() * 18.0, 24.0)
-            let k = (t / 1.8).min(1.0)
-            let ease = k * k * (3.0 - 2.0 * k)
-            let lens = Lens {
-                eye: scene.vec(mix(far.eye.x, close.eye.x, ease), mix(far.eye.y, close.eye.y, ease), mix(far.eye.z, close.eye.z, ease)),
-                target: scene.vec(mix(far.target.x, close.target.x, ease), mix(far.target.y, close.target.y, ease), mix(far.target.z, close.target.z, ease)),
+        for f in 0..shot.lenses.len() {
+            if f % 2 == 0 {
+                for c in shot.reel.cues[f / 2] {
+                    stage.hear(c)
+                    match c {
+                        .Face { id, cells } => { shown.insert(id, cells.clone()); stale = true },
+                        .Gone { id } => { if id >= ELEMENTS { let _ = shown.remove(id); stale = true } },
+                        _ => {},
+                    }
+                }
             }
-            child.write_all(picture(blocks, lens, v.width, v.height))?
+            let now = stage.shown(shot.carried, shot.actors[0].off[f])
+            for k in 0u64..shot.actors.len() {
+                let a = shot.actors[k]
+                if !a.here { continue }
+                let d = minus(a.feet[f], a.feet[if f > 0 { f - 1 } else { 0 }])
+                let stride = if d.x * d.x + d.z * d.z > 0.0016 { (f.to_f32() * 0.58).sin() * 0.7 } else { 0.0 }
+                for b in figure(a.feet[f], stride, a.yaws[f], a.blow(f), SHIRTS[k % 4]) { now.push(b) }
+            }
+            let rgb = picture(now, shot.lenses[f], v.width, v.height, s.sky)
+            if f < shot.first {
+                let t = f.to_f32() / shot.first.to_f32()
+                title.over(mut rgb, (t * 8.0).min(1.0) * ((0.8 - t) * 6.0).max(0.0).min(1.0))
+            } else {
+                if stale { screen = layer_of(screen_doc(shown, shot.reel.fonts), v.width, v.height, mut faces); stale = false }
+                screen.over(mut rgb, ((f - shot.first + 1).to_f32() / 8.0).min(1.0))
+            }
+            child.write_all(rgb)?
         }
         ""
-    } catch {
-        std.sys.IoError { kind, .. } => "ffmpeg stopped: $kind",
-        BadTask { reason } => reason,
-    }
+    } catch { std.sys.IoError { kind, .. } => "bloodstudio-clip stopped: $kind" }
     child.close_stdin()
-    let done = std.sys.IoChild.close(move child)?
+    let ended = std.sys.IoChild.close(move child)?
     if !v.music.is_empty() { std.sys.Fs.remove(track)? }
-    if !failed.is_empty() || done.status != (.Code { code: 0 }) {
-        fail BadTask { reason: "${source.path}: $failed ${done.stderr.trim()}" }
+    if !failed.is_empty() || ended.status != (.Code { code: 0 }) {
+        fail BadTask { reason: "${source.path}: $failed ${ended.stderr.trim()}" }
     }
     let data = std.sys.Fs.read(target)?
-    keep(root, "$name.mp4", "video", data, mut out)?
+    keep(root, "$name.mp4", "video", data, mut done.made)?
 }
 
-priv fn make_media(root: str, all: Vec<Source>, s: Session) -> Vec<Made> needs { std.sys.Fs, std.sys.Process } fails { BadTask, std.sys.IoError } {
+// The icon and the four thumbnails of studio vitrine: moments of the plays, with a
+// player. What a game cannot show is not an error of `make`.
+priv const SHOWCASE: [str; 5] = ["Icone", "Miniature1", "Miniature2", "Miniature3", "Miniature4"]
+
+priv fn make_showcase(b: Bench, mut done: Done) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let tool = beside("bloodstudio-vitrine")
+    if !std.sys.Fs.exists(tool)? { return }
+    if !feed("", [tool, b.root.clone(), "--vers", "${b.root}/build/vitrine"], "", 600, b.around).sure { done.sure = false }
+    for name in SHOWCASE {
+        // A recipe that somebody wrote under this name goes first.
+        if b.all.any({ x => kind_of(x.path) is .Image && stem(x.path) == name }) { continue }
+        let data = std.sys.Fs.read("${b.root}/build/vitrine/$name.png") catch { std.sys.IoError { .. } => {
+            // The one of an older game must not stay.
+            if std.sys.Fs.exists("${b.root}/build/media/$name.png")? { std.sys.Fs.remove("${b.root}/build/media/$name.png")? }
+            continue
+        } }
+        keep(b.root, "$name.png", if name == "Icone" { "icon" } else { "thumbnail" }, data, mut done.made)?
+    }
+}
+
+// ---- What is made again, and what stays
+
+priv const KEPT_MEDIA: str = "build/garde/medias"
+
+/// What a work gave the last time: one file of build/garde/medias for each.
+@derive(std.Json)
+priv struct KeptWork { work: str, key: str, wide: bool, files: Vec<KeptFile> }
+@derive(std.Json)
+priv struct KeptFile { name: str, kind: str, bytes: u64, sha256: str }
+
+/// A recipe, or the showcase. `narrow` is the hash of all that its files show; `wide` also
+/// counts the other plays, for a picture that looked for its instant in them.
+priv struct Work { name: str, source: Option<Source>, narrow: str, wide: str }
+
+// The programs of the studio that were already read: the showcase needs those of a photo.
+priv fn programs_sum(tools: [str], mut known: Map<str, str>) -> str needs { std.sys.Fs } {
+    let out = ""
+    for t in tools {
+        if !known.contains(t) { let data: Vec<u8> = std.sys.Fs.read(t) catch { std.sys.IoError { .. } => [] }; known.insert(t.clone(), bytes_hash(data)) }
+        out.push("${known.lookup(t) ?? ""}\n")
+    }
+    out
+}
+
+// The lines of a game that choose the colours and the language of the words of its thumbnails.
+priv fn worded(root: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for file in ["studio.fiche", "studio.game"] {
+        let text = std.sys.Fs.read_text("$root/$file") ?? ""
+        if text.is_empty() { continue }
+        out.push("$file\n")
+        for line in text.lines() { if line.starts_with("theme ") || line.starts_with("genre ") || line.starts_with("langue ") { out.push("$line\n") } }
+    }
+    out
+}
+
+// The text of the play that a recipe names.
+priv fn played_by(all: Vec<Source>, recipe: str) -> str {
+    for line in recipe.lines() {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 2 && w[0] == "play" { for x in all { if x.path == "play/${w[1]}.play" { return text_hash(x.text) } } }
+    }
+    ""
+}
+
+/// Every medium of a game, in the order of the answer, with the hash of what decides it: the
+/// programs, the recipe, and for a picture or a film the built game and its plays.
+priv fn works_of(root: str, name: str, all: Vec<Source>, s: Session, place: [u8]) -> Vec<Work> needs { std.sys.Fs, std.sys.Env } {
+    let known = Map.new<str, str>()
+    let me = "/proc/self/exe"
+    let drawn = programs_sum([me.clone(), beside("bloodstudio-vitrine"), beside("bloodstudio-paint"), machine()], mut known)
+    let filmed = programs_sum([me.clone(), beside("bloodstudio-film"), beside("bloodstudio-clip"), beside("bloodstudio-audio"), machine()], mut known)
+    let heard = programs_sum([beside("bloodstudio-audio")], mut known)
+    let shelf = mesh.assets_folder(std.sys.Env.var("BLOODSTUDIO_ASSETS") ?? "", std.sys.Env.var("HOME") ?? "")
+    // A picture of Roblox keeps its number for ever: what came on this computer is in the names.
+    let assets = [e.name.clone() for e in std.sys.Fs.list(shelf) catch { std.sys.IoError { .. } => [] }]
+    assets.sort()
+    let world = "${std.sys.Env.var("BLOODSTUDIO_ENGINE") ?? ""}\n${std.text.join(assets, " ")}\n${text_hash(s.program)}\n${text_hash(s.parts)}\n${bytes_hash(place)}"
+    let plays = ""
+    let told = ""
+    for x in all {
+        if kind_of(x.path) is .Play { plays.push("${x.path} ${text_hash(x.text)}\n") }
+        if kind_of(x.path) is .Promise { told.push("${x.path} ${text_hash(x.text)}\n") }
+    }
+    let out = Vec.new<Work>()
+    for x in all {
+        let recipe = "${x.path}\n${x.text}"
+        let (narrow, wide) = match kind_of(x.path) {
+            .Image => ("$drawn$recipe\n$world\n${played_by(all, x.text)}", "$drawn$recipe\n$world\n$plays$told"),
+            // Without a title, a film takes the name of the game.
+            .Video => ("$filmed$recipe\n$world\n$name\n${played_by(all, x.text)}", "$filmed$recipe\n$world\n$name\n${played_by(all, x.text)}\n$told"),
+            .Sound => ("$heard$recipe", "$heard$recipe"),
+            _ => continue,
+        }
+        out.push(Work { name: x.path.clone(), source: .Some(x.clone()), narrow: text_hash(narrow), wide: text_hash(wide) })
+    }
+    let own = std.text.join([x.path.clone() for x in all if kind_of(x.path) is .Image && SHOWCASE.any({ n => n == stem(x.path) })], " ")
+    let all_plays = text_hash("$drawn$world\n$plays${worded(root)}$own")
+    out.push(Work { name: "vitrine", source: .None, narrow: all_plays.clone(), wide: all_plays })
+    out
+}
+
+priv fn kept_file(root: str, work: str) -> str { "$root/$KEPT_MEDIA/${work.replace("/", ".")}.json" }
+
+/// What this work gave, when it still holds and when each of its files is as it was left.
+priv fn still_there(root: str, w: Work) -> Option<Vec<Made>> needs { std.sys.Fs } {
+    let k = std.json.decode<KeptWork>(std.sys.Fs.read_text(kept_file(root, w.name)) ?? "") ?? return .None
+    if k.work != w.name || k.key != (if k.wide { w.wide } else { w.narrow }) { return .None }
     let out = Vec.new<Made>()
-    std.sys.Fs.make_dir_all("$root/build/media")?
-    for source in all {
+    for f in k.files {
+        let data = std.sys.Fs.read("$root/build/media/${f.name}") catch { std.sys.IoError { .. } => return .None }
+        if data.len() != f.bytes || bytes_hash(data) != f.sha256 { return .None }
+        out.push(Made { path: "build/media/${f.name}", kind: f.kind.clone(), bytes: f.bytes, sha256: f.sha256.clone() })
+    }
+    .Some(out)
+}
+
+// A recipe that cannot be read is told at once, and not after the films of the others.
+priv fn readable(all: Vec<Source>, w: Work) fails { BadTask } {
+    let .Some(x) = w.source else { return }
+    try {
+        match kind_of(x.path) {
+            .Image => { let _ = steps_of(all, photo_of(x.text)?.play)? },
+            .Sound => { let _ = sound_of(x.text)? },
+            _ => { let _ = steps_of(all, video_of(x.text)?.play)? },
+        }
+    } catch { BadRecipe { reason } => fail BadTask { reason: "${x.path}: $reason" }, _ => ? }
+}
+
+// The files of a recipe that is no longer there, what a `make` that was stopped had begun,
+// and nothing that `make` did not write.
+priv fn sweep_media(root: str, works: [Work]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$root/build/media")? { if e.name.starts_with(".") && e.kind is .File { std.sys.Fs.remove("$root/build/media/${e.name}")? } }
+    let all = std.sys.Fs.list("$root/$KEPT_MEDIA") catch { std.sys.IoError { .. } => return }
+    let (here, owned) = ([w.name.clone() for w in works], Set.new<str>())
+    let gone = Vec.new<KeptWork>()
+    for e in all {
+        let k = std.json.decode<KeptWork>(std.sys.Fs.read_text("$root/$KEPT_MEDIA/${e.name}") ?? "") ?? continue
+        if here.contains(k.work) { for f in k.files { let _ = owned.insert(f.name.clone()) } } else { gone.push(k) }
+    }
+    for k in gone {
+        for f in k.files { if !owned.contains(f.name) && !f.name.contains("/") && std.sys.Fs.exists("$root/build/media/${f.name}")? { std.sys.Fs.remove("$root/build/media/${f.name}")? } }
+        std.sys.Fs.remove(kept_file(root, k.work))?
+    }
+}
+
+priv fn make_one(b: Bench, w: Work) -> Done needs { std.sys.Fs, std.sys.Process } fails { BadTask, std.sys.IoError } {
+    let done = Done { made: [] }
+    if w.source is .Some(source) {
         try {
             match kind_of(source.path) {
-                .Image => make_photo(root, all, s, source, mut out)?,
-                .Sound => make_sound(root, source, mut out)?,
-                .Video => make_video(root, all, s, source, mut out)?,
-                _ => {},
+                .Image => make_photo(b, source, mut done)?,
+                .Sound => make_sound(b, source, mut done)?,
+                _ => make_video(b, source, mut done)?,
             }
         } catch { BadRecipe { reason } => fail BadTask { reason: "${source.path}: $reason" }, _ => ? }
+    } else { make_showcase(b, mut done)? }
+    if done.sure {
+        let k = KeptWork { work: w.name.clone(), key: if done.wide { w.wide.clone() } else { w.narrow.clone() }, wide: done.wide, files: [KeptFile { name: m.path[12..m.path.len()].clone(), kind: m.kind.clone(), bytes: m.bytes, sha256: m.sha256.clone() } for m in done.made] }
+        // A disk that is full: it is only made again the next time.
+        std.sys.Fs.write_atomic(kept_file(b.root, w.name), std.json.encode(k)) ?? ()
     }
+    done
+}
+
+/// The media of a game; the works that were done now, and the milliseconds of each.
+priv struct Media { made: Vec<Made> = [], redone: Vec<str> = [], spent: Vec<str> = [] }
+
+priv fn held_of(root: str, works: [Work], whole: bool) -> Vec<Option<Vec<Made>>> needs { std.sys.Fs } { [if whole { .None } else { still_there(root, w) } for w in works] }
+priv fn todo_of(works: [Work], held: [Option<Vec<Made>>]) -> Vec<str> { [works[k].name.clone() for k in 0u64..works.len() if held[k] is .None] }
+
+/// Two `make` of one game: the second waits, then finds what the first has made. The system
+/// opens the gate when a `make` is killed.
+priv fn media_alone(b: Bench, works: [Work], whole: bool) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${b.root}/build/media")?
+    std.sys.Fs.make_dir_all("${b.root}/$KEPT_MEDIA")?
+    let gate = hold("${b.root}/$KEPT_MEDIA")?
+    let out = make_media(b, works, held_of(b.root, works, whole)) catch { e => { std.sys.Fs.close_quiet(move gate); fail e } }
+    std.sys.Fs.close_quiet(move gate)
+    out
+}
+
+/// Makes what is not held. What has no link is made together: the
+/// films, the pictures, the sounds. Each of the first two draws on several cores.
+priv fn make_media(b: Bench, works: [Work], held: [Option<Vec<Made>>]) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
+    sweep_media(b.root, works)?
+    let (films, pictures, sounds) = (Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>())
+    for i in 0u64..works.len() {
+        if held[i] is .Some(_) { continue }
+        match kind_of(works[i].name) { .Video => films.push(i), .Sound => sounds.push(i), _ => pictures.push(i) }
+    }
+    let cores = lanes()?
+    let (one, two) = shares(cores, !films.is_empty(), !pictures.is_empty())
+    let lines = [(films, threads_env(one)), (pictures, threads_env(two)), (sounds, threads_env(1))]
+    let told = std.tasks.for_n_bounded(3, std.num.min(cores, 3)) { lane =>
+        let bench = Bench { root: b.root.clone(), all: b.all.clone(), s: b.s.clone(), around: lines[lane].1.clone() }
+        let out = Vec.new<(u64, Done)>()
+        for i in lines[lane].0 {
+            let begin = std.sys.Clock.now()
+            let done = make_one(bench, works[i]) catch {
+                BadTask { reason } => Done { made: [], wrong: reason },
+                std.sys.IoError { path, kind } => Done { made: [], wrong: "$path: $kind" },
+            }
+            done.ms = (std.sys.Clock.now() - begin) / 1000000
+            out.push((i, move done))
+        }
+        out
+    }
+    let (fresh, spent) = (Map.new<u64, Vec<Made>>(), Vec.new<str>())
+    let (wrong, first) = ("", works.len())
+    for lane in told { for (i, d) in lane {
+        spent.push("{\"work\":${quote(works[i].name)},\"ms\":${d.ms}}")
+        if d.wrong.is_empty() { fresh.insert(i, d.made.clone()) } else if i < first { first = i; wrong = d.wrong.clone() }
+    } }
+    if !wrong.is_empty() { fail BadTask { reason: wrong } }
+    let out = Vec.new<Made>()
+    for i in 0u64..works.len() {
+        let list = if held[i] is .Some(h) { h.clone() } else { fresh.lookup(i) ?? [] }
+        for m in list { out.push(m.clone()) }
+    }
+    Media { made: out, redone: todo_of(works, held), spent }
+}
+
+/// How many cores for the films, and for the pictures beside them.
+priv fn shares(cores: u64, films: bool, pictures: bool) -> (u64, u64) {
+    if !films || !pictures || cores < 2 { return (cores, cores) }
+    (cores - cores / 2, cores / 2)
+}
+
+// Our environment, with this number of cores for a program that draws.
+priv fn threads_env(cores: u64) -> Vec<str> needs { std.sys.Env } {
+    let out = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "BLOOD_THREADS"]
+    out.push("BLOOD_THREADS=$cores")
     out
 }
 
@@ -438,7 +1414,9 @@ priv fn script_files(root: str, data: [u8]) -> Vec<(str, str)> needs { std.sys.F
     let out = Vec.new<(str, str)>()
     for path in sim.script_paths(items_of(place).items) {
         let name = stem(path)
-        for file in ["src/$path.server", "src/$path.client", "src/$path", "code/server/$name", "code/client/$name", "code/shared/$name"] {
+        // A script of the server and one of the player may have the same name.
+        let home = if path.starts_with("StarterPlayer/") { "client" } else if path.starts_with("ReplicatedStorage/") { "shared" } else { "server" }
+        for file in ["src/$path.server", "src/$path.client", "src/$path", "code/$home/$name", "code/server/$name", "code/client/$name", "code/shared/$name"] {
             let known = ""
             for end in [".blood", ".luau"] { if known.is_empty() && std.sys.Fs.exists("$root/$file$end")? { known = "$file$end" } }
             if known.is_empty() { continue }
@@ -472,19 +1450,30 @@ priv fn live_program(root: str, data: [u8], parts: str, out: str, shown: str) ne
     std.sys.Fs.write_atomic(out, sim.live(existing_session(bare)?.program, std.sys.Fs.read_text(parts)?, files))?
 }
 
-priv fn play_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
+priv fn play_game(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
     let i = game_info(root)?
-    let all = sources(root)?
-    let made = assemble(root, i, all)?
+    let all = local_sources(root)?
+    let made = assemble_wide(root, i, all)?
     if !made.issues.is_empty() { fail BadTask { reason: "${made.issues[0].path}: ${made.issues[0].message}" } }
     // The window asks for the program only, and runs it itself.
     if std.sys.Env.var_non_empty("STUDIO_PLAY_PROGRAM") is .Some(out) {
         live_program(root, made.data, std.sys.Env.var_non_empty("STUDIO_PLAY_PARTS") ?? "", out, std.sys.Env.var_non_empty("STUDIO_PLAY_PLACE") ?? "")?
         return 0
     }
-    let s = if i.existing { existing_session(made.data)? } else { session(all)? }
-    let played = play_all(all, s)?
-    if played.is_empty() { fail BadTask { reason: "play: add a .play file" } }
+    let wanted = asked.clone()
+    let s = if i.existing || has_whole(all) { existing_session(made.data)? } else { session_of(all, made.place)? }
+    if std.sys.Env.var_non_empty("STUDIO_PLAY_IMAGES") is .Some(wanted) {
+        let images = std.num.parse_u32(wanted) ?? 0
+        if images < 15 || images > 240 { fail BadTask { reason: "STUDIO_PLAY_IMAGES: 15 to 240 images in a second" } }
+        s.program = sim.paced(s.program, images)
+    }
+    s.root = root.clone()
+    if wanted.len() == 1 && wanted[0] == "--rates" {
+        wanted = failed_names(root, all, s)?
+        if wanted.is_empty() && !play_names(all, [])?.is_empty() { std.sys.Stdio.write_out("{\"ok\":true,\"plays\":[],\"message\":\"no play failed the last time\"}\n")?; return 0 }
+    }
+    let played = play_all(root, all, s, wanted)?
+    if played.is_empty() { fail BadTask { reason: no_play(root, i.existing) } }
     let ok = true
     let rows = Vec.new<str>()
     for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }
@@ -492,35 +1481,113 @@ priv fn play_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
     if ok { 0 } else { 2 }
 }
 
+// A game without a play: how to get the first one.
+priv fn no_play(root: str, received: bool) -> str {
+    let first = if received { "build/studio reprise parties $root --write en écrit trois" } else { "build/studio add $root KIT amène la partie de ce morceau" }
+    "play: ce jeu n'a pas encore de partie. $first ; build/studio play --mots donne les mots pour en écrire une dans $root/play/NOM.play"
+}
+
+/// What each function of the game runs, play by play: `bloodstudio-vm --count`.
+/// The whole count stays in build/PLAY.compte, for `bloodstudio-vm --costs`.
+priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let i = game_info(root)?
+    let all = local_sources(root)?
+    let made = assemble(root, i, all)?
+    if !made.issues.is_empty() { fail BadTask { reason: "${made.issues[0].path}: ${made.issues[0].message}" } }
+    let s = if i.existing || has_whole(all) { existing_session(made.data)? } else { session(all)? }
+    s.root = root.clone()
+    let book = lignes.book(scripts_told(all, s))
+    let rows = Vec.new<str>()
+    std.sys.Fs.make_dir_all("$root/build")?
+    for source in all {
+        if !(kind_of(source.path) is .Play) { continue }
+        let name = stem(source.path)
+        let steps = steps_of(all, name)?
+        let temp = std.r#test.TempDir.with_prefix("studio-count")?
+        let ran = feed("/", [beside("bloodstudio-vm"), "--count", "${temp.path()}/count", "--game"], sim.finish(s.program, s.parts, steps, last_time(steps) + 0.5), 130)
+        let count = std.sys.Fs.read_text("${temp.path()}/count") ?? ""
+        temp.close()?
+        if count.is_empty() { fail BadTask { reason: "$name: ${if ran.err.is_empty() { "bloodstudio-vm is missing, run make game-tools" } else { ran.err }}" } }
+        std.sys.Fs.write_atomic("$root/build/$name.compte", count)?
+        let limit = ""
+        let total = ""
+        let functions = Vec.new<str>()
+        for line in count.lines() {
+            let f = line.split("\t")
+            if f[0] == "telephone" { limit = f[1].clone() }
+            if f[0] == "jeu" { total = "\"start\":${f[8]},\"worst\":${f[9]},\"middle\":${f[11]}" }
+            if f[0] == "fonction" && functions.len() < 5 { functions.push("{\"place\":${std.json.encode(book.told("${f[1]}:${f[13]}"))},\"name\":${std.json.encode(f[2])},\"own\":${f[5]},\"worst\":${f[9]},\"middle\":${f[11]}}") }
+        }
+        rows.push("{\"name\":${std.json.encode(name)},\"limit\":$limit,$total,\"functions\":[${std.text.join(functions, ",")}]}")
+    }
+    if rows.is_empty() { fail BadTask { reason: no_play(root, i.existing) } }
+    std.sys.Stdio.write_out("{\"ok\":true,\"counts\":[${std.text.join(rows, ",")}]}\n")?
+    0
+}
+
+// Its plays need the objects of the place, which the blocks of its maps do not say.
+priv fn has_whole(all: Vec<Source>) -> bool { for s in all { if kind_of(s.path) is .Whole { return true } }; false }
+
 /// Build the place, play it, then make every picture, sound and video.
-priv fn make_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, BadTask } {
+/// What did not change stays: see `works_of`. `--tout` makes everything again,
+/// `--liste` only says what would be made. With `--suivi`, a first
+/// line of JSON tells the game and its plays before the pictures are made.
+priv fn make_game(root: str, words: Vec<str> = []) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.Malformed, BadTask } {
+    for w in words { if !(w is "--tout" | "--suivi" | "--liste") { fail BadTask { reason: "studio make DIR [--tout] [--suivi] [--liste], not $w" } } }
     let i = game_info(root)?
     let name = i.name.clone()
-    let all = sources(root)?
+    let got = gathered(root, false, false)?
+    let all = got.sources.clone()
     let before = std.sys.Clock.now()
-    let built = compose_for(all, i.existing)
+    let built = compose_made(all, i.existing, all_made(all))
     let whole = Assembly { data: [], changes: [], issues: [], added: [], blood: "" }
-    if i.existing && built.issues.is_empty() {
+    if (i.existing || has_whole(all)) && built.issues.is_empty() {
         whole = assemble(root, i, all)?
         if !whole.issues.is_empty() { fail BadTask { reason: "${whole.issues[0].path}: ${whole.issues[0].message}" } }
     }
     let ms = (std.sys.Clock.now() - before) / 1000000
+    // A game with a wrong name gets no pictures of it. A game of Roblox keeps what it had.
+    let traps = Vec.new<str>()
+    if !i.existing { built.issues = all_issues(built.issues, [], lines_of("bloodstudio-api", lines_begin("bloodstudio-api", ["lines", root.clone()]), mut traps)?) }
+    if !i.existing { built.issues = all_issues(built.issues, [], messages_wrong(root, mut traps)) }
     if !built.issues.is_empty() { std.sys.Stdio.write_out(report(built, name, ""))?; return 2 }
-    let s = if i.existing { existing_session(whole.data)? } else { session(all)? }
-    let played = play_all(all, s)?
+    // What is played and shown here has the pictures of this computer; the place for Roblox does not.
+    let shown = if got.used { local_sources(root)? } else { all.clone() }
+    let s = if i.existing || has_whole(all) { existing_session(if got.used { assemble(root, i, shown)?.data } else { whole.data.clone() })? } else { session(shown)? }
+    s.root = root.clone()
+    let works = if i.existing { works_of(root, name, shown, s, whole.data) } else { works_of(root, name, shown, s, built.place) }
+    let held = held_of(root, works, words.contains("--tout"))
+    let todo = todo_of(works, held)
+    for w in works { readable(shown, w)? }
+    if words.contains("--liste") { std.sys.Stdio.write_out("{\"ok\":true,\"todo\":${quoted_list(todo)}}\n")?; return 0 }
+    let played = play_all(root, shown, s)?
     let ok = true
     let rows = Vec.new<str>()
     for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }
     std.sys.Fs.make_dir_all("$root/build")?
     let file = if i.existing { "build/$name.rbxl" } else { "build/$name.rbxlx" }
-    if i.existing { std.sys.Fs.write_atomic("$root/$file", whole.data)? } else { std.sys.Fs.write_atomic("$root/$file", built.place)? }
+    if i.existing { std.sys.Fs.write_atomic("$root/$file", whole.data)? } 
+    // With what Roblox Studio added, and never over a place that somebody saved.
+    let handed = if i.existing { Handed { waits: [], aside: [] } } else { write_place(root, name, mut built)? }
     // A game that fails its own play script gets no advertising.
-    let made = if ok { make_media(root, all, s)? } else { [] }
+    if !ok { todo.clear() }
+    let head = "\"ok\":$ok,\"game\":${quote(name)},\"place\":\"$file\",${handed.fields(root)}\"page\":\"build/$name.html\",\"plays\":[${std.text.join(rows, ",")}]"
+    if !todo.is_empty() || words.contains("--suivi") {
+        // The game can be opened and its plays read while the pictures come.
+        let there = Vec.new<Made>()
+        for h in held { if ok && h is .Some(list) { for m in list { there.push(m.clone()) } } }
+        std.sys.Fs.write_atomic("$root/build/$name.html", page(name, built, s, played, there))?
+        if words.contains("--suivi") { std.sys.Stdio.write_out("{\"event\":\"played\",$head,\"todo\":${quoted_list(todo)}}\n")? }
+    }
+    let now = if ok { media_alone(Bench { root: root.clone(), all: shown.clone(), s: s.clone(), around: [] }, works, words.contains("--tout"))? } else { Media {} }
+    let made = now.made
     let files = Vec.new<str>()
     for m in made { files.push("{\"path\":${quote(m.path)},\"kind\":\"${m.kind}\",\"bytes\":${m.bytes},\"sha256\":\"${m.sha256}\"}") }
     let metrics = metrics_json(all, built, s, played, made, ms)
     std.sys.Fs.write_atomic("$root/build/metrics.json", "$metrics\n")?
     std.sys.Fs.write_atomic("$root/build/$name.html", page(name, built, s, played, made))?
-    std.sys.Stdio.write_out("{\"ok\":$ok,\"game\":${quote(name)},\"place\":\"$file\",\"page\":\"build/$name.html\",\"plays\":[${std.text.join(rows, ",")}],\"media\":[${std.text.join(files, ",")}],\"metrics\":$metrics}\n")?
+    // The figures read on Roblox by `studio stats` stay after a new build.
+    if std.sys.Fs.exists("$root/build/stats.json")? { let _ = feed("", [beside("bloodstudio-stats"), "stats", root.clone(), "--offline"], [], 20) }
+    std.sys.Stdio.write_out("{$head,\"redone\":${quoted_list(now.redone)},\"spent\":[${std.text.join(now.spent, ",")}],\"media\":[${std.text.join(files, ",")}],\"metrics\":$metrics}\n")?
     if ok { 0 } else { 2 }
 }

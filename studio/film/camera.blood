@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Where the camera is. The whole take is known before the first picture, so
+// the camera moves softly, and takes the side from which the player is seen.
+namespace film
+
+/// The player at one picture of the take, what the take looks at, and the thing
+/// that he goes to when it is near: both stay in the picture.
+@derive(Copy)
+pub struct Pose { pub at: render.V3, pub yaw: f32, pub aim: Option<render.V3>, pub mate: Option<render.V3> = .None, pub eye: Option<render.Lens> = .None }
+
+// One way to film: seen from behind, degrees around the player; degrees above;
+// studs away; vertical view.
+@derive(Copy)
+priv struct Way { around: f32, pitch: f32, far: f32, fov: f32, sweep: f32 }
+
+priv fn way_of(camera: str) -> Way {
+    match camera {
+        "cote" => Way { around: 82.0, pitch: -7.0, far: 17.0, fov: 42.0, sweep: 10.0 },
+        "face" => Way { around: 155.0, pitch: -8.0, far: 14.0, fov: 44.0, sweep: 14.0 },
+        "orbite" => Way { around: 120.0, pitch: -17.0, far: 17.0, fov: 46.0, sweep: 75.0 },
+        "haut" => Way { around: 25.0, pitch: -55.0, far: 44.0, fov: 36.0, sweep: 12.0 },
+        "basse" => Way { around: 145.0, pitch: 4.0, far: 10.5, fov: 56.0, sweep: 16.0 },
+        "portrait" => Way { around: 160.0, pitch: -3.0, far: 8.5, fov: 38.0, sweep: 16.0 },
+        "gros" => Way { around: 52.0, pitch: -7.0, far: 9.5, fov: 40.0, sweep: 10.0 },
+        "large" => Way { around: 62.0, pitch: -19.0, far: 27.0, fov: 48.0, sweep: 14.0 },
+        "survol" => Way { around: 30.0, pitch: -30.0, far: 60.0, fov: 46.0, sweep: 40.0 },
+        _ => Way { around: 28.0, pitch: -15.0, far: 17.0, fov: 52.0, sweep: 10.0 },
+    }
+}
+
+priv fn flat(yaw: f32) -> render.V3 { let k = yaw * std.f32.PI / 180.0; render.v3(-k.sin(), 0.0, -k.cos()) }
+
+/// The camera that looks from one place to another.
+pub fn looking(eye: render.V3, to: render.V3, fov: f32) -> render.Lens {
+    let way = to.minus(eye)
+    let lens = render.Lens.new(eye, yaw_of(way), way.y.atan2(flat_length(way).max(0.0001)) * 180.0 / std.f32.PI)
+    lens.fov = fov
+    lens
+}
+
+// The mean of the places around each picture. A jump to another place is a cut.
+priv fn softened(list: [render.V3], reach: u64) -> Vec<render.V3> {
+    let out = Vec.new<render.V3>()
+    for i in 0u64..list.len() {
+        let sum = list[i].scaled(reach.to_f32() + 1.0)
+        let all = reach.to_f32() + 1.0
+        for dir in [false, true] {
+            for d in 1..=reach {
+                if dir && i + d >= list.len() || !dir && d > i { break }
+                let (j, near) = if dir { (i + d, i + d - 1) } else { (i - d, i - d + 1) }
+                if list[j].minus(list[near]).length() > 6.0 { break }
+                let w = (reach + 1 - d).to_f32()
+                sum = sum.plus(list[j].scaled(w))
+                all += w
+            }
+        }
+        out.push(sum.scaled(1.0 / all))
+    }
+    out
+}
+
+// The same for the part of the way that is free: never more than what it was.
+priv fn eased(list: [f32], reach: u64) -> Vec<f32> {
+    let low = Vec.new<f32>()
+    for i in 0u64..list.len() {
+        let m = list[i]
+        for j in (if i > reach { i - reach } else { 0 })..std.num.min(i + reach + 1, list.len()) { m = m.min(list[j]) }
+        low.push(m)
+    }
+    let out = Vec.new<f32>()
+    for i in 0u64..low.len() {
+        let (a, b) = (if i > reach { i - reach } else { 0 }, std.num.min(i + reach + 1, low.len()))
+        let sum: f32 = 0.0
+        for j in a..b { sum += low[j] }
+        out.push(sum / (b - a).to_f32())
+    }
+    out
+}
+
+// The box around the map near the player. The sky and far scenery stay out.
+priv fn bounds(boxes: Boxes, near: render.V3) -> (render.V3, render.V3) {
+    let (low, high) = (near, near)
+    for id in boxes.at.keys_view() {
+        let b = boxes.at.lookup(id) ?? continue
+        if b.alpha < 0.4 || b.half.length() > 600.0 || b.at.minus(near).length() > 260.0 { continue }
+        let r = render.v3(b.half.x.min(200.0), b.half.y.min(200.0), b.half.z.min(200.0))
+        low = render.v3(low.x.min(b.at.x - r.x), low.y.min(b.at.y - r.y), low.z.min(b.at.z - r.z))
+        high = render.v3(high.x.max(b.at.x + r.x), high.y.max(b.at.y + r.y), high.z.max(b.at.z + r.z))
+    }
+    (low, high)
+}
+
+@derive(Copy)
+priv struct Shot { eye: render.V3, to: render.V3 }
+
+/// `hand`: where the hand that holds the camera starts, from the seed.
+/// `crowd`: enemies and animals near him, every sixth picture.
+/// `impact`: the second of the take when something is hit, for `camera action`.
+pub struct Framing { pub wide: bool, pub fps: f32, pub shakes: Vec<f32>, pub hand: f32 = 0.0, pub impact: Option<f32> = .None, pub crowd: Vec<Vec<Solid>> = [] }
+
+/// Pictures between two looks at what moves around him.
+pub const LOOK: u64 = 6
+
+// Seconds under which a shot is too short to be read.
+priv const SHORT: f32 = 0.55
+
+/// The shots of `camera action`, each with its first picture: he comes, a close
+/// view when he strikes, then the whole place. The cuts are on the action.
+pub fn cuts(n: u64, fps: f32, impact: Option<f32>) -> Vec<(u64, str)> {
+    let long = n.to_f32() / fps
+    let at = Picture { fps, n }
+    let .Some(hit) = impact else { return if long < SHORT * 2.0 { [(0, "suit")] } else { [(0, "basse"), (at.of(long * 0.5), "cote")] } }
+    let out = Vec.new<(u64, str)>()
+    let near = (hit - 0.4).max(0.0)
+    if near >= SHORT { out.push((0, "suit")) } else { near = 0.0 }
+    out.push((at.of(near), "gros"))
+    let after = hit + 0.8
+    if long - after >= SHORT { out.push((at.of(after), "large")) }
+    out
+}
+
+@derive(Copy)
+priv struct Picture { fps: f32, n: u64 }
+priv fn Picture.of(p: Picture, at: f32) -> u64 { std.num.min((at * p.fps).round().max(0.0).to_i32().to_u64(), p.n) }
+
+// A game that leads the camera itself, nine pictures in ten, is seen from there, as by who
+// plays it: from elsewhere, a level drawn for the side shows its back. Where it does not for
+// a moment, the camera stays.
+priv fn led(poses: [Pose]) -> Option<Vec<render.Lens>> {
+    let (many, now) = (0u64, Option.None<render.Lens>)
+    for p in poses { if p.eye is .Some(e) { many += 1; if now is .None { now = .Some(e) } } }
+    if many * 10 < poses.len() * 9 { return .None }
+    let out = Vec.new<render.Lens>()
+    for p in poses { if p.eye is .Some(e) { now = .Some(e) }; out.push(now?) }
+    .Some(out)
+}
+
+test "a game that leads the camera is filmed by it" {
+    let eye = render.Lens.new(render.v3(1.0, 2.0, 3.0), 0.0, 0.0)
+    let pose = Pose { at: eye.eye, yaw: 0.0, aim: .None }
+    let all = Vec.filled<Pose>(20, Pose { at: eye.eye, yaw: 0.0, aim: .None, eye: .Some(eye) })
+    all[0] = pose
+    assert (led(all) ?? []).len() == 20 && (led(all) ?? [])[0].eye.x == 1.0
+    all[5] = pose; all[6] = pose
+    assert led(all) is .None
+}
+
+/// One camera for each picture.
+pub fn cameras(t: Take, poses: [Pose], boxes: Boxes, f: Framing) -> Vec<render.Lens> {
+    let n = poses.len()
+    if n == 0 { return [] }
+    if t.camera != "fixe" && led(poses) is .Some(all) { return all }
+    let parts: Vec<(u64, str)> = if t.camera == "action" { cuts(n, f.fps, f.impact) } else { [(0, t.camera.clone())] }
+    let out = Vec.new<render.Lens>()
+    for i in 0u64..parts.len() {
+        let (first, camera) = parts[i].clone()
+        let end = if i + 1 < parts.len() { parts[i + 1].0 } else { n }
+        if end <= first { continue }
+        let one = t.clone()
+        one.camera = camera
+        for l in framed(one, poses[first..end], boxes, f, first, true) { out.push(l) }
+    }
+    out
+}
+
+// What a picture shows of a place: -1 to 1 from left to right and from low to high.
+priv fn seen_at(l: render.Lens, p: render.V3, wide: bool) -> (f32, f32) {
+    let d = p.minus(l.eye)
+    let z = d.dot(l.forward()).max(0.01)
+    let k = (l.fov * std.f32.PI / 360.0).tan()
+    (d.dot(l.right()) / (z * k * (if wide { 16.0 / 9.0 } else { 9.0 / 16.0 })), d.dot(l.up()) / (z * k))
+}
+
+// One shot. `first` is its first picture in the take; `split`: it may be cut in
+// two when no single side sees him all along.
+priv fn framed(t: Take, poses: [Pose], boxes: Boxes, f: Framing, first: u64, split: bool) -> Vec<render.Lens> {
+    let n = poses.len()
+    let out = Vec.new<render.Lens>()
+    let way = way_of(t.camera)
+    let places = Vec.new<render.V3>()
+    for p in poses {
+        let chest = p.at.plus(render.v3(0.0, 0.7, 0.0))
+        places.push(if p.aim is .Some(a) { a } else if p.mate is .Some(m) && !(t.camera is "survol" | "haut") { chest.scaled(0.62).plus(m.scaled(0.38)) } else { chest })
+    }
+    let subject = softened(places, (f.fps * 0.45).to_i32().to_u64())
+    // Where he goes, over the whole take.
+    let travel = places[n - 1].minus(places[0])
+    for i in 1u64..n { if places[i].minus(places[i - 1]).length() > 6.0 { travel = places[i - 1].minus(places[0]); break } }
+    let heading = if flat_length(travel) > 4.0 && poses[0].aim is .None { yaw_of(travel) } else { poses[n / 2].yaw }
+    // Under a big title, smaller and lower.
+    let far = way.far * t.distance * (if t.logo { 1.6 } else { 1.0 })
+    let fov = if f.wide { way.fov } else { ((way.fov * std.f32.PI / 360.0).tan() * 1.42).atan() * 360.0 / std.f32.PI }
+    let (low, high) = bounds(boxes, subject[0])
+    let centre = low.plus(high).scaled(0.5)
+    let size = (flat_length(high.minus(low)) * 0.5).max(18.0).min(85.0)
+    let reach = render.v3(far * 1.8 + 40.0, far * 1.8 + 40.0, far * 1.8 + 40.0)
+    let (from, to) = (subject[0].minus(reach).minus(render.v3(60.0, 20.0, 60.0)), subject[0].plus(reach).plus(render.v3(60.0, 20.0, 60.0)))
+    let all = boxes.near(from, to, false)
+    // A coin or a lantern in front of him is no wall.
+    let walls = [w for w in all if w.half.length() > 2.2]
+    let sky = if t.camera is "face" | "portrait" | "basse" { 0.5f32 } else { 2.2 }
+    // The title takes one side of the picture: the player moves to the other.
+    let free = if t.logo { if f.wide { 0.08f32 } else { 0.08 } } else if t.text.is_empty() { 0.0 } else if t.place == "bas" { -0.09 } else if t.place == "haut" { 0.1 } else { 0.0 }
+    let plot = Plot { take: t.clone(), way, subject, heading, far, size, centre, free, lift: 0.0 }
+    let usual = !(t.camera is "fixe" | "survol")
+    // Far enough for him and for what he goes to.
+    if usual && t.aim.is_empty() {
+        for k in [1.0f32, 1.12, 1.25, 1.4, 1.6, 1.8] {
+            plot.far = far * k
+            let whole = true
+            let i: u64 = 0
+            while i < n {
+                let s = plot.at(t.side ?? 0.0, i)
+                let lens = looking(s.eye, s.to, fov)
+                let marks: Vec<render.V3> = [poses[i].at.plus(render.v3(0.0, 2.3, 0.0))]
+                if !(t.camera is "gros" | "portrait") { marks.push(poses[i].at.minus(render.v3(0.0, 2.9, 0.0))) }
+                if poses[i].mate is .Some(m) { marks.push(m) }
+                for m in marks { let (x, y) = seen_at(lens, m, f.wide); if x.abs() > 0.86 || y.abs() > 0.9 { whole = false } }
+                i += 5
+            }
+            if whole { break }
+        }
+    }
+    let best = t.side ?? 0.0
+    let least: f32 = 1.0e9
+    if t.camera != "fixe" {
+        for lift in [0.0f32, 13.0, 27.0] { for k in 0..24 {
+            if t.side is .Some(_) && k > 0 { break }
+            // Near the usual side first, then the other, then all around.
+            let side = if t.side is .Some(s) { s } else { ((k + 1) / 2).to_f32() * 15.0 * (if k % 2 == 0 { 1.0 } else { -1.0 }) }
+            let cost = (if t.side is .Some(_) { 0.0f32 } else { side.abs() / (if t.camera is "face" | "portrait" { 35.0 } else { 130.0 }) }) + lift / (if t.camera is "face" | "portrait" { 9.0 } else { 30.0 })
+            if cost >= least { continue }
+            plot.lift = lift
+            let many = ((n + 5) / 6).to_f32()
+            let i: u64 = 0
+            while i < n {
+                let s = plot.at(side, i)
+                let bad: f32 = 0.0
+                for (up, price) in [(0.0f32, 4.0f32), (1.6, 1.5), (-2.4, 2.0)] {
+                    let mark = if up == 0.0 { s.to } else { poses[i].at.plus(render.v3(0.0, up, 0.0)) }
+                    if clear_way(walls, mark, s.eye) < 0.97 { bad += price }
+                }
+                for w in all { if w.holds(s.eye, 0.6) { bad += 12.0; break } }
+                // An enemy between the lens and him.
+                let look = (first + i) / LOOK
+                if look < f.crowd.len() { for up in [1.4f32, 0.3, -1.2] { if clear_way(f.crowd[look], poses[i].at.plus(render.v3(0.0, up, 0.0)), s.eye) < 0.96 { bad += 1.8 } } }
+                // He does not hide what he strikes.
+                if poses[i].mate is .Some(m) {
+                    let (mine, its) = (poses[i].at.minus(s.eye), m.minus(s.eye))
+                    if flat_length(its) > flat_length(mine) && (mine.x * its.z - mine.z * its.x).abs() / flat_length(its).max(0.1) < 1.7 { bad += 2.0 }
+                }
+                let lens = looking(s.eye, s.to, fov)
+                // Nothing big right before the lens.
+                let (k1, k2) = ((fov * std.f32.PI / 360.0).tan() * 0.7, if f.wide { 1.78f32 } else { 0.56 })
+                for (x, y) in [(1.0f32, 0.6f32), (-1.0, 0.6), (1.0, -0.6), (-1.0, -0.6), (1.0, 0.0), (-1.0, 0.0)] {
+                    let ray = lens.forward().plus(lens.right().scaled(x * k1 * k2)).plus(lens.up().scaled(y * k1))
+                    if clear_way(walls, s.eye, s.eye.plus(ray.scaled(plot.far * 0.5))) < 1.0 { bad += 0.8 }
+                }
+                // The map behind him, more than the sky alone.
+                if t.camera != "haut" && lens.forward().dot(centre.minus(s.eye).unit()) < 0.5 { bad += sky * 0.5 }
+                cost += bad / many * 1.6
+                i += 6
+            }
+            if cost < least - 0.0001 { least = cost; best = side; plot.kept = lift }
+        } }
+        plot.lift = plot.kept
+    }
+    // No side sees him all along: another shot for the second half.
+    if split && least > 2.2 && n.to_f32() / f.fps > SHORT * 2.2 && usual {
+        let half = n / 2
+        for l in framed(t, poses[0..half], boxes, f, first, false) { out.push(l) }
+        for l in framed(t, poses[half..n], boxes, f, first + half, false) { out.push(l) }
+        return out
+    }
+    let open = Vec.new<f32>()
+    for i in 0u64..n {
+        let s = plot.at(best, i)
+        let k = if usual { (clear_way(walls, s.to, s.eye) * 0.94).min(1.0) } else { 1.0 }
+        // A free way keeps its whole length.
+        open.push(outside(all, s, if k >= 0.939 { 1.0 } else { k.max(6.0 / plot.far).min(1.0) }))
+    }
+    // What only passes between them, a post or a banner, does not move the camera.
+    let from_here: u64 = 0
+    while from_here < n {
+        if open[from_here] >= 1.0 { from_here += 1; continue }
+        let end = from_here
+        while end < n && open[end] < 1.0 { end += 1 }
+        if (end - from_here).to_f32() / f.fps < 0.45 { for i in from_here..end { open[i] = outside(all, plot.at(best, i), 1.0) } }
+        from_here = end
+    }
+    let kept = eased(open, (f.fps * 0.3).to_i32().to_u64())
+    for i in 0u64..n {
+        let s = plot.at(best, i)
+        let k = outside(all, s, kept[i])
+        // Very near, his face more than his belt.
+        let to = if usual && poses[i].aim is .None { s.to.scaled(k).plus(poses[i].at.plus(render.v3(0.0, 1.4, 0.0)).scaled(1.0 - k)) } else { s.to }
+        let eye = s.to.plus(s.eye.minus(s.to).scaled(k))
+        if t.camera != "fixe" {
+            if ground(walls, eye.x, eye.y + 3.0, eye.z, 60.0) is .Some(g) { if eye.y < g + 0.9 { eye.y = g + 0.9 } }
+            // Over the last thing it would be in.
+            for _ in 0..40 { let within = false; for w in all { if w.holds(eye, 0.4) { within = true; break } }; if !within { break }; eye.y = eye.y + 0.5 }
+        }
+        let lens = looking(eye, to, fov)
+        let at = (first + i).to_f32() / f.fps
+        // A hand that holds the camera, and the blows that shake it.
+        lens.yaw += (at * 1.3 + f.hand).sin() * 0.12 + (at * 0.71 + 1.0 + f.hand * 2.0).sin() * 0.1
+        lens.pitch += (at * 1.1 + 2.0 + f.hand).sin() * 0.09
+        for b in f.shakes {
+            let d = at - b
+            if d >= 0.0 && d < 0.35 { let k = (1.0 - d / 0.35) * (1.0 - d / 0.35); lens.pitch += (d * 75.0).sin() * 0.45 * k; lens.yaw += (d * 61.0).cos() * 0.3 * k }
+        }
+        out.push(lens)
+    }
+    out
+}
+
+// The part of the way from him to the camera that stays out of every block.
+priv fn outside(all: [Solid], s: Shot, most: f32) -> f32 {
+    let k = most
+    while k > 0.2 {
+        let eye = s.to.plus(s.eye.minus(s.to).scaled(k))
+        let within = false
+        for w in all { if w.holds(eye, 0.5) { within = true; break } }
+        if !within { return k }
+        k -= 0.04
+    }
+    most
+}
+
+// What does not change during a take.
+priv struct Plot { take: Take, way: Way, subject: Vec<render.V3>, heading: f32, far: f32, size: f32, centre: render.V3, free: f32, lift: f32, kept: f32 = 0.0 }
+
+priv fn Plot.at(p: Plot, side: f32, i: u64) -> Shot {
+    shot_at(p, p.subject[i], p.heading + side, (i.to_f32() + 0.5) / p.subject.len().to_f32())
+}
+
+priv fn shot_at(plot: Plot, subject: render.V3, yaw: f32, u: f32) -> Shot {
+    let (t, way, far, size, centre, free) = (plot.take.clone(), plot.way, plot.far, plot.size, plot.centre, plot.free)
+    if t.camera == "fixe" { return Shot { eye: render.v3(t.eye[0], t.eye[1], t.eye[2]), to: subject } }
+    let turn = yaw + way.around + (u - 0.5) * way.sweep
+    let (long, pitch, to) = if t.camera == "survol" {
+        // From high over the map down to the player.
+        let k = smooth(u)
+        (size * (2.1 - 1.25 * k) * t.distance, way.pitch - plot.lift + 12.0 * k, centre.plus(subject.minus(centre).scaled(0.25 + 0.65 * k)))
+    } else { (far * (1.06 - 0.12 * u), (way.pitch - plot.lift).max(-80.0), subject) }
+    let p = pitch * std.f32.PI / 180.0
+    let back = flat(turn).scaled(-p.cos() * long)
+    let aim = to.plus(render.v3(0.0, free * long, 0.0))
+    Shot { eye: aim.plus(render.v3(back.x, -p.sin() * long, back.z)), to: aim }
+}
+
+test "the camera looks at the player, keeps its distance, and avoids a wall" {
+    let t = Take { name: "A", seconds: 1.0, line: 1, play: "Win" }
+    let poses = Vec.new<Pose>()
+    for i in 0..30 { poses.push(Pose { at: render.v3(0.0, 3.0, -i.to_f32() * 0.5), yaw: 0.0, aim: .None }) }
+    let f = Framing { wide: true, fps: 30.0, shakes: [] }
+    let b = Boxes.new()
+    let free = cameras(t, poses, b, f)
+    assert free.len() == 30
+    for i in 0u64..30 {
+        let way = poses[i].at.minus(free[i].eye)
+        assert way.length() > 10.0 && way.length() < 24.0 && way.unit().dot(free[i].forward()) > 0.97
+    }
+    // Something big on the usual side: it films from elsewhere.
+    b.at.insert(1, box(free[15].eye.x, 5.0, free[15].eye.z, 12.0, 30.0, 12.0))
+    let moved = cameras(t, poses, b, f)
+    for l in moved { assert !box(free[15].eye.x, 5.0, free[15].eye.z, 12.0, 30.0, 12.0).holds(l.eye, 0.0) }
+}
+
+test "the cuts fall on the blow, and no shot is too short to be read" {
+    let c = cuts(90, 30.0, .Some(1.5))
+    assert c.len() == 3 && c[0].1 == "suit" && c[1].0 == 33 && c[1].1 == "gros" && c[2].0 == 69
+    assert cuts(90, 30.0, .Some(0.3)).len() == 2 && cuts(60, 30.0, .Some(1.6)).len() == 2
+    assert cuts(20, 30.0, .None).len() == 1 && cuts(90, 30.0, .None).len() == 2
+}
+
+test "wherever he walks between walls, the camera is never in one, and he and his goal are in the picture" {
+    let b = Boxes.new()
+    b.at.insert(1, box(0.0, -0.5, 0.0, 200.0, 1.0, 200.0))
+    // A yard full of pillars, and a narrow street.
+    for i in 0i32..14 { b.at.insert((10 + i).to_u64(), box(((i * 37) % 60 - 30).to_f32(), 6.0, ((i * 23) % 70 - 35).to_f32(), 5.0, 12.0, 5.0)) }
+    b.at.insert(40, box(-7.0, 10.0, 0.0, 2.0, 20.0, 60.0))
+    b.at.insert(41, box(7.0, 10.0, 0.0, 2.0, 20.0, 60.0))
+    let (away, bad) = (0u64, 0u64)
+    for camera in CAMERAS {
+        if camera == "fixe" { continue }
+        for wide in [true, false] {
+            let t = Take { name: "A", seconds: 2.0, line: 1, play: "Win", camera: camera.clone() }
+            let poses = Vec.new<Pose>()
+            for i in 0..60 { poses.push(Pose { at: render.v3(0.0, 3.0, 16.0 - i.to_f32() * 0.5), yaw: 0.0, aim: .None, mate: if i > 38 { .Some(render.v3(1.0, 2.0, -18.0)) } else { .None } }) }
+            let all = cameras(t, poses, b, Framing { wide, fps: 30.0, shakes: [], impact: .Some(1.2) })
+            assert all.len() == 60
+            for i in 0u64..60 {
+                for id in b.at.keys_view() { if b.at.lookup(id) is .Some(s) { if s.holds(all[i].eye, 0.2) { bad += 1 } } }
+                if seen_at(all[i], poses[i].at.plus(render.v3(0.0, 1.0, 0.0)), wide).0.abs() > 1.0 { away += 1 }
+            }
+        }
+    }
+    assert bad == 0
+    assert away == 0
+}

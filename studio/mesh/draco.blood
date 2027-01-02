@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The Draco 2.2 streams of versions 6.00 and 7.00. Ported from draco-core
-// 2.3.3 (Apache-2.0), see README.md. Not read, and refused with a reason:
-// other Draco versions, metadata and the old "predictive" order.
+// 2.3.3 (Apache-2.0), see README.md. Also the streams of a GLB, which name
+// their values otherwise. Not read, and refused with a reason: other Draco
+// versions and the old "predictive" order. Metadata are passed over.
 namespace mesh
 
 // One value for each vertex, such as the position. `id` says which.
@@ -22,14 +23,57 @@ priv struct Anchor { v: Vec<i32>, place: Vec<u32> }
 
 priv struct Shape { corners: Vec<u32>, vertices: u64, glued: bool, table: Table, seams: Vec<Seams> }
 
-priv fn read_draco(d: [u8]) -> Core fails { BadMesh } {
+// Names and values that say nothing of the shape.
+priv fn pass_metadata(d: [u8], mut at: u64) fails { BadMesh } {
+    // The fields, then the whole; each one may hold others.
+    let fields = next_varint(d, mut at)?
+    for i in 0..fields + 1 {
+        if i < fields { let _ = next_varint(d, mut at)? }
+        let left: u64 = 1
+        while left > 0 {
+            left -= 1
+            for _ in 0..next_varint(d, mut at)? {
+                let name = next_byte(d, mut at)?
+                let _ = skip(d, mut at, name)?
+                let size = next_varint(d, mut at)?
+                let _ = skip(d, mut at, size)?
+            }
+            let inside = next_varint(d, mut at)?
+            // Names of what is inside come before each of them: one is enough here.
+            if inside > 0 { fail bad("Draco metadata inside metadata is not read") }
+        }
+    }
+}
+
+priv fn open_draco(d: [u8]) -> (Shape, Vec<Found>) fails { BadMesh } {
     if d.len() < 11 || !std.bytes.starts_with(d, "DRACO") { fail bad("not a Draco stream") }
     if d[5] != 2 || d[6] != 2 { fail bad("only Draco 2.2 is read") }
     if d[7] != 1 { fail bad("the Draco stream holds no triangles") }
-    if u16_at(d, 9)? & 0x8000 != 0 { fail bad("Draco metadata is not read") }
     let at: u64 = 11
+    if u16_at(d, 9)? & 0x8000 != 0 { pass_metadata(d, mut at)? }
     let shape = if d[8] == 0 { read_listed(d, mut at)? } else if d[8] == 1 { read_glued(d, mut at)? } else { fail bad("unknown Draco method") }
     let found = read_groups(d, mut at, shape)?
+    (move shape, move found)
+}
+
+/// One kind of value of a shape of a GLB: `size` numbers for each vertex, as
+/// they are in the file. `id` is the name that the GLB gives it.
+pub struct Packed { pub id: u64, pub size: u64, pub numbers: Vec<f32> }
+
+/// Triangles and values of a Draco stream of a GLB (KHR_draco_mesh_compression).
+pub fn read_packed(d: [u8]) -> (Vec<u32>, u64, Vec<Packed>) fails { BadMesh } {
+    let (shape, found) = open_draco(d)?
+    let out: Vec<Packed> = []
+    for f in found {
+        let numbers = if f.form == FORM_U8 { [b.to_f32() for b in f.bytes] } else { f.numbers.clone() }
+        if numbers.len() != shape.vertices * f.size { fail bad("a Draco value has a wrong count") }
+        out.push(Packed { id: f.id, size: f.size, numbers: move numbers })
+    }
+    (shape.corners.clone(), shape.vertices, move out)
+}
+
+priv fn read_draco(d: [u8]) -> Core fails { BadMesh } {
+    let (shape, found) = open_draco(d)?
     let vertices = shape.vertices
     let normals = numbers_of(found, 1, 3)?
     let uvs = numbers_of(found, 2, 2)?
@@ -206,11 +250,13 @@ priv fn read_group(d: [u8], mut at: u64, g: Group, shape: Shape, t: Table, o: Or
                 let e = from + p.to_u64() * size
                 if f.form == FORM_F32 { for k in 0..f.size { numbers.push(std.f32.from_bits(std.bytes.load_u32_le(d, e + k * 4))) } }
                 else if f.form == FORM_U8 { for k in 0..f.size { bytes.push(d[e + k]) } }
+                else { for k in 0..f.size { numbers.push(whole_in(d, e + k * bytes_of_form(f.form), f.form)) } }
             }
         } else if f.coder < 4 {
             let size = if f.coder == 3 { 2 } else { f.size }
             v = read_whole(d, mut at, entries, size, shape, t, o, anchor)?
             if f.coder == 1 && f.form == FORM_U8 { bytes = spread_bytes(v, place, size) }
+            else if f.coder == 1 { for p in place { for k in 0..size { numbers.push(v[p.to_u64() * size + k].to_f32()) } } }
             if f.kind == 0 && size == 3 && f.coder != 3 { anchor.v = v.clone(); anchor.place = place.clone() }
         } else { fail bad("unknown Draco values") }
         whole.push(move v)
@@ -221,6 +267,19 @@ priv fn read_group(d: [u8], mut at: u64, g: Group, shape: Shape, t: Table, o: Or
         if f.coder == 2 { found[first + i].numbers = read_scaled(d, mut at, whole[i], place, f.size)? }
         if f.coder == 3 { found[first + i].numbers = read_directions(d, mut at, whole[i], place)? }
         if f.coder > 1 && f.form != FORM_F32 { fail bad("the Draco values are damaged") }
+    }
+}
+
+// A number written as it is, other than f32 and u8.
+priv fn whole_in(d: [u8], at: u64, form: u64) -> f32 {
+    match form {
+        1 => { let n = d[at].to_i64(); (if n > 127 { n - 256 } else { n }).to_f32() }
+        3 => { let n = std.bytes.load_u16_le(d, at).to_i64(); (if n > 32767 { n - 65536 } else { n }).to_f32() }
+        4 => std.bytes.load_u16_le(d, at).to_f32(),
+        5 => signed(std.bytes.load_u32_le(d, at)).to_f32(),
+        6 => std.bytes.load_u32_le(d, at).to_f32(),
+        10 => std.f64.from_bits(std.bytes.load_u32_le(d, at).to_u64() | std.bytes.load_u32_le(d, at + 4).to_u64() << 32).to_f32(),
+        _ => d[at].to_f32(),
     }
 }
 
