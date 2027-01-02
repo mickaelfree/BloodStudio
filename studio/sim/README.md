@@ -409,7 +409,7 @@ Non vérifié, choisi ici, car le dépôt n'a que les noms de l'API (`references
 - `StreamingIntegrityMode` ne fait rien : le jeu ne se met pas en pause ;
 - `PersistentLoaded` part aussitôt après l'arrivée du joueur.
 
-Coût, en instructions du moteur, sur une carte de 4 096 studs et 6 000 blocs : 9 % de plus pour un joueur qui marche une minute, 11 % pour deux, 12 % pour dix sauts de 200 studs ; sur 1 000 blocs et un jeu qui ne fait rien, 14 %. Au chronomètre, aucune différence visible. Une place sans streaming ne paie rien.
+Coût, en instructions du moteur, sur une carte de 4 096 studs et 6 000 blocs : 9,5 % de plus pour un joueur qui marche une minute, 12 % pour deux, 12 % pour dix sauts de 200 studs ; sur 1 000 blocs et un jeu qui ne fait rien, 14 %. Au chronomètre, aucune différence visible. Une place sans streaming ne paie rien.
 
 ### Ce qui coûte
 
