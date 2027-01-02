@@ -8,7 +8,15 @@ pub struct Problem { pub why: str }
 
 pub struct Script {
     pub file: str
+    /// Empty while `made` is false: what was kept was enough until now.
     pub tree: convert.Tree
+    /// Who is who in this tree.
+    b: Bound
+    pub made: bool
+    /// Another script may take it as a module.
+    home: bool
+    /// Its place among the files.
+    at: u64
 }
 
 pub struct Loaded {
@@ -61,12 +69,12 @@ priv fn luau_tree(source: str) -> convert.Tree fails { convert.Refused } {
 }
 
 /// What one file says, from its text alone: several can be read at once.
-pub struct ReadFile { tree: Option<convert.Tree> = .None, doc: Option<ui.Document> = .None, line: u64 = 0, why: str = "" }
+pub struct ReadFile { tree: Option<convert.Tree> = .None, b: Option<Bound> = .None, facts: Option<Facts> = .None, pub screen: Option<Screen> = .None, line: u64 = 0, why: str = "" }
 
 pub fn read_file(path: str, source: str) -> ReadFile {
     try {
-        if path.ends_with(".ui") { ReadFile { doc: .Some(ui.parse(source)?) } }
-        else if is_script(path) { ReadFile { tree: .Some(tree_of(path, source)?) } }
+        if path.ends_with(".ui") { ReadFile { screen: .Some(screen_of(source, ui.parse(source)?)) } }
+        else if is_script(path) { let tree = tree_of(path, source)?; ReadFile { b: .Some(bind(tree)), facts: .Some(facts_of(tree)), tree: .Some(move tree) } }
         else { ReadFile {} }
     } catch {
         ui.Invalid { line, reason } => ReadFile { line, why: reason },
@@ -75,12 +83,66 @@ pub fn read_file(path: str, source: str) -> ReadFile {
     }
 }
 
-/// Read every file of a game. A single script is a game of one file.
-pub fn load(table: Table, files: Vec<(str, str)>) -> Loaded { load_read(table, files, [read_file(path, source) for (path, source) in files]) }
+/// The objects of a screen in the order of its file: name, class, the one above or less than 0, and line.
+@derive(std.Json)
+pub struct Screen { pub nodes: Vec<(str, str, i64, u64)> }
 
-/// `texts` holds what `read_file` says of each file, in the same order.
-pub fn load_read(table: Table, files: Vec<(str, str)>, texts: Vec<ReadFile>) -> Loaded {
-    let out = Loaded { game: empty_game(), scripts: [], screens: 0, skipped: [], broken: [] }
+priv fn screen_of(text: str, doc: ui.Document) -> Screen {
+    let (out, at, line) = (Screen { nodes: [] }, 0u64, 1u64)
+    for n in doc.nodes {
+        // The line that names it, from the last one found: the nodes are in the order of the file.
+        let found = find_word(text, n.name, at)
+        if found < text.len() { for i in at..found { if text.byte(i) == 10 { line += 1 } }; at = found }
+        out.nodes.push((n.name.clone(), n.class_name.clone(), n.parent.to_i64(), line))
+    }
+    out
+}
+
+/// The next place of a word, its letters alone, or the end.
+pub fn find_word(text: str, word: str, from: u64) -> u64 {
+    if word.is_empty() { return text.len() }
+    let at = from
+    loop {
+        at = text.find_from(word, at) catch { std.NotFound => return text.len() }
+        let end = at + word.len()
+        if (at == 0 || !in_word(text.byte(at - 1))) && (end == text.len() || !in_word(text.byte(end))) { return at }
+        at = end
+    }
+}
+
+/// What a game takes from the text of one script, whatever the others are.
+@derive(std.Json)
+priv struct Facts { names: Vec<str>, given: Vec<str>, written: Vec<(str, u64)>, said: Vec<(str, u64)>, brought: bool }
+
+priv fn facts_of(tree: convert.Tree) -> Facts {
+    let g = empty_game()
+    add_names(mut g, tree)
+    Facts { names: g.names.items_view().to_vec(), given: g.given.items_view().to_vec(), written: g.written.entries(), said: g.said.entries(), brought: g.brought }
+}
+
+// As if `add_names` had read the script here.
+fn Game.take(mut g: Game, f: Facts) {
+    for w in f.names { g.names.insert(w.clone()) }
+    for w in f.given { g.given.insert(w.clone()) }
+    for (w, n) in f.written { g.written.insert(w.clone(), (g.written.lookup(w) ?? 0) + n) }
+    for (w, n) in f.said { g.said.insert(w.clone(), (g.said.lookup(w) ?? 0) + n) }
+    if f.brought { g.brought = true }
+}
+
+/// Read every file of a game. A single script is a game of one file.
+pub fn load(table: Table, files: Vec<(str, str)>) -> Loaded { let texts = [read_file(path, source) for (path, source) in files]; load_read(table, files, mut texts) }
+
+/// `texts` holds what `read_file` says of each file, in the same order. Their trees are taken.
+pub fn load_read(table: Table, files: Vec<(str, str)>, mut texts: Vec<ReadFile>) -> Loaded {
+    let out = gathered(table, files, mut texts)
+    // Twice: a module may give what it takes from another one.
+    for _ in 0..2 { let told = [round_of(table, out.game, s) for s in out.scripts]; out.game.hear(table, told) }
+    out
+}
+
+// Every file, before the scripts are heard together.
+priv fn gathered(table: Table, files: Vec<(str, str)>, mut texts: Vec<ReadFile>) -> Loaded {
+    let (out, homes) = (Loaded { game: empty_game(), scripts: [], screens: 0, skipped: [], broken: [] }, 0u64)
     for n in 0..files.len() {
         let (path, source) = files[n]
         let leaf = path.split("/")
@@ -90,55 +152,61 @@ pub fn load_read(table: Table, files: Vec<(str, str)>, texts: Vec<ReadFile>) -> 
         for end in [".rbxl", ".rbxlx", ".rbxm", ".rbxmx"] { if path.ends_with(end) { out.game.sealed = true } }
         for end in [".glb", ".gltf", ".fbx", ".obj"] { if path.ends_with(end) { out.game.brought = true } }
         if path.ends_with(".ui") {
-            let .Some(doc) = texts[n].doc else { out.broken.push(Skipped { file: path.clone(), line: texts[n].line, why: texts[n].why.clone() }); continue }
+            let .Some(screen) = texts[n].screen else { out.broken.push(Skipped { file: path.clone(), line: texts[n].line, why: texts[n].why.clone() }); continue }
             out.screens += 1
             let base = out.game.screens.len()
-            for n in doc.nodes {
-                out.game.names.insert(n.name.clone())
-                out.game.outside.insert(n.name.clone())
-                let class = table.classes.lookup(n.class_name) ?? table.root_class
-                out.game.screens.push(Shown { class, name: n.name.clone(), up: if n.parent < 0 { 0 } else { base + n.parent.to_u64() + 1 } })
+            for (name, class_name, up, _) in screen.nodes {
+                out.game.names.insert(name.clone())
+                out.game.outside.insert(name.clone())
+                let class = table.classes.lookup(class_name) ?? table.root_class
+                out.game.screens.push(Shown { class, name: name.clone(), up: if up < 0 { 0 } else { base + up.to_u64() + 1 } })
             }
             continue
         }
         if !is_script(path) { add_words(mut out.game.names, source); add_words(mut out.game.outside, source); continue }
-        let .Some(tree) = texts[n].tree else { out.skipped.push(Skipped { file: path.clone(), line: texts[n].line, why: texts[n].why.clone() }); continue }
-        add_names(mut out.game, tree)
-        out.scripts.push(Script { file: path.clone(), tree: tree.clone() })
+        let .Some(facts) = std.mem.replace(mut texts[n].facts, .None) else { out.skipped.push(Skipped { file: path.clone(), line: texts[n].line, why: texts[n].why.clone() }); continue }
+        out.game.take(facts)
+        let (tree, b) = (std.mem.replace(mut texts[n].tree, .None), std.mem.replace(mut texts[n].b, .None))
+        let made = tree.is_some() && b.is_some()
+        let (tree, b) = (move tree ?? convert.Tree.empty(), move b ?? nobody(0))
+        let name = module_name(path)
+        if !name.is_empty() { out.game.modules.insert(name.clone(), if out.game.modules.contains(name) { NO_MEMBER } else { homes }); homes += 1 }
+        out.scripts.push(Script { file: path.clone(), at: n, home: !name.is_empty(), made, tree: move tree, b: move b })
     }
-    followed(table, mut out)
     out
 }
 
-// Twice: a module may give what it takes from another one.
-priv fn followed(table: Table, mut out: Loaded) {
-    let homes = Vec.new<u64>()
-    for i in 0..out.scripts.len() {
-        let name = module_name(out.scripts[i].file)
-        if name.is_empty() { continue }
-        let at = if out.game.modules.contains(name) { NO_MEMBER } else { homes.len() }
-        out.game.modules.insert(name, at)
-        homes.push(i)
-    }
-    let bounds = [bind(s.tree) for s in out.scripts]
-    for _ in 0..2 {
-        let (made, exports, times, attributes) = (Map.new<str, Type>(), Vec.new<Export>(), Map.new<str, u64>(), Map.new<str, u8>())
-        for i in 0..out.scripts.len() {
-            let r = reader(table, out.game, out.scripts[i].file, out.scripts[i].tree, bounds[i])
-            if among_numbers(homes, i) { exports.push(r.export()) }
-            r.names_given(mut made, mut times)
-            r.attributes_given(mut attributes)
-        }
-        out.game.attributes = move attributes
-        out.game.exports = move exports
-        out.game.made = move made
-    }
+/// What the others take from one script, in a game as it is known for now.
+@derive(std.Json)
+priv struct Round { home: bool, of: Vec<(str, Type)>, calls: Vec<(str, Type)>, made: Vec<(str, Type)>, attributes: Vec<(str, u8)> }
+
+// `s` is made.
+priv fn round_of(table: Table, game: Game, s: Script) -> Round {
+    let r = reader(table, game, s.file, s.tree, s.b)
+    let out = Round { home: s.home, of: [], calls: [], made: [], attributes: [] }
+    if s.home { let e = r.export(); out.of = e.of.entries(); out.calls = e.calls.entries() }
+    out.made = r.names_given()
+    out.attributes = r.attributes_given()
+    out
 }
 
-priv fn among_numbers(all: Vec<u64>, n: u64) -> bool {
-    for one in all { if one == n { return true } }
-    false
+// All the scripts are heard, in their order.
+fn Game.hear(mut g: Game, table: Table, told: Vec<Round>) {
+    let (made, exports, times, attributes) = (Map.new<str, Type>(), Vec.new<Export>(), Set.new<str>(), Map.new<str, u8>())
+    for one in told {
+        if one.home { exports.push(Export { of: map_of(one.of), calls: map_of(one.calls) }) }
+        for (name, given) in one.made {
+            let t = if times.contains(name) { table.either(made.lookup(name) ?? ANY, given) } else { given }
+            times.insert(name.clone())
+            if t.is_a == .Object { made.insert(name.clone(), t) } else { let _ = made.remove(name) }
+        }
+        for (name, bits) in one.attributes { attributes.insert(name.clone(), (attributes.lookup(name) ?? 0) | bits) }
+    }
+    g.attributes = move attributes
+    g.exports = move exports
+    g.made = move made
 }
+priv fn map_of(all: Vec<(str, Type)>) -> Map<str, Type> { let out = Map.new<str, Type>(); for (w, t) in all { out.insert(w.clone(), t) }; out }
 
 // The name that Roblox gives to the ModuleScript of a file, or "" for a script that runs.
 priv fn module_name(path: str) -> str {
@@ -155,9 +223,10 @@ priv const COMMON: [str; 22] = [
     "LeftHand", "RightHand", "LeftFoot", "RightFoot", "Waist", "Camera", "Terrain", "Backpack", "PlayerGui", "leaderstats"
 ]
 
-/// `part.Name = "Gate"`: the type of what is called so, if nothing else may be.
-pub fn Reader.names_given(mut r: Reader, mut made: Map<str, Type>, mut times: Map<str, u64>) {
-    if r.game.sealed { return }
+/// `part.Name = "Gate"`: the type of what is called so, one line after the other. ANY: something else may be.
+priv fn Reader.names_given(mut r: Reader) -> Vec<(str, Type)> {
+    let out = Vec.new<(str, Type)>()
+    if r.game.sealed { return out }
     for i in 0..r.tree.nodes.len() {
         if r.tree.nodes[i].kind != .Assign { continue }
         let (to, what) = (r.tree.nodes[r.tree.nodes[i].kids[0]].kids.clone(), r.tree.nodes[r.tree.nodes[i].kids[1]].kids.clone())
@@ -171,21 +240,22 @@ pub fn Reader.names_given(mut r: Reader, mut made: Map<str, Type>, mut times: Ma
             t = if t.is_a == .Object && !t.claimed { Type { exact: false, screen: 0, ..t } } else { ANY }
             if among(COMMON, name) || r.table.classes.contains(name) || r.game.said.contains(name) || r.game.written.contains(name) { t = ANY }
             for w in words_of(name) { if r.game.outside.contains(w) { t = ANY } }
-            if times.contains(name) { t = r.table.either(made.lookup(name) ?? ANY, t) }
-            times.insert(name.clone(), 1)
-            if t.is_a == .Object { made.insert(name, t) } else { let _ = made.remove(name) }
+            out.push((name, t))
         }
     }
+    out
 }
 
 /// `part:SetAttribute("Owned", 0)`: what each attribute may hold.
-pub fn Reader.attributes_given(mut r: Reader, mut all: Map<str, u8>) {
+priv fn Reader.attributes_given(mut r: Reader) -> Vec<(str, u8)> {
+    let out = Vec.new<(str, u8)>()
     for i in 0..r.tree.nodes.len() {
         if r.tree.nodes[i].kind != .Method || r.tree.nodes[i].text != "SetAttribute" || r.tree.nodes[i].kids.len() != 3 { continue }
         let (key, value) = (r.tree.nodes[i].kids[1], r.tree.nodes[i].kids[2])
         let name = r.attribute(key)
-        if !name.is_empty() { all.insert(name.clone(), (all.lookup(name) ?? 0) | r.written_bits(value)) }
+        if !name.is_empty() { out.push((name, r.written_bits(value))) }
     }
+    out
 }
 
 // The texts of a script, which may name a child, and the names that it gives.
@@ -222,7 +292,7 @@ priv fn add_names(mut g: Game, tree: convert.Tree) {
 
 // Files whose words may be names of objects.
 priv fn is_text(path: str) -> bool {
-    for end in [".scene", ".place", ".world", ".sculta", ".txt", ".edit", ".json", ".ui", ".fiche", ".anim"] { if path.ends_with(end) { return true } }
+    for end in [".scene", ".place", ".pieces", ".piece", ".world", ".sculta", ".txt", ".edit", ".json", ".ui", ".fiche", ".anim"] { if path.ends_with(end) { return true } }
     false
 }
 

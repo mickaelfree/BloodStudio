@@ -14,7 +14,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio plan jeu idee.txt JEU` | fait un jeu entier depuis une idée de quelques phrases : fiche, prix, parties, note, et ce qui lui manque | écrit un jeu neuf dans le dossier donné |
 | `build/studio plan jeu JEU` | refait un jeu après un changement de sa fiche, le joue et le note, en une fois | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio plan change JEU "le boss est trop dur" --write` | fait ce changement dans la fiche du jeu, le refait, le joue et le note ; sans --write, montre les lignes | change studio.fiche et les fichiers du jeu ; studio point le ramène |
-| `build/studio game` | montre une fiche de jeu à remplir : quarante lignes, six genres | rien |
+| `build/studio game` | montre les mots d'une fiche de jeu et les huit genres ; studio game combat : ceux de ce genre et une fiche entière ; studio game aide objet : tout sur un mot | rien |
 | `build/studio game tests/game/RoyaumeMine.fiche JEU` | fait un jeu entier depuis une fiche : carte, écrans, scripts, et le joue | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio game JEU` | refait le jeu après un changement de sa fiche studio.fiche. D'abord : `changer JEU/studio.fiche` | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio play JEU` | joue les parties d'essai sans Roblox et dit ce qui rate | rien |
@@ -192,6 +192,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | --- | --- | --- |
 | `build/studio texture --list` | liste les matières prêtes et leurs réglages | rien |
 | `build/studio texture pierre JEU/build/textures` | fait une matière sans couture : pierre, planches, herbe… en quatre images | écrit build/textures |
+| `build/studio texture graphe JEU/textures/mur.graphe --neuf enduit --do 'regler taloche finesse 7'` | montre et change les nœuds d'une matière : ajouter, relier, couper, régler, ranger ; --write l'écrit | rien sans --write |
+| `build/studio texture graphe --sortes fissures` | cherche une sorte de nœud par son nom ou par ce qu'elle fait | rien |
 | `build/studio texture --sol JEU/build/sol foret-sousbois` | montre un grand sol dans une matière, et si la répétition se voit | écrit le dossier donné |
 | `build/studio pixel recettes` | liste les dessins en pixels tout prêts | rien |
 | `build/studio pixel JEU IconeEpee` | dessine en pixel art la fiche pixels/IconeEpee.pixel. D'abord : `build/studio find pixel IconeEpee --add JEU` | écrit build/pixels ; avec code ou freeze, aussi dans le jeu |
@@ -300,6 +302,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio context JEU --zones 3` | partage le jeu en groupes qui se touchent peu, un par personne ou par agent | rien |
 | `build/studio sync JEU` | reçoit la dernière version depuis Git | les fichiers du jeu, et build/ |
 | `build/studio share JEU` | montre ce qui partirait sur Git pour les autres ; --yes et la révision montrée l'envoie | une version dans Git, et en ligne |
+| `build/studio garde JEU` | dit si chaque envoi Git de ce jeu est vérifié tout seul, et comment le demander | rien ; avec --write, un crochet de Git ou un fichier pour GitHub Actions |
 | `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
 | `build/studio plan usine usine tests/game/RoyaumeMine.fiche tests/game/SkyJump.fiche` | fabrique beaucoup de jeux d'un coup, et reprend après une coupure | écrit le dossier donné ; prend toute la machine |
 | `build/studio mcp --config claude` | donne le texte à mettre dans une IA pour qu'elle pilote le studio | rien |
