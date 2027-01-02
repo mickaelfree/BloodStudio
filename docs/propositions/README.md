@@ -2,7 +2,7 @@
 
 **Rien n'est appliqué.** `CLAUDE.md` est au propriétaire. Le texte proposé est [CLAUDE-court.md](CLAUDE-court.md) ; l'accepter, c'est le copier à la place.
 
-Chaque session lit `CLAUDE.md` en entier, même pour changer un prix : 4 919 tokens sur les 7 000 d'un jeu. Le texte court en coûte 1 644.
+Chaque session lit `CLAUDE.md` en entier, même pour changer un prix : 4 919 tokens sur les 7 000 d'un jeu. Le texte court en coûte 1 636.
 
 | Brief | Tokens, `CLAUDE.md` d'aujourd'hui | Tokens, proposition | Note, avec l'un ou l'autre |
 | --- | --- | --- | --- |
