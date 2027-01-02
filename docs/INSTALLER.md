@@ -85,7 +85,7 @@ multipass transfer studio:MonJeu/build/RoyaumeMine.rbxlx .
 
 Ouvre ce dernier fichier dans Roblox Studio. Cette machine n'a pas d'écran : tout marche sauf `studio desk`, la fenêtre. Pour l'avoir, il faut un Ubuntu 24.04 arm64 avec son bureau, dans [UTM](https://mac.getutm.app), puis le parcours Linux avec l'archive `aarch64`.
 
-Aucune de ces lignes `multipass` n'a été essayée sur un Mac. L'archive `aarch64`, elle, a été faite et essayée par émulation (`qemu-aarch64`) dans un Ubuntu 24.04 arm64 vide : elle s'ouvre, fait et joue un jeu, et la place Roblox est la même, octet pour octet, que sur x86-64. Une icône, une miniature et trois sons aussi. `studio make` entier n'y a pas fini : l'émulation est une quinzaine de fois plus lente, et la musique y a dépassé la minute permise. La vidéo et `studio pack prove` ne sont donc pas prouvés sur arm64.
+Aucune de ces lignes `multipass` n'a été essayée sur un Mac. L'archive `aarch64`, elle, a été faite et essayée par émulation (`qemu-aarch64`) dans un Ubuntu 24.04 arm64 vide : elle s'ouvre, fait et joue un jeu, et la place Roblox est la même, octet pour octet, que sur x86-64. Une icône, une miniature et trois sons aussi. `studio make` entier n'y a pas fini : l'émulation est une quinzaine de fois plus lente, et la vidéo y dépasse le temps permis. La vidéo, les grandes miniatures et `studio pack prove` ne sont donc pas prouvés sur arm64.
 
 `studio lien` dans cette machine n'est joignable que par un tunnel vers son `127.0.0.1` (`ssh -L 34872:127.0.0.1:34872 ubuntu@ADRESSE`) ; non essayé.
 
