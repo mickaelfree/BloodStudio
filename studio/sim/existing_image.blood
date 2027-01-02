@@ -1,0 +1,785 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part of the runtime for existing games: pictures that a script makes point by point, and
+// the encodings of EncodingService.
+//
+// A view hears `pixels FILE WIDTH HEIGHT POINTS` before the `gui` line that shows this file:
+// for each point, four signs of base64. They are twelve bits, the eight of red and the low four
+// of green, then twelve more, the high four of green and the eight of blue; each twelve is the
+// number that its bits make, red first from the lowest. When some point is clear, two signs
+// more are its alpha. Without width, the picture is no longer there. Roblox shows the changes of one picture in each image: so does
+// this. Only a view that gave the order `pictures` hears them: see existing_live.blood.
+namespace sim
+
+priv const EXISTING_IMAGE: str = r##"
+;(function()
+local band, rshift, lshift, bor = bit32.band, bit32.rshift, bit32.lshift, bit32.bor
+local readu8, writeu8, readu32, writeu32, writeu16 = buffer.readu8, buffer.writeu8, buffer.readu32, buffer.writeu32, buffer.writeu16
+local letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local pairOf = {} -- the two signs of twelve bits
+local function readyPairs()
+	if pairOf[1] then return end
+	for i = 0, 4095 do pairOf[i + 1] = string.byte(letters, i // 64 + 1) + 256 * string.byte(letters, i % 64 + 1) end
+end
+
+local store = setmetatable({}, { __mode = "k" }) -- of an image, its points
+local byNumber, serial = {}, 0
+local shownImages, turn = {}, {}
+local LIMIT = 1024
+local function of(image, call)
+	local one = rawType(image) == "table" and store[image]
+	if not one then error(call .. " needs an EditableImage, got " .. typeof(image)) end
+	if not one.px then error(call .. ": this EditableImage was destroyed") end
+	return one
+end
+local function two(v, what, call)
+	if typeof(v) ~= "Vector2" then error(call .. ": " .. what .. " is a Vector2, got " .. typeof(v)) end
+	return math.floor(v.X), math.floor(v.Y)
+end
+local function create(w, h)
+	if not (w >= 1 and h >= 1 and w <= LIMIT and h <= LIMIT) then error("the Size of an EditableImage goes from 1 x 1 to " .. LIMIT .. " x " .. LIMIT .. ", got " .. rawTostring(w) .. " x " .. rawTostring(h)) end
+	local image = make("EditableImage")
+	serial += 1
+	store[image] = { w = w, h = h, px = buffer.create(w * h * 4), version = 1, number = serial }
+	byNumber[serial] = store[image]
+	return image
+end
+
+-- What two points become, each channel from 0 to 1. `way` is the value of Enum.ImageCombineType.
+local function soft(s, d) if s <= 0.5 then return d - (1 - 2 * s) * d * (1 - d) end return d + (2 * s - 1) * ((d <= 0.25 and ((16 * d - 12) * d + 4) * d or math.sqrt(d)) - d) end
+local function hard(s, d) if s <= 0.5 then return 2 * s * d end return 1 - 2 * (1 - s) * (1 - d) end
+local each = {
+	[8] = math.min, [9] = math.max, [10] = function(s, d) return 1 - (1 - s) * (1 - d) end, [11] = function(s, d) return hard(d, s) end,
+	[12] = soft, [13] = hard, [14] = function(s, d) return math.abs(s - d) end,
+}
+local function joined(way, sr, sg, sb, sa, dr, dg, db, da)
+	if way == 2 then return sr, sg, sb, sa end
+	local left = 1 - sa
+	if way == 5 then return sr * sa + dr * left, sg * sa + dg * left, sb * sa + db * left, sa + da * left end
+	if way == 1 then
+		local a = sa + da * left
+		if a <= 0 then return dr, dg, db, 0 end
+		local k = da * left
+		return (sr * sa + dr * k) / a, (sg * sa + dg * k) / a, (sb * sa + db * k) / a, a
+	end
+	if way == 3 then return dr + sr * sa, dg + sg * sa, db + sb * sa, da + sa end
+	if way == 7 then return dr - sr * sa, dg - sg * sa, db - sb * sa, da - sa end
+	if way == 4 then return dr * sr, dg * sg, db * sb, da * sa end
+	if way == 6 then
+		local x, y, z = (sr * sa + dr * left) * 2 - 1, (sg * sa + dg * left) * 2 - 1, (sb * sa + db * left) * 2 - 1
+		local long = math.sqrt(x * x + y * y + z * z)
+		if long < 1e-6 then x, y, z, long = 0, 0, 1, 1 end
+		return x / long / 2 + 0.5, y / long / 2 + 0.5, z / long / 2 + 0.5, sa + da * left
+	end
+	local f = each[way]
+	return dr + (f(sr, dr) - dr) * sa, dg + (f(sg, dg) - dg) * sa, db + (f(sb, db) - db) * sa, f(sa, da)
+end
+local function level(v) return v <= 0 and 0 or v >= 1 and 255 or (v * 255 + 0.5) // 1 end
+-- One point. `cover` is the part of it that the drawing covers, for soft edges.
+local function dot(px, at, way, lock, r, g, b, a, cover)
+	local dr, dg, db, da = readu8(px, at) / 255, readu8(px, at + 1) / 255, readu8(px, at + 2) / 255, readu8(px, at + 3) / 255
+	local nr, ng, nb, na = joined(way, r, g, b, a, dr, dg, db, da)
+	if cover < 1 then
+		-- A clear point has no colour to keep.
+		if da > 0 then nr, ng, nb = dr + (nr - dr) * cover, dg + (ng - dg) * cover, db + (nb - db) * cover end
+		na = da + (na - da) * cover
+	end
+	if lock ~= 3 then writeu8(px, at, level(nr)) writeu8(px, at + 1, level(ng)) writeu8(px, at + 2, level(nb)) end
+	if lock ~= 2 then writeu8(px, at + 3, level(na)) end
+end
+local function choice(value, set, default, call)
+	if value == nil then return default end
+	if typeof(value) ~= "EnumItem" or value.EnumType ~= Enum[set] then error(call .. " needs an Enum." .. set .. ", got " .. typeof(value)) end
+	return value.Value
+end
+local function paint(color, clear, call)
+	if typeof(color) ~= "Color3" then error(call .. " needs a Color3, got " .. typeof(color)) end
+	return math.clamp(color.R, 0, 1), math.clamp(color.G, 0, 1), math.clamp(color.B, 0, 1), 1 - math.clamp(clear or 0, 0, 1)
+end
+local function word(r, g, b, a) return level(r) + level(g) * 256 + level(b) * 65536 + level(a) * 16777216 end
+
+-- The rectangle of these two corners, each one in. The same word everywhere goes by rows.
+local function fill(one, x0, y0, x1, y1, way, lock, r, g, b, a)
+	local w, px = one.w, one.px
+	if x1 < x0 or y1 < y0 then return end
+	if lock == 1 and (way == 2 or a >= 1 and (way == 5 or way == 1)) then
+		local v, first = word(r, g, b, a), (y0 * w + x0) * 4
+		for at = first, first + (x1 - x0) * 4, 4 do writeu32(px, at, v) end
+		for y = y0 + 1, y1 do buffer.copy(px, (y * w + x0) * 4, px, first, (x1 - x0 + 1) * 4) end
+		return
+	end
+	for y = y0, y1 do for at = (y * w + x0) * 4, (y * w + x1) * 4, 4 do dot(px, at, way, lock, r, g, b, a, 1) end end
+end
+-- Another picture, or this one: then from a copy, since it reads what it writes.
+local function sourceOf(image, one, call)
+	local from = of(image, call)
+	local px = from.px
+	if from == one then px = buffer.create(buffer.len(from.px)) buffer.copy(px, 0, from.px) end
+	return from.w, from.h, px
+end
+local function region(one, position, size, call)
+	local x, y = two(position, "the position", call)
+	local w, h = two(size, "the size", call)
+	if x < 0 or y < 0 or w < 0 or h < 0 or x + w > one.w or y + h > one.h then
+		error(call .. ": the rectangle " .. x .. ", " .. y .. ", " .. w .. " x " .. h .. " is not in an image of " .. one.w .. " x " .. one.h)
+	end
+	return x, y, w, h
+end
+local methods = {}
+function methods.Destroy(image)
+	local one = store[image]
+	if not one or not one.px then return end
+	one.px, one.out, one.rows, one.version = nil, nil, nil, one.version + 1
+end
+function methods.WritePixelsBuffer(image, position, size, data)
+	local one = of(image, "WritePixelsBuffer")
+	local x, y, w, h = region(one, position, size, "WritePixelsBuffer")
+	if rawType(data) ~= "buffer" then error("WritePixelsBuffer needs a buffer, got " .. typeof(data)) end
+	if buffer.len(data) < w * h * 4 then error("WritePixelsBuffer: " .. w .. " x " .. h .. " points take " .. w * h * 4 .. " bytes, the buffer has " .. buffer.len(data)) end
+	if w == one.w then buffer.copy(one.px, y * w * 4, data, 0, w * h * 4)
+	else for row = 0, h - 1 do buffer.copy(one.px, ((y + row) * one.w + x) * 4, data, row * w * 4, w * 4) end end
+	one.version += 1
+end
+function methods.ReadPixelsBuffer(image, position, size)
+	local one = of(image, "ReadPixelsBuffer")
+	local x, y, w, h = region(one, position, size, "ReadPixelsBuffer")
+	local out = buffer.create(w * h * 4)
+	if w == one.w then buffer.copy(out, 0, one.px, y * w * 4, w * h * 4)
+	else for row = 0, h - 1 do buffer.copy(out, row * w * 4, one.px, ((y + row) * one.w + x) * 4, w * 4) end end
+	return out
+end
+function methods.DrawRectangle(image, position, size, color, clear, way, alpha)
+	local one, call = of(image, "DrawRectangle"), "DrawRectangle"
+	local x, y = two(position, "the position", call)
+	local w, h = two(size, "the size", call)
+	local r, g, b, a = paint(color, clear, call)
+	if x < 0 or y < 0 or x >= one.w or y >= one.h then warn("DrawRectangle: the corner " .. x .. ", " .. y .. " is out of an image of " .. one.w .. " x " .. one.h .. ": Roblox does not allow it, the simulator draws what is in the image") end
+	fill(one, math.max(x, 0), math.max(y, 0), math.min(x + w, one.w) - 1, math.min(y + h, one.h) - 1, choice(way, "ImageCombineType", 2, call), choice(alpha, "ImageAlphaType", 1, call), r, g, b, a)
+	one.version += 1
+end
+function methods.DrawCircle(image, center, radius, color, clear, way, smooth, alpha)
+	local one, call = of(image, "DrawCircle"), "DrawCircle"
+	if typeof(center) ~= "Vector2" then error("DrawCircle: the center is a Vector2, got " .. typeof(center)) end
+	if rawType(radius) ~= "number" then error("DrawCircle: the radius is a number, got " .. typeof(radius)) end
+	local r, g, b, a = paint(color, clear, call)
+	local mode, lock, soften = choice(way, "ImageCombineType", 2, call), choice(alpha, "ImageAlphaType", 1, call), choice(smooth, "AntiAliasing", 1, call) == 1
+	local cx, cy, far = center.X, center.Y, math.max(math.floor(radius), 0)
+	for y = math.max(math.ceil(cy - far - 0.5), 0), math.min(math.floor(cy + far + 0.5), one.h - 1) do
+		-- Where the row is whole, it goes at once.
+		local dy = y - cy
+		local out2, in2 = (far + 0.5) * (far + 0.5) - dy * dy, (far - 0.5) * (far - 0.5) - dy * dy
+		if out2 < 0 then continue end
+		local wide = math.sqrt(out2)
+		local x0, x1 = math.max(math.ceil(cx - wide), 0), math.min(math.floor(cx + wide), one.w - 1)
+		local i0, i1 = x1 + 1, x1
+		if far >= 1 and in2 >= 0 then
+			local inner = math.sqrt(in2)
+			i0, i1 = math.max(math.ceil(cx - inner), x0), math.min(math.floor(cx + inner), x1)
+			if i1 < i0 then i0, i1 = x1 + 1, x1 end
+		end
+		local function edge(from, to)
+			for x = from, to do
+				local cover = math.clamp(far + 0.5 - math.sqrt((x - cx) * (x - cx) + dy * dy), 0, 1)
+				if not soften then cover = cover >= 0.5 and 1 or 0 end
+				if cover > 0 then dot(one.px, (y * one.w + x) * 4, mode, lock, r, g, b, a, cover) end
+			end
+		end
+		edge(x0, i0 - 1)
+		fill(one, i0, y, i1, y, mode, lock, r, g, b, a)
+		if i1 >= i0 then edge(i1 + 1, x1) end
+	end
+	one.version += 1
+end
+function methods.DrawLine(image, p1, p2, color, clear, way, smooth, alpha)
+	local one, call = of(image, "DrawLine"), "DrawLine"
+	if typeof(p1) ~= "Vector2" or typeof(p2) ~= "Vector2" then error("DrawLine needs two Vector2, got " .. typeof(p1) .. " and " .. typeof(p2)) end
+	local r, g, b, a = paint(color, clear, call)
+	local mode, lock, soften = choice(way, "ImageCombineType", 2, call), choice(alpha, "ImageAlphaType", 1, call), choice(smooth, "AntiAliasing", 1, call) == 1
+	local x1, y1, x2, y2 = p1.X, p1.Y, p2.X, p2.Y
+	local steep = math.abs(y2 - y1) > math.abs(x2 - x1)
+	if steep then x1, y1, x2, y2 = y1, x1, y2, x2 end
+	if x1 > x2 then x1, y1, x2, y2 = x2, y2, x1, y1 end
+	local slope = x2 == x1 and 0 or (y2 - y1) / (x2 - x1)
+	local long, high = steep and one.h or one.w, steep and one.w or one.h
+	local function at(u, v, cover)
+		if cover <= 0.004 or v < 0 or v >= high then return end
+		local x, y = steep and v or u, steep and u or v
+		dot(one.px, (y * one.w + x) * 4, mode, lock, r, g, b, a, cover)
+	end
+	-- One point thick: the two points that the line goes between share it.
+	for u = math.max(math.floor(x1 + 0.5), 0), math.min(math.floor(x2 + 0.5), long - 1) do
+		local v = y1 + (math.clamp(u, x1, x2) - x1) * slope
+		if soften then
+			local low = math.floor(v)
+			at(u, low, 1 - (v - low))
+			at(u, low + 1, v - low)
+		else at(u, math.floor(v + 0.5), 1) end
+	end
+	one.version += 1
+end
+function methods.DrawImage(image, position, other, way, alpha)
+	local one, call = of(image, "DrawImage"), "DrawImage"
+	local x, y = two(position, "the position", call)
+	local w, h, from = sourceOf(other, one, call)
+	local mode, lock = choice(way, "ImageCombineType", 5, call), choice(alpha, "ImageAlphaType", 1, call)
+	local x0, x1, px = math.max(-x, 0), math.min(w, one.w - x) - 1, one.px
+	if x1 >= x0 then
+		for row = math.max(-y, 0), math.min(h, one.h - y) - 1 do
+			local there, here = ((y + row) * one.w + x) * 4, row * w * 4
+			if mode == 2 and lock == 1 then buffer.copy(px, there + x0 * 4, from, here + x0 * 4, (x1 - x0 + 1) * 4) continue end
+			for i = x0 * 4, x1 * 4, 4 do
+				local v = readu32(from, here + i)
+				if mode == 5 and lock == 1 then
+					if v >= 0xff000000 then writeu32(px, there + i, v) continue end
+					if v < 0x01000000 then continue end
+				end
+				dot(px, there + i, mode, lock, band(v, 255) / 255, band(rshift(v, 8), 255) / 255, band(rshift(v, 16), 255) / 255, rshift(v, 24) / 255, 1)
+			end
+		end
+	end
+	one.version += 1
+end
+function methods.DrawImageTransformed(image, position, scale, rotation, other, options)
+	local one, call = of(image, "DrawImageTransformed"), "DrawImageTransformed"
+	if typeof(position) ~= "Vector2" or typeof(scale) ~= "Vector2" then error("DrawImageTransformed needs two Vector2, got " .. typeof(position) .. " and " .. typeof(scale)) end
+	local w, h, from = sourceOf(other, one, call)
+	options = options or {}
+	local mode, lock = choice(options.CombineType, "ImageCombineType", 5, call), choice(options.AlphaBlendType, "ImageAlphaType", 1, call)
+	local near = choice(options.SamplingMode, "ResamplerMode", 0, call) == 1
+	local pivot = options.PivotPoint or Vector2.new(w / 2, h / 2)
+	one.version += 1
+	if scale.X == 0 or scale.Y == 0 then return end
+	local turnBy = math.rad(rotation or 0)
+	local c, s = math.cos(turnBy), math.sin(turnBy)
+	local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+	for _, corner in { { 0, 0 }, { w, 0 }, { 0, h }, { w, h } } do
+		local u, v = (corner[1] - pivot.X) * scale.X, (corner[2] - pivot.Y) * scale.Y
+		local x, y = position.X + u * c - v * s, position.Y + u * s + v * c
+		left, top, right, bottom = math.min(left, x), math.min(top, y), math.max(right, x), math.max(bottom, y)
+	end
+	local function texel(x, y) return readu32(from, (math.clamp(y, 0, h - 1) * w + math.clamp(x, 0, w - 1)) * 4) end
+	for y = math.max(math.floor(top), 0), math.min(math.ceil(bottom), one.h) - 1 do
+		for x = math.max(math.floor(left), 0), math.min(math.ceil(right), one.w) - 1 do
+			-- From the middle of this point back to the other picture.
+			local dx, dy = x + 0.5 - position.X, y + 0.5 - position.Y
+			local u, v = (dx * c + dy * s) / scale.X + pivot.X, (dy * c - dx * s) / scale.Y + pivot.Y
+			if u < 0 or v < 0 or u >= w or v >= h then continue end
+			local r, g, b, a = 0, 0, 0, 0
+			if near then
+				local p = texel(math.floor(u), math.floor(v))
+				r, g, b, a = band(p, 255), band(rshift(p, 8), 255), band(rshift(p, 16), 255), rshift(p, 24)
+			else
+				local i, j = math.floor(u - 0.5), math.floor(v - 0.5)
+				local fu, fv = u - 0.5 - i, v - 0.5 - j
+				for k = 0, 3 do
+					local p = texel(i + k % 2, j + k // 2)
+					local part = (k % 2 == 1 and fu or 1 - fu) * (k > 1 and fv or 1 - fv)
+					local alpha = rshift(p, 24) * part
+					r += band(p, 255) * alpha g += band(rshift(p, 8), 255) * alpha b += band(rshift(p, 16), 255) * alpha a += alpha
+				end
+				if a > 0 then r /= a g /= a b /= a end
+			end
+			if a > 0 or mode ~= 5 then dot(one.px, (y * one.w + x) * 4, mode, lock, r / 255, g / 255, b / 255, a / 255, 1) end
+		end
+	end
+end
+for _, name in { "DrawImageProjected", "SampleImageProjected" } do methods[name] = function() error(name .. " is not in the simulator: it has no EditableMesh") end end
+class("EditableImage", { methods = methods, get = { Size = function(image) local one = store[image] return one and Vector2.new(one.w, one.h) or Vector2.zero end } })
+
+local function newSize(options)
+	local size = options and options.Size
+	if size == nil then return 512, 512 end
+	return two(size, "Size", "CreateEditableImage")
+end
+class("AssetService", { methods = {
+	CreateEditableImage = function(_, options) return create(newSize(options)) end,
+	-- Only a picture that is already here: no file comes from Roblox.
+	CreateEditableImageAsync = function(_, from)
+		local other = typeof(from) == "Content" and from.Object
+		if not other or not store[other] then error("CreateEditableImageAsync: the simulator has no picture of Roblox, only those that a script made") end
+		local w, h, px = sourceOf(other, nil, "CreateEditableImageAsync")
+		local image = create(w, h)
+		buffer.copy(store[image].px, 0, px)
+		return image
+	end,
+	CreateDataModelContentAsync = function(_, from)
+		if typeof(from) ~= "Content" then error("CreateDataModelContentAsync needs a Content, got " .. typeof(from)) end
+		local other = from.Object
+		if not other or not store[other] then return from end
+		local w, h, px = sourceOf(other, nil, "CreateDataModelContentAsync")
+		local image = create(w, h)
+		buffer.copy(store[image].px, 0, px)
+		return Content.fromObject(image)
+	end } })
+
+-- A picture of a screen: a file by its name, or a picture that a script makes.
+local function contentSet(item, data, value)
+	if value == nil then value = Content.none end
+	if typeof(value) ~= "Content" then error("Unable to assign property ImageContent of " .. nameOf(item) .. ". Content expected, got " .. typeof(value)) end
+	put(item, data, "Image", value.Uri or "")
+	put(item, dataOf(item), "ImageContent", value)
+end
+local function contentGet(_, data)
+	local file = data.props.Image
+	return file and file ~= "" and Content.fromUri(file) or Content.none
+end
+realm.contentSet, realm.contentGet = contentSet, contentGet
+-- The older name takes the place of what ImageContent had.
+function realm.imageSet(item, data, value)
+	put(item, data, "Image", coerce(item, "Image", value, ""))
+	data = dataOf(item)
+	if typeof(data.props.ImageContent) == "Content" then put(item, data, "ImageContent", contentGet(item, data)) end
+end
+-- The file of an element, for existing_gui.blood: « editable:7 », or nil.
+function realm.drawnBy(content)
+	local one = typeof(content) == "Content" and content.Object and store[content.Object]
+	if not one then return nil end
+	if not shownImages[one.number] then shownImages[one.number] = -1 table.insert(turn, one.number) end
+	return "editable:" .. one.number
+end
+
+-- One row of points, as twelve bits and twelve bits. False when a point is clear and there is
+-- no room to say it.
+local function encodeRow(px, from, count, out, to, pairOf, step)
+	for i = from, from + count * 4 - 4, 4 do
+		local v = readu32(px, i)
+		if v < 0xff000000 and step == 4 then return false end
+		writeu32(out, to, pairOf[band(v, 4095) + 1] + pairOf[band(rshift(v, 12), 4095) + 1] * 65536)
+		if step == 6 then writeu16(out, to + 4, pairOf[rshift(v, 24) + 1]) end
+		to += step
+	end
+	return true
+end
+-- Most rows are the same as in the last image: they stay as they were written.
+local function encoded(one)
+	readyPairs()
+	local w, h, px = one.w, one.h, one.px
+	one.step = one.step or 4
+	while true do
+		if not one.out then one.out, one.rows = buffer.create(w * h * one.step), {} end
+		local out, rows, step, whole = one.out, one.rows, one.step, true
+		for y = 0, h - 1 do
+			local row = buffer.readstring(px, y * w * 4, w * 4)
+			if rows[y + 1] == row then continue end
+			if not encodeRow(px, y * w * 4, w, out, y * w * step, pairOf, step) then whole = false break end
+			rows[y + 1] = row
+		end
+		if whole then return buffer.tostring(out) end
+		one.step, one.out = 6, nil
+	end
+end
+-- The pictures that the view does not have yet, then one that changed, each in its turn.
+function realm.sayPixels(lines)
+	if not realm.pictures or #turn == 0 then return end
+	local due, changedOne = {}, nil
+	for i, n in turn do
+		local one = byNumber[n]
+		if shownImages[n] == -1 then table.insert(due, n)
+		elseif not changedOne and one.version ~= shownImages[n] then changedOne = i end
+	end
+	if changedOne then
+		table.insert(due, turn[changedOne])
+		table.insert(turn, table.remove(turn, changedOne))
+	end
+	for i, n in due do
+		local one = byNumber[n]
+		shownImages[n] = one.version
+		table.insert(lines, i, one.px and "pixels\te" .. n .. "\t" .. one.w .. "\t" .. one.h .. "\t" .. encoded(one) or "pixels\te" .. n .. "\t0\t0\t")
+	end
+end
+
+-- EncodingService. Each call takes and gives buffers.
+local function bytes(v, call)
+	if rawType(v) ~= "buffer" then error(call .. " needs a buffer, got " .. typeof(v)) end
+	return v, buffer.len(v)
+end
+local value64
+local function base64(v)
+	local from, n = bytes(v, "Base64Encode")
+	readyPairs()
+	local out = buffer.create((n + 2) // 3 * 4)
+	local at = 0
+	for i = 0, n - 3, 3 do
+		local a, b, c = readu8(from, i), readu8(from, i + 1), readu8(from, i + 2)
+		writeu16(out, at, pairOf[a * 16 + b // 16 + 1])
+		writeu16(out, at + 2, pairOf[b % 16 * 256 + c + 1])
+		at += 4
+	end
+	local rest = n % 3
+	if rest > 0 then
+		local a, b = readu8(from, n - rest), rest == 2 and readu8(from, n - 1) or 0
+		writeu16(out, at, pairOf[a * 16 + b // 16 + 1])
+		writeu16(out, at + 2, rest == 2 and band(pairOf[b % 16 * 256 + 1], 255) + 61 * 256 or 61 * 257)
+	end
+	return out
+end
+local function unbase64(v)
+	local from, n = bytes(v, "Base64Decode")
+	local function wrong() error("Base64Decode: this is not valid Base64") end
+	if not value64 then value64 = {} for i = 1, 64 do value64[string.byte(letters, i)] = i - 1 end end
+	if n % 4 ~= 0 then wrong() end
+	if n == 0 then return buffer.create(0) end
+	local pad = readu8(from, n - 1) ~= 61 and 0 or readu8(from, n - 2) ~= 61 and 1 or 2
+	local out, at, value64 = buffer.create(n // 4 * 3 - pad), 0, value64
+	for i = 0, n - (pad > 0 and 8 or 4), 4 do
+		local a, b, c, d = value64[readu8(from, i)], value64[readu8(from, i + 1)], value64[readu8(from, i + 2)], value64[readu8(from, i + 3)]
+		if not (a and b and c and d) then wrong() end
+		writeu8(out, at, a * 4 + b // 16)
+		writeu8(out, at + 1, b % 16 * 16 + c // 4)
+		writeu8(out, at + 2, c % 4 * 64 + d)
+		at += 3
+	end
+	if pad > 0 then
+		local a, b, c = value64[readu8(from, n - 4)], value64[readu8(from, n - 3)], pad == 1 and value64[readu8(from, n - 2)] or 0
+		if not (a and b and c) then wrong() end
+		writeu8(out, at, a * 4 + b // 16)
+		if pad == 1 then writeu8(out, at + 1, b % 16 * 16 + c // 4) end
+	end
+	return out
+end
+
+-- Zstandard, as RFC 8878 says it. Without dictionaries; the checksum at the end is not read.
+local broken = {}
+local function bad(why) error({ [broken] = why }, 0) end
+local function need(good, why) if not good then bad(why) end end
+local function header(from, n)
+	need(n >= 6 and readu32(from, 0) == 0xfd2fb528, "it does not begin as a Zstandard frame")
+	local flags = readu8(from, 4)
+	local single, size, at = band(flags, 32) ~= 0, nil, 5
+	need(band(flags, 8) == 0, "a reserved bit is set")
+	if not single then at += 1 end
+	local ids = ({ [0] = 0, 1, 2, 4 })[band(flags, 3)]
+	for i = 0, ids - 1 do need(at + i < n and readu8(from, at + i) == 0, "it needs a dictionary") end
+	at += ids
+	local wide = ({ [0] = single and 1 or 0, 2, 4, 8 })[rshift(flags, 6)]
+	need(at + wide <= n, "it is cut")
+	if wide > 0 then
+		size = 0
+		for i = wide - 1, 0, -1 do size = size * 256 + readu8(from, at + i) end
+		if wide == 2 then size += 256 end
+	end
+	return at + wide, size, band(flags, 4) ~= 0
+end
+-- Bits of a table, the lowest first.
+local function forward(from, at, stop)
+	local bit = at * 8
+	return function(count)
+		local out = 0
+		for i = 0, count - 1 do
+			local where = (bit + i) // 8
+			if where < stop then out += lshift(band(rshift(readu8(from, where), (bit + i) % 8), 1), i) end
+		end
+		bit += count
+		return out
+	end, function() return (bit + 7) // 8 end, function(back) bit -= back end
+end
+-- Bits that are read from the end. Below the start there are zeros; `left` is then negative.
+local function backward(from, at, stop)
+	need(stop > at, "a stream is empty")
+	local last = readu8(from, stop - 1)
+	need(last ~= 0, "a stream has no end")
+	local r = { left = (stop - at) * 8 - 8 + (31 - bit32.countlz(last)) }
+	local function peek(count, bit)
+		local out, done = 0, 0
+		if bit < 0 then done = math.min(-bit, count) end
+		while done < count do
+			local where = bit + done
+			local take = math.min(8 - where % 8, count - done)
+			out += band(rshift(readu8(from, at + where // 8), where % 8), lshift(1, take) - 1) * 2 ^ done
+			done += take
+		end
+		return out
+	end
+	function r.read(count) r.left -= count return count == 0 and 0 or peek(count, r.left) end
+	function r.peek(count) return peek(count, r.left - count) end
+	return r
+end
+local function highBit(v) return 31 - bit32.countlz(v) end
+-- A table of states from the number of each symbol.
+local function states(counts, log)
+	local size = lshift(1, log)
+	local symbol, high = table.create(size, 0), size - 1
+	for s = 0, #counts do if counts[s] == -1 then symbol[high + 1] = s high -= 1 end end
+	local step, at = rshift(size, 1) + rshift(size, 3) + 3, 0
+	for s = 0, #counts do
+		for _ = 1, counts[s] do
+			symbol[at + 1] = s
+			repeat at = band(at + step, size - 1) until at <= high
+		end
+	end
+	need(at == 0, "a table does not close")
+	local nextOf, bits, base = {}, table.create(size, 0), table.create(size, 0)
+	for s = 0, #counts do nextOf[s] = counts[s] == -1 and 1 or counts[s] end
+	for i = 1, size do
+		local s = symbol[i]
+		local n = nextOf[s]
+		nextOf[s] = n + 1
+		bits[i] = log - highBit(n)
+		base[i] = lshift(n, bits[i]) - size
+	end
+	return { symbol = symbol, bits = bits, base = base, log = log }
+end
+local function readCounts(from, at, stop, most, symbols)
+	local take, where, back = forward(from, at, stop)
+	local log = take(4) + 5
+	need(log <= most, "a table is too precise")
+	local left, counts, s = lshift(1, log) + 1, {}, 0
+	while left > 1 and s <= symbols do
+		local wide = highBit(left) + 1
+		local v = take(wide)
+		local low, limit = band(v, lshift(1, wide - 1) - 1), lshift(1, wide) - 1 - left
+		if low < limit then v = low back(1) elseif v >= lshift(1, wide - 1) then v -= limit end
+		local count = v - 1
+		counts[s] = count
+		s += 1
+		left -= math.abs(count)
+		if count == 0 then
+			repeat
+				local more = take(2)
+				for _ = 1, more do counts[s] = 0 s += 1 end
+			until more < 3
+		end
+	end
+	need(left == 1 and s <= symbols + 1 and where() <= stop, "a table is damaged")
+	return states(counts, log), where()
+end
+local function huffman(from, at, stop)
+	need(at < stop, "it is cut")
+	local first, weights = readu8(from, at), {}
+	at += 1
+	if first >= 128 then
+		local n = first - 127
+		need(at + (n + 1) // 2 <= stop, "it is cut")
+		for i = 0, n - 1 do local b = readu8(from, at + i // 2) weights[i] = i % 2 == 0 and b // 16 or b % 16 end
+		at += (n + 1) // 2
+		weights.n = n
+	else
+		local over = at + first
+		need(over <= stop, "it is cut")
+		local t, body = readCounts(from, at, over, 6, 11)
+		local r, n = backward(from, body, over), 0
+		local one, other = r.read(t.log), r.read(t.log)
+		-- Two states take turns until the bits are over.
+		while true do
+			need(n < 254, "a table of letters is too long")
+			weights[n] = t.symbol[one + 1] n += 1
+			r.left -= t.bits[one + 1]
+			if r.left < 0 then weights[n] = t.symbol[other + 1] n += 1 break end
+			r.left += t.bits[one + 1]
+			one = t.base[one + 1] + r.read(t.bits[one + 1])
+			one, other = other, one
+		end
+		at, weights.n = over, n
+	end
+	local sum = 0
+	for i = 0, weights.n - 1 do if weights[i] > 0 then sum += lshift(1, weights[i] - 1) end end
+	need(sum > 0, "a table of letters is empty")
+	local log = highBit(sum) + 1
+	local rest = lshift(1, log) - sum
+	need(log <= 11 and band(rest, rest - 1) == 0, "a table of letters is damaged")
+	weights[weights.n] = highBit(rest) + 1
+	local symbol, bits, place = table.create(lshift(1, log), 0), table.create(lshift(1, log), 0), 0
+	for weight = 1, log do
+		for s = 0, weights.n do
+			if weights[s] ~= weight then continue end
+			for _ = 1, lshift(1, weight - 1) do place += 1 symbol[place] = s bits[place] = log + 1 - weight end
+		end
+	end
+	return { symbol = symbol, bits = bits, log = log }, at
+end
+local function lettersOf(t, from, at, stop, out, to, count)
+	local r = backward(from, at, stop)
+	local symbol, bits, log = t.symbol, t.bits, t.log
+	for i = to, to + count - 1 do
+		local v = r.peek(log) + 1
+		writeu8(out, i, symbol[v])
+		r.left -= bits[v]
+	end
+	need(r.left == 0, "a stream of letters does not end where it should")
+end
+local function listed(text) local out, i = {}, 0 for v in string.gmatch(text, "%-?%d+") do out[i] = tonumber(v) i += 1 end return out end
+local literalBase = listed("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 18 20 22 24 28 32 40 48 64 128 256 512 1024 2048 4096 8192 16384 32768 65536")
+local literalBits = listed("0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 2 2 3 3 4 6 7 8 9 10 11 12 13 14 15 16")
+local matchBase = listed("3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 37 39 41 43 47 51 59 67 83 99 131 259 515 1027 2051 4099 8195 16387 32771 65539")
+local matchBits = listed("0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 2 2 3 3 4 4 5 7 8 9 10 11 12 13 14 15 16")
+local usual = {
+	{ "4 3 2 2 2 2 2 2 2 2 2 2 2 1 1 1 2 2 2 2 2 2 2 2 2 3 2 1 1 1 1 1 -1 -1 -1 -1", 6, 9, 35 },
+	{ "1 1 1 1 1 1 2 2 2 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 -1 -1 -1 -1 -1", 5, 8, 31 },
+	{ "1 4 3 2 2 2 2 2 2 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 -1 -1 -1 -1 -1 -1 -1", 6, 9, 52 },
+}
+local function inflate(v)
+	local from, n = bytes(v, "DecompressBuffer")
+	local at, size, sum = header(from, n)
+	need(size ~= nil and size <= 1073741824, "it does not say its size")
+	local out, to = buffer.create(size), 0
+	local tree, tables, recent = nil, {}, { 1, 4, 8 }
+	local function block(at, stop)
+		-- The letters.
+		local first = readu8(from, at)
+		local kind, form, count, packed, streams = first % 4, first // 4 % 4, 0, 0, 1
+		local function byteAt(i) need(i < stop, "it is cut") return readu8(from, i) end
+		if kind < 2 then
+			if form % 2 == 0 then count = first // 8 at += 1
+			elseif form == 1 then count = first // 16 + byteAt(at + 1) * 16 at += 2
+			else count = first // 16 + byteAt(at + 1) * 16 + byteAt(at + 2) * 4096 at += 3 end
+		else
+			local wide, whole = ({ [0] = 3, 3, 4, 5 })[form], 0
+			for i = wide - 1, 0, -1 do whole = whole * 256 + byteAt(at + i) end
+			local each = ({ [0] = 10, 10, 14, 18 })[form]
+			whole //= 16
+			count, packed = whole % 2 ^ each, whole // 2 ^ each
+			streams, at = form == 0 and 1 or 4, at + wide
+		end
+		need(count <= 131072, "a block is too long")
+		local text, textAt = from, at
+		if kind == 0 then need(at + count <= stop, "it is cut") at += count
+		elseif kind == 1 then text, textAt = buffer.create(count), 0 buffer.fill(text, 0, byteAt(at)) at += 1
+		else
+			local over = at + packed
+			need(over <= stop, "it is cut")
+			if kind == 2 then tree, at = huffman(from, at, over) end
+			need(tree ~= nil, "it repeats a table of letters that it does not have")
+			text, textAt = buffer.create(count), 0
+			if streams == 1 then lettersOf(tree, from, at, over, text, 0, count)
+			else
+				need(at + 6 <= over, "it is cut")
+				local part, begin, done = (count + 3) // 4, at + 6, 0
+				for i = 0, 3 do
+					local long = i < 3 and buffer.readu16(from, at + i * 2) or over - begin
+					need(begin + long <= over, "it is cut")
+					local many = i < 3 and part or count - done
+					need(many >= 0, "a block is damaged")
+					lettersOf(tree, from, begin, begin + long, text, done, many)
+					begin += long
+					done += many
+				end
+			end
+			at = over
+		end
+		local textEnd = textAt + count
+		-- Then the copies.
+		local many = byteAt(at)
+		at += 1
+		if many >= 255 then many = byteAt(at) + byteAt(at + 1) * 256 + 32512 at += 2 elseif many >= 128 then many = (many - 128) * 256 + byteAt(at) at += 1 end
+		if many > 0 then
+			local modes = byteAt(at)
+			at += 1
+			for i, one in usual do
+				local mode = rshift(modes, 8 - i * 2) % 4
+				if mode == 0 then tables[i] = states(listed(one[1]), one[2])
+				elseif mode == 1 then tables[i] = { symbol = { byteAt(at) }, bits = { 0 }, base = { 0 }, log = 0 } at += 1
+				elseif mode == 2 then tables[i], at = readCounts(from, at, stop, one[3], one[4]) end
+				need(tables[i] ~= nil, "it repeats a table that it does not have")
+			end
+			local r = backward(from, at, stop)
+			local lt, ot, mt = tables[1], tables[2], tables[3]
+			local ls, os, ms = r.read(lt.log), r.read(ot.log), r.read(mt.log)
+			for i = 1, many do
+				local lc, oc, mc = lt.symbol[ls + 1], ot.symbol[os + 1], mt.symbol[ms + 1]
+				need(oc <= 31 and lc <= 35 and mc <= 52, "a copy is damaged")
+				local far = 2 ^ oc + r.read(oc)
+				local long = matchBase[mc] + r.read(matchBits[mc])
+				local plainLong = literalBase[lc] + r.read(literalBits[lc])
+				if far > 3 then recent[3], recent[2], recent[1] = recent[2], recent[1], far - 3 far -= 3
+				else
+					if plainLong == 0 then far += 1 end
+					if far == 1 then far = recent[1]
+					else
+						local found = far == 4 and recent[1] - 1 or recent[far]
+						if far ~= 2 then recent[3] = recent[2] end
+						recent[2], recent[1] = recent[1], found
+						far = found
+					end
+				end
+				if i < many then
+					ls = lt.base[ls + 1] + r.read(lt.bits[ls + 1])
+					ms = mt.base[ms + 1] + r.read(mt.bits[ms + 1])
+					os = ot.base[os + 1] + r.read(ot.bits[os + 1])
+				end
+				need(textAt + plainLong <= textEnd and to + plainLong + long <= size and far >= 1 and far <= to + plainLong, "a copy is out of the data")
+				buffer.copy(out, to, text, textAt, plainLong)
+				to += plainLong
+				textAt += plainLong
+				-- A copy may read what it has just written.
+				local done = 0
+				while done < long do
+					local part = math.min(far + done, long - done)
+					buffer.copy(out, to + done, out, to - far, part)
+					done += part
+				end
+				to += long
+			end
+			need(r.left == 0, "the copies do not end where they should")
+		end
+		need(to + textEnd - textAt <= size, "it is longer than it says")
+		buffer.copy(out, to, text, textAt, textEnd - textAt)
+		to += textEnd - textAt
+	end
+	while true do
+		need(at + 3 <= n, "it is cut")
+		local head = readu8(from, at) + readu8(from, at + 1) * 256 + readu8(from, at + 2) * 65536
+		local kind, long = head // 2 % 4, head // 8
+		at += 3
+		if kind == 0 then
+			need(at + long <= n and to + long <= size, "it is cut")
+			buffer.copy(out, to, from, at, long)
+			at, to = at + long, to + long
+		elseif kind == 1 then
+			need(at < n and to + long <= size, "it is cut")
+			buffer.fill(out, to, readu8(from, at), long)
+			at, to = at + 1, to + long
+		else
+			need(kind == 2 and long > 0 and at + long <= n, "a block is damaged")
+			block(at, at + long)
+			at += long
+		end
+		if head % 2 == 1 then break end
+	end
+	need(to == size, "it is shorter than it says")
+	need(not sum or at + 4 <= n, "it is cut")
+	return out
+end
+-- A frame that Zstandard reads, with the bytes as they are: nothing gets smaller here.
+local function deflate(v)
+	local from, n = bytes(v, "CompressBuffer")
+	local blocks = math.max((n + 131071) // 131072, 1)
+	local out = buffer.create(9 + blocks * 3 + n)
+	writeu32(out, 0, 0xfd2fb528)
+	writeu8(out, 4, 128 + 32)
+	writeu32(out, 5, n)
+	local at, done = 9, 0
+	for i = 1, blocks do
+		local long = math.min(131072, n - done)
+		local head = long * 8 + (i == blocks and 1 or 0)
+		writeu16(out, at, head % 65536)
+		writeu8(out, at + 2, head // 65536)
+		buffer.copy(out, at + 3, from, done, long)
+		at += 3 + long
+		done += long
+	end
+	return out
+end
+local function zstd(way, call) if way ~= Enum.CompressionAlgorithm.Zstd then error(call .. " needs Enum.CompressionAlgorithm.Zstd, got " .. typeof(way)) end end
+local function guarded(call, fn, v)
+	bytes(v, call)
+	local good, out = pcall(fn, v)
+	if good then return out end
+	local why = rawType(out) == "table" and out[broken]
+	error(call .. ": this is not valid Zstandard data" .. (why and ", " .. why or ""))
+end
+class("EncodingService", { methods = {
+	Base64Encode = function(_, v) return base64(v) end,
+	Base64Decode = function(_, v) return unbase64(v) end,
+	CompressBuffer = function(_, v, way, power)
+		zstd(way, "CompressBuffer")
+		if power ~= nil and not (power >= -7 and power <= 22) then error("CompressBuffer: the level goes from -7 to 22, got " .. rawTostring(power)) end
+		return deflate(v)
+	end,
+	DecompressBuffer = function(_, v, way) zstd(way, "DecompressBuffer") return guarded("DecompressBuffer", inflate, v) end,
+	GetDecompressedBufferSize = function(_, v, way)
+		zstd(way, "GetDecompressedBufferSize")
+		local from, n = bytes(v, "GetDecompressedBufferSize")
+		local good, _, size = pcall(header, from, n)
+		return good and size and size <= 1073741824 and size or nil
+	end } })
+end)()
+"##

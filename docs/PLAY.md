@@ -48,6 +48,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `look ID MATIERE REFLET` | `Material` (numéro) et `Reflectance`, quand un script les donne. |
 | `limb ID NOM X Y Z LX LY LZ` / `unlimb ID` | La pièce ID du personnage NOM porte quelque chose à montrer. Sa place depuis le `HumanoidRootPart`. |
 | `board` `unboard` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
+| `pixels FICHIER LARGEUR HAUTEUR POINTS` | Une image qu'un script dessine (`EditableImage`), avant la ligne `gui` ou `bgui` qui la montre ; sans largeur, elle n'est plus là. Dite seulement après l'ordre `pictures`. Les points sont décrits en tête de `studio/sim/existing_image.blood`. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
 | `fail RAISON` | La partie s'arrête. |
 
