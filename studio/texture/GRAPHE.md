@@ -68,6 +68,7 @@ studio texture graphe FICHE --temps                                            #
 - Sans `--write`, rien n'est écrit : la réponse donne les lignes d'avant et d'après. `--at REVISION` refuse (`CONFLICT`) si le fichier a changé.
 - Seules les lignes concernées changent ; remarques et ordre restent. Ce que le fabricant refuserait n'est pas écrit, sauf dans un fichier déjà fautif, pour pouvoir le corriger.
 - Une photo du jeu : `ajouter photo ../images/ecorce.png`, puis `regler photo fichier ../images/mousse.png` pour en lire une autre.
+- Une matière que le jeu a déjà, même reçu de Roblox : `studio texture jeu JEU` les liste, `studio texture jeu JEU graphe "Parquet ciré" --write` en fait un graphe. Son image est reprise telle quelle ; le relief est refait depuis la couleur.
 - Le graphe se pose sur un objet par son nom : `material Brick mur` dans une carte, ou `studio change JEU set ID Material mur` (`studio/contenus/README.md`).
 - Places, groupes et commentaires sont des remarques à la fin du fichier : `studio/noeuds/README.md`.
 - Tout passe par le journal du jeu : `studio undo` rend les mêmes octets.
@@ -130,6 +131,20 @@ Material Maker (MIT, révision notée dans `references/projets.blood`). Son dép
 | Formes 3D, SDF, lancer de rayons | non : ce sont des images plates qui sont envoyées | non fait | |
 | Écran pour relier les nœuds à la souris | oui | la page Matières de `studio desk`, et `studio texture graphe --do` | `desk/stuff_tests`, `nodes_tests` |
 | Animation de texture | non : une `MaterialVariant` ne bouge pas | non fait | |
+
+## Ce qui alourdit un jeu
+
+```sh
+studio texture jeu JEU [--json] [--tout]                 # les matières et images, les plus lourdes d'abord, les doubles, ce qui manque
+studio texture jeu JEU reduire 5001 --cote 256 --write   # un numéro de Roblox, ou images/affiche.png ; sans --cote : ce qui suffit sur un téléphone
+studio texture jeu JEU doublons --write                  # jeu reçu : les images pareilles, à l'octet, prennent le même numéro
+```
+
+- Lus : `MaterialVariant`, `SurfaceAppearance`, `Texture`, `Decal`, et toute autre image (écran, ciel, peau d'un `MeshPart`). La même image collée dix fois est une ligne.
+- La mémoire est le plus que cela peut coûter : 4 octets par point, et les copies plus petites. Roblox ne dit pas ce qu'il fait vraiment. Rien n'a été mesuré sur un téléphone.
+- « Assez sur un téléphone » est notre choix : 512 pixels au-dessus de 15 studs, 256 au-dessus de 7,5, 128 en dessous.
+- Dans un jeu reçu, l'image réduite va dans `images/`, et `changes/` la nomme : `rbxassetid://image/roche-256?sinon=5004`. Roblox garde 5004 jusqu'à ce que `studio envoi` donne le nouveau numéro : le gain n'existe en ligne qu'après l'envoi.
+- Une image de Roblox se voit une fois téléchargée par `studio assets JEU`, avec la clé du propriétaire. Deux images presque pareilles ne sont pas dites doubles.
 
 ## Limites
 

@@ -191,6 +191,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio texture pierre JEU/build/textures` | fait une matière sans couture : pierre, planches, herbe… en quatre images | écrit build/textures |
 | `build/studio texture graphe JEU/textures/mur.graphe --neuf enduit --do "regler taloche finesse 7"` | montre et change les nœuds d'une matière : ajouter, relier, couper, régler, ranger ; --write l'écrit | rien sans --write |
 | `build/studio texture graphe --sortes fissures` | cherche une sorte de nœud par son nom ou par ce qu'elle fait | rien |
+| `build/studio texture jeu JEU` | dit quelles matières et images alourdissent le jeu sur un téléphone, lesquelles sont en double, et celles qui manquent | écrit build/ |
+| `build/studio texture jeu JEU reduire textures/parquet-couleur.png --cote 128` | fait une image plus petite, avec la mémoire avant et après ; --write l'écrit. D'abord : `build/studio texture parquet JEU/textures --sans-planche` | avec write, change l'image, ou l'ajoute dans images/ et la nomme dans changes/ |
 | `build/studio texture --sol JEU/build/sol foret-sousbois` | montre un grand sol dans une matière, et si la répétition se voit | écrit le dossier donné |
 | `build/studio pixel recettes` | liste les dessins en pixels tout prêts | rien |
 | `build/studio pixel JEU IconeEpee` | dessine en pixel art la fiche pixels/IconeEpee.pixel. D'abord : `build/studio find pixel IconeEpee --add JEU` | écrit build/pixels ; avec code ou freeze, aussi dans le jeu |

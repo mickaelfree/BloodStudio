@@ -316,8 +316,11 @@ Plus, puis Matières (ou Ctrl K, « matières ») : les graphes de `textures/` d
 | Lire un nom coupé | passer dessus, ou choisir la boîte | la choisir |
 | Ranger, cadrer | boutons ; molette : approcher ; tirer le vide : glisser | R, C, + et − |
 | Poser sur l'objet choisi dans la carte | bouton | P |
+| Voir les matières et images que le jeu a déjà | Du jeu | J ; flèches ; Échap : le graphe |
+| Dans « Du jeu » : en faire un graphe, la réduire, la poser, une seule copie des doubles | boutons | G, R, P, D |
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
 
+- « Du jeu » range les plus lourdes d'abord, même dans un jeu reçu de Roblox. « sans son image » : la raison est à droite. La réduction se voit avant et après, de tout près, avec la mémoire gagnée ; c'est `studio texture jeu` (`studio/texture/GRAPHE.md`).
 - Un geste est une commande, `studio texture graphe … --do`, et un événement du journal. Pendant qu'on tire, rien n'est écrit.
 - Un fil qui ne va pas est refusé, et dit pourquoi. Un texte faux, écrit ailleurs, montre sa faute sur son nœud ; la page peut la corriger.
 - Relier, ajouter ou déplacer écrit une fois la place de toutes les boîtes, pour que rien ne bouge sous la main. Ranger retire ces lignes.
