@@ -11,6 +11,8 @@ Des navires qui naviguent, se battent et coulent. Le serveur décide de tout.
 | `Tresor` | une caisse qui flotte : naviguer dessus rapporte `Treasure`, puis elle revient |
 | `Escadre_ID` | la place d'une escadre de `Squadrons` ; le bloc est caché en jeu |
 
+**Avec le terrain lisse de Roblox** : l'eau du terrain, `Sea` à la hauteur de sa surface ; ses îles et son fond sont lus comme les blocs. Pour arrêter les navires au bord, ajouter un bloc `Mer` invisible de la taille de la mer, son dessus à la même hauteur.
+
 Tout le reste qui a une collision et dépasse de l'eau est une île : on s'y échoue.
 
 | | Clavier, souris | Manette | Doigt |
