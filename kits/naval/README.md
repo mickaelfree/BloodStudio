@@ -6,8 +6,9 @@ Des navires qui naviguent, se battent et coulent. Le serveur décide de tout.
 
 | Bloc | Rôle |
 | --- | --- |
-| `Mer` | son dessus est la mer ; sans lui, `Sea` de `NavalSettings` (le terrain lisse). Une surface plate, jamais un fluide |
+| `Mer` | son dessus est la mer, et son bord l'arrête : un navire ne sort pas ; plusieurs blocs se suivent ; sans lui, `Sea` de `NavalSettings` (le terrain lisse). Une surface plate, jamais un fluide |
 | `Port`, `Port_2`… | on y embarque, répare et achète ; les navires partent devant lui (son côté -Z) ; personne n'y tire ni n'y est blessé |
+| `Tresor` | une caisse qui flotte : naviguer dessus rapporte `Treasure`, puis elle revient |
 | `Escadre_ID` | la place d'une escadre de `Squadrons` ; le bloc est caché en jeu |
 
 Tout le reste qui a une collision et dépasse de l'eau est une île : on s'y échoue.
