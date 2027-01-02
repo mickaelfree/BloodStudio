@@ -47,4 +47,23 @@ Rien n'est proposé si la partie qui échouait échoue encore, si une autre part
 - « La seule ligne » vaut pour les essais faits, dont le nombre est dit. Un jeu avec peu de parties laisse passer plus d'explications.
 - Une partie à plusieurs serveurs (`servers`) est refusée, et sautée parmi les autres.
 - L'ancien Blood (sans `//! luau`) est expliqué, pas corrigé.
+- Un défaut du robot qui n'est pas une somme (un mur qui reste fermé) est expliqué par le dernier paiement, sans la ligne du mur.
 - Une longue partie coûte plus : chaque essai la rejoue jusqu'au raté.
+
+## Mesures
+
+2 janvier 2027, 4 cœurs, deux recherches à la fois. Cinq jeux faits par `tests/game` (DuelDesDocks, FortPirate, GarageTurbo, SlimeArena, SweetSpace), 60 fautes de `studio fautes` chacun, graine 7 : les 51 qu'une partie voit.
+
+| | avec les kits | `--sans-kits` |
+| --- | --- | --- |
+| la bonne ligne en premier | 51 | 38 |
+| la bonne ligne parmi cinq | 51 | 45 |
+| dite seule, et juste | 51 | 26 |
+| dite seule, et fausse | 0 | 0 |
+| corrections écrites, identiques au texte d'avant | 51 | 4 |
+| corrections fausses | 0 | 0 |
+| temps, milieu | 9 s | 46 s |
+
+Ces fautes flattent la recherche : `studio fautes` retourne un signe, et `studio cause` essaie justement de retourner des signes. Avec une instruction entière retirée, dans un script de kit : 24 sur 24 réparées avec les kits, en 6 s ; sans eux, 2 lignes sur 12 à trois lignes près, le bon fichier 7 fois, rien d'affirmé et rien d'écrit.
+
+`mesure_tests.blood` refait la mesure sur SweetSpace et échoue si une ligne est dite seule à tort ou si une correction n'est pas le texte d'avant. `familles_tests.blood` : un petit jeu par famille, en Blood et en Luau reçu, corrigé, rejoué, annulé.
