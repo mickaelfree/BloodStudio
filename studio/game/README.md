@@ -1,6 +1,6 @@
 # La fiche
 
-Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces sept genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir), [`gestes`](#les-gestes). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
+Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces huit genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir), [`naval`](#un-jeu-naval), [`gestes`](#les-gestes). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
 
 ```
 nom MineRush
@@ -30,7 +30,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | Mot | Combien | Réglages |
 | --- | --- | --- |
 | `nom` | 1, obligatoire | le nom du jeu |
-| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir`, `gestes` |
+| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir`, `naval`, `gestes` |
 | `theme` | 0 ou 1 | `mine` (sans cette ligne), `foret`, `bonbon`, `espace` ; ou un style de `studio theme` : `pirate`, `grimoire`, `arene` |
 | `carte` | 0 ou 1, simulateur et combat | une vraie carte de `studio world` au lieu des zones en ligne : `ville ile plaine vallee foret canyon banquise archipel volantes grotte`. Chaque zone va dans le lieu de son nom, fermé par un mur. Pas avec une arène. Voir [retouches](../retouches/README.md#une-seule-carte) |
 | `langue` | 0 ou 1 | `anglais` (sans cette ligne) ou `francais` : les textes des écrans |
@@ -139,6 +139,21 @@ oeuf Œuf prix 100
 - **Refusés avec `avec`**, chacun avec sa raison : `arbre`, `attaques`, `cinematique`, `classement`, `equipes`, `mouvements`.
 - **La souris est prise par la visée** : P la rend pour ouvrir la boutique et les autres écrans.
 - `genre_names()` ne donne pas `tir` : `studio plan` et `studio ways` ne savent pas encore l'écrire. `genre_every()` les donne tous.
+
+## Un jeu naval
+
+`genre naval` sort le kit `naval` : on est à bord dès l'arrivée, on coule les flottes, on rentre acheter plus grand. Exemple : `tests/game/FlotteDesIles.fiche`.
+
+| Mot | Combien | Réglages |
+| --- | --- | --- |
+| `navire` | 1 à 12, du moins cher au plus cher | `prix`, sauf pour le premier, dans la première monnaie ; `vie` 20 à 20000 et `vitesse` 8 à 80 obligatoires ; `virage` 5 à 90 degrés par seconde ; `canons` `leger` `moyen` `lourd` ; `tourelles` 1 à 8 ; `bordee` 0 à 6 canons de chaque côté ; `torpilles` 0 à 4. Ce qui n'est pas dit suit la vie |
+| `flotte` | 1 à 8, 20 navires en tout | `gain` obligatoire, pour chaque navire coulé ; `nombre` 1 à 8, sinon 2 ; `rang` : le numéro de la ligne `navire`, sinon 1 ; `niveau` `facile` `normal` `difficile`. La première, devant le port, est de rang 1 |
+| `port` | 0 ou 1 | `iles` 0 à 12, sinon 5 |
+
+- **Un vrai modèle** : un fichier `models/` du nom du navire (`models/Cuirasse`), d'après [le contrat du kit](../../kits/naval/README.md#le-contrat-dun-modèle). Sans lui, un navire de blocs.
+- **Refusés** : `article` (on est à bord), et avec `avec` tout sauf `quetes menu codes musique`.
+- **Parties données** : `Histoire`, et `Navires` : chaque navire acheté à son prix, le dernier gardé. Les combats contre les flottes sont dans `kits/tests/naval` : leur issue dépend du hasard des tirs.
+- `studio balance`, `studio plan` et `studio ways` ne connaissent pas encore ce genre.
 
 ## Les gestes
 
