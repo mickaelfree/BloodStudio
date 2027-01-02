@@ -377,6 +377,8 @@ Mesuré en instructions machine sur trois gros jeux (`DuelDesDocks`, `FlotteDesI
 - `realm.linked` compte les objets qui changent de parent ou de nom. `realm.below` et `partsOf` gardent leur liste tant qu'il ne bouge pas : ne jamais écrire dans ces listes.
 - Un `Vector3` n'est gelé que si un script peut écrire `.X =`, `.Y =` ou `.Z =` ; un `CFrame` ne l'est jamais, sa métatable refuse l'écriture avec le même message.
 - Un rayon ne regarde une case de la grille que là où il la traverse.
+- Une pièce ni solide ni vue des requêtes, et qui bouge sans cesse (le corps d'un ennemi dessiné par l'écran), n'est plus suivie par la grille des rayons.
+- Ce qu'un jeu garde sans le lire (valeurs, poses, animations, dossiers ; `QUIET` dans `existing.blood`) reste du texte, ouvert un niveau à la fois quand quelqu'un lit les enfants. Une place de 175 000 objets se charge en 0,2 s et 67 Mo au lieu de 0,6 s et 192 Mo ; 201 Mo au lieu de 248 si un script lit tout. `folded_tests.blood` joue le même jeu des deux façons.
 
 Le moteur et le jeu restent compilés d'une partie à l'autre, dans `luau-garde/`, à côté de `bloodstudio-luau` : une partie courte demande un quart d'instructions en moins. Chaque fichier contient tout le texte dont il vient, comparé en entier, et l'empreinte du programme : un moteur, un jeu ou un Luau changé est compilé de nouveau. Trente-deux fichiers au plus ; les effacer ne change rien. Un script qui lit une variable interne du moteur (`MOVING` dans `luau_scan.blood`) est compilé avec lui, comme avant.
 
