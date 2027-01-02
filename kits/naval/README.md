@@ -112,7 +112,7 @@ Toutes les fonctions sont en tête de `code/server/Naval.blood`.
 
 ## Mesuré
 
-Dans le simulateur, serveur et un joueur ensemble, `kits/tests/naval/play/Fleet.play` : 20 navires du serveur et un cuirassé. 38 000 instructions par image, 128 000 au pire (limite du studio : 200 000). Le joueur reçoit 10 messages par seconde, de 504 octets au plus ; 9 de plus par seconde en plein combat.
+Dans le simulateur, serveur et un joueur ensemble, `kits/tests/naval/play/Fleet.play` : 20 navires du serveur et un cuirassé. 35 000 instructions par image, 110 000 au pire (limite du studio : 200 000), dont 42 000 au plus pour l'écran du joueur. Un combat à un ou deux capitaines reste sous 70 000. Le joueur reçoit 10 messages par seconde, de 504 octets au plus ; 9 de plus par seconde en plein combat.
 
 ## Limites
 
