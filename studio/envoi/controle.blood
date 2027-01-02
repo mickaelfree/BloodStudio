@@ -61,23 +61,75 @@ priv fn picture(d: [u8], file: str) -> Checked {
     c
 }
 
+priv const LONGEST: u64 = 420
+
+// What a sound that lasts `samples` at `rate` may be refused for.
+priv fn lasting(mut c: Checked, samples: u64, rate: u64, channels: u64) {
+    if samples > LONGEST * rate { let s = (samples + rate - 1) / rate; c.no = "${s / 60} min ${s % 60} s : 7 minutes au plus ($ASSETS:76)" }
+    else if rate > 48000 { c.no = "$rate Hz : 48 kHz au plus ($SOUNDS:36)" }
+    else if channels == 0 || channels > 6 { c.no = "$channels voies : mono, stéréo ou 5.1 ($SOUNDS:37)" }
+}
+
+priv const FAST: [u64; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+priv const SLOW: [u64; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+priv const PACES: [u64; 3] = [44100, 48000, 32000]
+
+// One frame of an .mp3: its bytes, its samples, its rate, its channels. None when it is not one.
+priv fn mp3_frame(d: [u8], at: u64) -> Option<(u64, u64, u64, u64)> {
+    if at + 4 > d.len() || d[at] != 255 || d[at + 1] < 224 { return .None }
+    let (version, layer, kbits, pace) = (d[at + 1] >> 3 & 3, d[at + 1] >> 1 & 3, (d[at + 2] >> 4).to_u64(), (d[at + 2] >> 2 & 3).to_u64())
+    if version == 1 || layer != 1 || kbits == 0 || kbits == 15 || pace == 3 { return .None }
+    let first = version == 3
+    let rate = PACES[pace] / (if first { 1u64 } else if version == 2 { 2 } else { 4 })
+    let bytes = (if first { 144u64 } else { 72 }) * (if first { FAST[kbits] } else { SLOW[kbits] }) * 1000 / rate + (d[at + 2] >> 1 & 1).to_u64()
+    .Some((bytes, if first { 1152 } else { 576 }, rate, if d[at + 3] >> 6 == 3 { 1 } else { 2 }))
+}
+
+// Samples, rate and channels of an .mp3, frame after frame: what its first words say of its
+// length may be wrong.
+priv fn mp3_length(d: [u8]) -> Option<(u64, u64, u64)> {
+    let at: u64 = 0
+    if std.bytes.starts_with(d, "ID3") && d.len() > 10 { at = 10 + d[6].to_u64() * 2097152 + d[7].to_u64() * 16384 + d[8].to_u64() * 128 + d[9].to_u64() }
+    // The first frame is one that another follows.
+    let end = std.num.min(at + 65536, d.len())
+    while at < end {
+        if mp3_frame(d, at) is .Some((n, _, _, _)) { if at + n == d.len() || mp3_frame(d, at + n) is .Some(_) { break } }
+        at += 1
+    }
+    let (samples, rate, channels) = (0u64, 0u64, 0u64)
+    while mp3_frame(d, at) is .Some((n, more, pace, ways)) { samples += more; rate = pace; channels = ways; at += n }
+    // Something else in the middle: what follows was not counted.
+    if rate == 0 || at + 65536 < d.len() { .None } else { .Some((samples, rate, channels)) }
+}
+
 priv fn sound(d: [u8]) -> Checked {
     let c = Checked { mime: "", no: "", perhaps: "", wide: 0, high: 0 }
     if std.bytes.starts_with(d, "OggS") {
         c.mime = "audio/ogg"
         // The last page tells how many samples there are; the first one, their pace.
-        let (at, last, head) = (0u64, 0u64, std.bytes.find(d, 0, std.num.min(d.len(), 4096), "\x01vorbis"))
+        let first = std.num.min(d.len(), 4096)
+        let (at, last, head, opus) = (0u64, 0u64, std.bytes.find(d, 0, first, "\x01vorbis"), std.bytes.find(d, 0, first, "OpusHead"))
         while at < d.len() { last = at; at = std.bytes.find(d, at + 4, d.len(), "OggS") }
-        let rate = if head < std.num.min(d.len(), 4096) { four(d, head + 12) } else { 0u64 }
-        let samples = four(d, last + 6)
+        let (rate, channels) = if head + 16 < first { (four(d, head + 12), d[head + 11].to_u64()) } else if opus + 10 < first { (48000u64, d[opus + 9].to_u64()) } else { (0u64, 0u64) }
+        let samples = four(d, last + 6) + four(d, last + 10) % 65536 * 4294967296
         if rate > 0 && samples > 0 {
-            if samples / rate > 420 { c.no = "${samples / rate} s : 7 minutes au plus ($ASSETS:76)" }
-            else if rate > 48000 { c.no = "$rate Hz : 48 kHz au plus ($SOUNDS:36)" }
+            lasting(mut c, samples, rate, channels)
+            if opus < first && c.no.is_empty() { c.perhaps = "un .ogg fait en Opus : la documentation dit seulement .ogg ($ASSETS:61)" }
             return c
         }
     }
-    else if std.bytes.starts_with(d, "fLaC") { c.mime = "audio/flac" }
-    else if std.bytes.starts_with(d, "ID3") || (d.len() > 2 && d[0] == 255 && d[1] >= 224) { c.mime = "audio/mpeg" }
+    else if std.bytes.starts_with(d, "fLaC") {
+        c.mime = "audio/flac"
+        // STREAMINFO is always the first block: twenty bits of rate, three of channels, five, then 36 of samples.
+        if d.len() >= 42 {
+            let (rate, samples) = (big(d, 18, 3) / 16, big(d, 21, 1) % 16 * 4294967296 + big(d, 22, 4))
+            if rate > 0 && samples > 0 { lasting(mut c, samples, rate, big(d, 20, 1) / 2 % 8 + 1); return c }
+        }
+    }
+    else if std.bytes.starts_with(d, "ID3") || (d.len() > 2 && d[0] == 255 && d[1] >= 224) {
+        c.mime = "audio/mpeg"
+        if mp3_length(d) is .Some((samples, rate, channels)) { lasting(mut c, samples, rate, channels); return c }
+    }
     else if std.bytes.starts_with(d, "RIFF") && d.len() > 12 && std.bytes.starts_with(d[8..d.len()], "WAVE") {
         c.mime = "audio/wav"
         let (at, rate, pace, channels, size) = (12u64, 0u64, 0u64, 0u64, 0u64)
@@ -88,9 +140,8 @@ priv fn sound(d: [u8]) -> Checked {
             at += 8 + n + n % 2
         }
         if pace == 0 || size == 0 { c.no = "son vide ou abîmé" }
-        else if size / pace > 420 { c.no = "${size / pace} s : 7 minutes au plus ($ASSETS:76)" }
-        else if rate > 48000 { c.no = "$rate Hz : 48 kHz au plus ($SOUNDS:36)" }
-        else if channels == 0 || channels > 6 { c.no = "$channels voies : mono, stéréo ou 5.1 ($SOUNDS:37)" }
+        else if size > LONGEST * pace { lasting(mut c, size, pace, 1) }
+        else { lasting(mut c, 0, rate, channels) }
         return c
     }
     else { c.no = "ce n'est pas un son .mp3, .ogg, .wav ou .flac ($ASSETS:60-63)"; return c }
@@ -109,10 +160,13 @@ priv fn object(d: [u8], file: str, kind: str) -> Checked {
     c
 }
 
+priv const HEAVIEST: u64 = 20_000_000
+priv fn too_heavy(n: u64) -> str { let tenth = (n + 99_999) / 100_000; "${tenth / 10},${tenth % 10} Mo : 20 Mo au plus ($ASSETS:20)" }
+
 /// Everything known of one file before it goes.
 priv fn checked(d: [u8], file: str, kind: str) -> Checked {
     if d.is_empty() { return Checked { mime: "", no: "fichier vide", perhaps: "", wide: 0, high: 0 } }
-    if d.len() > 20_000_000 { return Checked { mime: "", no: "${d.len() / 1_000_000} Mo : 20 Mo au plus ($ASSETS:20)", perhaps: "", wide: 0, high: 0 } }
+    if d.len() > HEAVIEST { return Checked { mime: "", no: too_heavy(d.len()), perhaps: "", wide: 0, high: 0 } }
     if kind == "Mesh" { return shape(d) }
     if kind == "Audio" { sound(d) } else if kind == "Image" { picture(d, file) } else { object(d, file, kind) }
 }

@@ -2,6 +2,7 @@
 
 ```sh
 studio envoi JEU                               # ce qui partirait : neuf, changé, déjà là, refusé, payant. Sans clé ni réseau
+studio envoi JEU --tout                        # la même chose, avec chaque fichier par son nom
 studio envoi JEU --neuf                        # écrit studio.envoi, à remplir
 studio envoi JEU --write --cible essai --yes RÉVISION   # envoie ce qui a été montré, range les numéros dans studio.numeros
 studio envoi JEU --choisir vrai                # la cible dont studio build met les numéros
@@ -31,6 +32,12 @@ Trouvé tout seul dans ses réglages, quand la place est vide :
 | `ProduitsSettings.Products` et `Passes` | une ligne de `studio.envoi`, pour le prix |
 | toute ligne finie par `// envoi: badge Premier pas` (ou `image Coin`, `passe …`) | une ligne de `studio.envoi` |
 
+**Une place marquée `// envoi: son NOM` ou `// envoi: image NOM`** cherche son fichier dans cet ordre : le chemin écrit dans `studio.envoi` ; `build/media/NOM` ; puis `sounds/` ou `images/` et leurs sous-dossiers. Sons : `.wav`, `.ogg`, `.mp3`, `.flac` ; images : `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tga`. Deux fichiers du même nom au même endroit sont refusés, avec leurs deux chemins. Rien trouvé : la réponse dit où elle a cherché. Un `.m4a` ou un `.webp` est montré, avec ce que Roblox prend.
+
+Partent seuls, même sans place :
+
+| Fichier | Place |
+| --- | --- |
 | `images/NOM.png`, `.jpg` ; `sounds/NOM.wav`, `.ogg`, `.mp3` | eux-mêmes : places `image/NOM`, `son/NOM` |
 | `textures/NOM-couleur.png`, `-relief`, `-normale`, `-rugosite`, `-metal` | eux-mêmes : `matiere/NOM-couleur`… |
 | les modèles entiers de `models/` | une forme par pièce, `forme/MODÈLE/PIÈCE`, et ses images : voir plus bas |
@@ -71,6 +78,8 @@ Aussi `son`, `modele`, `animation` : un nom, puis un chemin dans le jeu. Changer
 ## studio.numeros, écrit par l'outil, à versionner
 
 Un fait par ligne, trié, sans date : Git réunit deux machines. Un fichier a pour clé la somme SHA-256 de ses octets et son créateur : deux cibles du même créateur le partagent, deux créateurs ont chacun le leur. Passes, produits et badges sont par univers. `studio build` y lit les numéros de la ligne `actif` (`numeros/`, sans droits).
+
+Il est à la racine du jeu. `studio game JEU` ne l'écrit pas, et des sources recopiées par-dessus non plus : les numéros tiennent au contenu des fichiers, pas à leur dossier (`kept` dans `programme_tests`). Seul l'effacer les perd ; `--write` les retrouve alors dans la liste de Roblox.
 
 ## Jamais deux fois
 
@@ -114,6 +123,8 @@ Trouvée par [`compte`](../compte/README.md) : `ROBLOX_API_KEY`, sinon celle gar
 | liste des fichiers | `reference/cloud/openapi.json:70198` |
 | passes, produits | `reference/cloud/game-passes-http-service/v1.json`, `reference/cloud/developer-products-api/v1.json` |
 | badges | `reference/cloud/openapi.json:33917`, `:92411`, `:93410` |
+
+La durée d'un son est mesurée dans le fichier, pas lue dans ses étiquettes : `.wav`, `.mp3`, `.ogg` (Vorbis, Opus), `.flac`. Ce qui ne se mesure pas est dit, sans être refusé. « 20 Mo » est compté 20 000 000 octets : la page ne dit pas lequel.
 
 La documentation se contredit sur les sons par mois : 10 ou 100 (`usage-assets.md:77-78`), 100 ou 2 000 (`audio/assets.md:39`). Les deux sont dits.
 
