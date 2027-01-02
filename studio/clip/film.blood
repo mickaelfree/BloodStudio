@@ -2,130 +2,345 @@
 // The whole film: pictures as they come, sound beside them, one file at the end.
 namespace clip
 
-/// Pictures in, samples of H.264 out.
-pub struct Coder { shape: Shape, format: Format, now: Picture, done: Picture, past: Vec<Past>, bands: Vec<Band>, count: u64, keys: u32, fresh: u64, budget: Budget = Budget {} }
+/// How many pictures are seen before one is written.
+pub const AHEAD: u64 = 24
 
-/// What the pictures may take, when a weight is asked: bytes for each one.
-@derive(Copy)
-pub struct Budget { share: f64 = 0.0, debt: f64 = 0.0, late: f64 = 0.0, worn: f64 = 0.0 }
+/// A picture on its way: what was given, when it is shown, and how hard each block is divided.
+pub struct Shot { pic: Picture, index: u64, first: bool, both: bool, qp: u64, qps: Vec<u8>, coming: Coming = Coming { kind: 0, cost: 0.0, qp: 0.0 }, guess: f64 = 0.0 }
 
-// How much stronger this picture is divided. A second of debt is worth twelve
-// steps; what stays too heavy wears the quality slowly, and gives it back.
-priv fn Budget.lift(b: Budget, fast: f64) -> u64 {
-    if b.share <= 0.0 { return 0 }
-    std.num.clamp((b.debt / (b.share * fast) * 12.0 + b.worn).ceil().to_i32(), 0, 26).to_u64()
+/// A finished picture, as the file wants it: each unit after its size.
+pub struct Sample { data: Vec<u8>, shown: u64, key: bool }
+
+/// Pictures in, samples of H.264 out, in the order a reader needs them.
+///
+/// While some pictures are written, the next ones are looked at: two halves of
+/// the work that share nothing, so that no core waits.
+pub struct Coder {
+    shape: Shape, format: Format, count: u64,
+    /// Just arrived; then seen by the scout, and waiting for their turn.
+    fresh: Vec<Shot>, queue: Vec<Shot>,
+    scout: Scout, pace: Pace, desk: Desk,
+    /// The last picture decided that others look at, and the last one made alone.
+    begun: bool, last: u64, alone: u64,
+    next_seen: u64, out: Vec<Sample>,
 }
 
-// A picture that stands alone is paid by those that follow it.
-priv fn Budget.pay(mut b: Budget, size: u64, first: bool, stride: u64, fast: f64) {
-    if b.share <= 0.0 { return }
-    let s = size.to_f64()
-    if first { b.late = (b.late + (s - b.share).max(0.0)); s = s.min(b.share) }
-    // A little under what is asked: the last pictures have nobody to pay for them.
-    let share = b.share * 0.96
-    let part = b.late / (stride.to_f64() * 0.5)
-    b.late -= part
-    b.debt = (b.debt + s + part - share).max(b.share * fast * -1.5)
-    b.worn = (b.worn + b.debt / (b.share * fast) * 0.06).max(0.0).min(26.0)
+/// Some pictures between two others, and the one after them.
+priv struct Group { between: Vec<Shot>, end: Shot }
+
+/// Where pictures are written.
+pub struct Desk {
+    format: Format, keys: u32,
+    /// Finished pictures others look at, the last one first, and how many count.
+    past: Vec<Past>, known: u64,
+    /// Pictures between the two last ones of `past`, not written yet.
+    between: Vec<Shot>,
+    jobs: Vec<Job>, done: Picture, number: u32, origin: u64,
+    /// Where the last finished picture was among those made with it.
+    last: u64,
+    /// What a reader shows, when somebody asks.
+    watched: bool, seen: Vec<(u64, Vec<u8>)>,
+    out: Vec<Sample>, spare: Vec<Shot>,
+    /// What each picture was thought to weigh, and its weight.
+    weights: Vec<(Coming, f64, u64, u64)>,
 }
+
+priv enum Half { Write { desk: Desk, groups: Vec<Group>, end: bool }, See { scout: Scout, fresh: Vec<Shot> }, Nothing }
+
+// How many pictures are looked at while others are written.
+const BATCH: u64 = 4
 
 pub fn Coder.new(shape: Shape, format: Format) -> Coder {
-    let (cols, rows) = (format.cols(), format.rows())
-    let bands = Vec.new<Band>()
-    let top: u64 = 0
-    while top < rows {
-        let h = std.num.min(format.band(), rows - top)
-        bands.push(Band.new(cols, h, top))
-        top += h
-    }
     Coder {
-        shape, format, now: Picture.new(cols * 16, rows * 16), done: Picture.new(cols * 16, rows * 16), past: Vec.new<Past>(),
-        bands, count: 0, keys: 0, fresh: 0,
+        shape, format, count: 0, fresh: [], queue: [], scout: Scout { sights: [] }, pace: Pace.new(format.rate.to_f64() / format.unit.to_f64()), desk: Desk.new(format),
+        begun: false, last: 0, alone: 0, next_seen: 0, out: [],
     }
 }
+
+fn Desk.new(format: Format) -> Desk {
+    Desk {
+        format, keys: 0, past: Vec.new<Past>(), known: 0, between: [], jobs: Vec.new<Job>(), done: Picture.new(format.cols() * 16, format.rows() * 16), number: 0, origin: 0, last: 0,
+        watched: false, seen: [], out: [], spare: [], weights: [],
+    }
+}
+
+// Nothing is in it: it stands where the real one was.
+fn Desk.hollow(format: Format) -> Desk { let d = Desk { format, keys: 0, past: Vec.new<Past>(), known: 0, between: [], jobs: Vec.new<Job>(), done: Picture { w: 0, h: 0, light: [], tint: [] }, number: 0, origin: 0, last: 0, watched: false, seen: [], out: [], spare: [], weights: [] }; d }
 
 /// How many pictures a reader may have to go back to start anywhere.
-priv fn Coder.stride(c: Coder) -> u64 { std.num.max(4 * c.format.rate / c.format.unit, 1) }
+priv fn Coder.stride(c: Coder) -> u64 { if c.format.stride > 0 { c.format.stride } else { std.num.max(4 * c.format.rate / c.format.unit, 1) } }
 
-/// The finished picture becomes one to look back at, and the oldest is forgotten.
-pub fn Coder.remember(mut c: Coder, first: bool) needs { std.tasks.Tasks } {
-    if first { c.past.clear(); return }
-    if c.past.len() < KEPT { c.past.push(Past.new(c.now.w, c.now.h)) }
-    for k in 1u64..c.past.len() { let to = c.past.len() - k; c.past.swap(to, to - 1) }
-    c.past[0].take(c.done)
-}
-
-/// Puts the bands together.
-pub fn Coder.gather(mut c: Coder) {
-    for b in c.bands {
-        let w = b.w * 16
-        copy(mut c.done.light[b.top * 16 * w..(b.top + b.h) * 16 * w], b.light)
-        copy(mut c.done.colour[b.top * 8 * w..(b.top + b.h) * 8 * w], b.colour)
+/// The bands of one more picture.
+priv fn Desk.more_jobs(mut c: Desk) {
+    let (rows, top) = (c.format.rows(), 0u64)
+    while top < rows {
+        let h = std.num.min(c.format.band(), rows - top)
+        c.jobs.push(Job.new(c.format.cols(), h, top))
+        top += h
     }
 }
 
-/// Writes one picture to `out`, each unit after its size. True when a reader can start there.
-pub fn Coder.add(mut c: Coder, rgb: [u8], mut out: Vec<u8>) -> bool needs { std.tasks.Tasks } {
-    c.now.load(rgb, c.shape)
-    let place = c.count % c.stride()
-    let first = place == 0
-    c.remember(first)
-    let fast = c.format.rate.to_f64() / c.format.unit.to_f64()
-    let plain = std.num.min(c.format.qp + c.budget.lift(fast), 46)
-    let qp = if first { std.num.max(plain, 13) - 3 } else { plain }
-    let look = Look { first, qp, number: (place % 256).to_u32(), again: c.keys % 2, base: c.format.qp, past: c.past.len() }
-    let bands = std.mem.take(mut c.bands)
-    std.tasks.par_for_chunks_mut(mut bands, 1) { _, mut b => b[0].make(c.now, c.past, look) }
-    c.bands = bands
-    out.clear()
-    c.fresh = 0
-    for b in c.bands { out.push_u32_be(b.unit.len().to_u32()); out.push_bytes(b.unit); c.fresh += b.fresh }
-    c.budget.pay(out.len(), first, c.stride(), fast)
-    c.gather()
-    if first { c.keys += 1 }
+/// Takes one picture. Samples come in `out` when they are ready.
+pub fn Coder.add(mut c: Coder, rgb: [u8]) needs { std.tasks.Tasks } {
+    let (w, h) = (c.format.cols() * 16, c.format.rows() * 16)
+    let s = c.desk.spare.try_pop().unwrap_or(Shot { pic: Picture.new(w, h), index: 0, first: false, both: false, qp: 0, qps: [] })
+    if c.shape.planes { s.pic.planes(rgb, c.shape.w, c.shape.h) } else { s.pic.load(rgb, c.shape) }
+    s.index = c.count
     c.count += 1
-    first
+    c.fresh.push(move s)
+    if c.fresh.len() == BATCH {
+        let groups = Vec.new<Group>()
+        while c.queue.len() > AHEAD - BATCH { if c.decide() is .Some(g) { groups.push(move g) } }
+        c.turn(move groups, false)
+    }
 }
 
-/// The picture a reader shows, as yuv420p without the hidden edges.
-pub fn Coder.shown(c: Coder) -> Vec<u8> {
-    let (w, h, wide) = (c.format.w, c.format.h, c.done.w)
-    let out = Vec.with_capacity<u8>(w * h * 3 / 2)
-    for y in 0..h { out.push_bytes(c.done.light[y * wide..y * wide + w]) }
-    for k in 0u64..2 { for y in 0..h / 2 { let at = y * wide + k * (wide / 2); out.push_bytes(c.done.colour[at..at + w / 2]) } }
+/// No more pictures: writes those that wait.
+pub fn Coder.end(mut c: Coder) needs { std.tasks.Tasks } {
+    if !c.fresh.is_empty() { c.turn([], false) }
+    while !c.queue.is_empty() {
+        let groups = Vec.new<Group>()
+        if c.decide() is .Some(g) { groups.push(move g) }
+        c.turn(move groups, c.queue.is_empty())
+    }
+}
+
+// Writes some groups while the scout looks at what has just arrived.
+priv fn Coder.turn(mut c: Coder, move groups: Vec<Group>, end: bool) needs { std.tasks.Tasks } {
+    let f = c.format
+    let halves: Vec<Half> = [
+        Half.Write { desk: std.mem.replace(mut c.desk, Desk.hollow(f)), groups: move groups, end },
+        Half.See { scout: std.mem.replace(mut c.scout, Scout { sights: [] }), fresh: std.mem.take(mut c.fresh) },
+    ]
+    std.tasks.par_for_chunks_mut(mut halves, 1) { _, mut h =>
+        h[0] = match move std.mem.replace(mut h[0], Half.Nothing) {
+            .Write { desk, groups, end } => {
+                let d = move desk
+                for g in move groups { d.step(.Some(move g)) }
+                if end { d.step(.None) }
+                Half.Write { desk: move d, groups: [], end }
+            },
+            .See { scout, fresh } => {
+                let s = move scout
+                for x in fresh { s.add(x.pic, x.index) }
+                Half.See { scout: move s, fresh: move fresh }
+            },
+            .Nothing => Half.Nothing,
+        }
+    }
+    for h in move halves {
+        match move h {
+            .Write { desk, .. } => { c.desk = move desk },
+            .See { scout, fresh } => { c.scout = move scout; for x in move fresh { c.queue.push(move x) } },
+            .Nothing => {},
+        }
+    }
+    for (coming, guess, bytes, shown) in std.mem.take(mut c.desk.weights) { c.pace.written(coming, guess, bytes, shown) }
+    for x in move std.mem.take(mut c.desk.out) { c.out.push(move x) }
+}
+
+// Decides what the next pictures are, and how hard each block is divided.
+priv fn Coder.decide(mut c: Coder) -> Option<Group> {
+    let waiting = Vec.new<Shot>()
+    let from = if !c.begun { 0 } else { c.scout.at(c.last) }
+    let plan = c.scout.plan(from, !c.begun, c.last - c.alone, c.stride())
+    let (at, alone) = plan[0]
+    let n = if !c.begun { 0 } else { at - from - 1 }
+    let (tree, base) = (c.scout.tree(plan), c.format.qp.to_f32() + c.pace.next(c.coming(plan, from)).to_f32())
+    c.begun = true
+    for i in 0..n {
+        if c.queue.try_remove(0) is .Some(s) {
+            s.both = true; s.first = false
+            s.qps = strengths(c.scout.sights[from + 1 + i].hide, [], base + 2.0)
+            s.qp = mean_of(s.qps)
+            s.coming = Coming { kind: 2, cost: c.scout.between_cost(from, at, from + 1 + i), qp: s.qp.to_f64() }
+            s.guess = c.pace.decided(s.coming)
+            waiting.push(move s)
+        }
+    }
+    let .Some(s) = c.queue.try_remove(0) else { return .None }
+    s.both = false; s.first = alone
+    s.qps = strengths(c.scout.sights[at].hide, tree, if alone { base - 1.0 } else { base })
+    s.qp = mean_of(s.qps)
+    s.coming = Coming { kind: if alone { 0 } else { 1 }, cost: if alone { c.scout.sights[at].sum.to_f64() } else { c.scout.sights[at].back[at - from - 1].sum.to_f64() }, qp: s.qp.to_f64() }
+    s.guess = c.pace.decided(s.coming)
+    c.last = s.index
+    if alone { c.alone = s.index }
+    c.scout.forget(c.last)
+    .Some(Group { between: move waiting, end: move s })
+}
+
+// Writes the picture that ends a group, and those that waited for the last one.
+priv fn Desk.step(mut c: Desk, move group: Option<Group>) needs { std.tasks.Tasks } {
+    let shots = std.mem.take(mut c.between)
+    let has = group.is_some()
+    if move group is .Some(g) { let Group { between, end } = move g; shots.push(move end); c.between = move between }
+    if shots.is_empty() { return }
+    c.write(shots, has)
+    // The last one is now one to look at.
+    if has { if shots.try_pop() is .Some(s) { c.remember(s); c.spare.push(move s) } }
+    for s in move shots { c.spare.push(move s) }
+}
+
+// The pictures of the plan, in the order they are written.
+priv fn Coder.coming(c: Coder, plan: [(u64, bool)], from: u64) -> Vec<Coming> {
+    let (out, last, q) = (Vec.new<Coming>(), from, c.format.qp.to_f64())
+    for i in 0..plan.len() {
+        let (at, alone) = plan[i]
+        if alone { out.push(Coming { kind: 0, cost: c.scout.sights[at].sum.to_f64(), qp: q - 1.0 }) }
+        else {
+            for k in last + 1..at { out.push(Coming { kind: 2, cost: c.scout.between_cost(last, at, k), qp: q + 2.0 }) }
+            out.push(Coming { kind: 1, cost: c.scout.sights[at].back[at - last - 1].sum.to_f64(), qp: q - 1.0 })
+        }
+        last = at
+    }
     out
 }
 
-/// The sound beside the pictures: as many frames of AAC as the film needs.
-pub struct Ear { mix: Mix, coder: Aac, frames: u64 }
+// How many steps harder a block is divided when it varies twice as much: the eye
+// sees less there. And how many better, when those that look at it count twice as much as itself.
+const EYE: f32 = 0.65
+const TREE: f32 = 2.0
+
+// How hard each block is divided: `hide` for the eye, `tree` for those that will look at it.
+priv fn strengths(hide: [f32], tree: [f32], base: f32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(hide.len())
+    for i in 0..hide.len() {
+        let v = base + EYE * (hide[i] - 13.0) - (if tree.is_empty() { 0.0 } else { TREE * tree[i] })
+        out.push(std.num.clamp((v + 0.5).floor().to_i32(), 8, 51).to_u8())
+    }
+    out
+}
+
+priv fn mean_of(v: [u8]) -> u64 { let sum: u64 = 0; for q in v { sum += q.to_u64() }; (sum + v.len() / 2) / v.len() }
+
+/// What the blocks of a picture have to know.
+priv fn Desk.look(c: Desk, s: Shot) -> Look {
+    let l = Look { first: s.first, both: s.both, qp: s.qp, number: c.number & 255, again: c.keys % 2, place: ((s.index - (if s.first { s.index } else { c.origin })) * 2).to_u32(), kept: !s.both }
+    if s.first { l.number = 0; return l }
+    if !s.both { l.count = [std.num.min(c.known, KEPT), 0]; l.lists[0] = [0, 1, 2, 3]; return l }
+    l.count = [std.num.min(c.known - 1, 2), 1]
+    l.lists[0] = [1, 2, 3, 0]
+    // How much of each, by how near it is.
+    for i in 0..l.count[0] {
+        let (a, b) = (c.past[i + 1].place.to_i32(), c.past[0].place.to_i32())
+        let (tb, td) = (l.place.to_i32() - a, b - a)
+        let scale = std.num.clamp((tb * ((16384 + td / 2) / td) + 32) >> 6, -1024, 1023)
+        let w = scale >> 2
+        l.share[i] = if w < -64 || w > 128 { 32 } else { w }
+    }
+    l
+}
+
+// Writes some pictures at the same time: each looks only at those already finished.
+priv fn Desk.write(mut c: Desk, shots: [Shot], last: bool) needs { std.tasks.Tasks } {
+    let bands = (c.format.rows() + c.format.band() - 1) / c.format.band()
+    while c.jobs.len() < shots.len() * bands { c.more_jobs() }
+    for i in 0..shots.len() {
+        let look = c.look(shots[i])
+        let names = Names { of: [[0, 1, 2, 3], [9, 9, 9, 9]], both: look.both }
+        for b in 0..bands { c.jobs[i * bands + b].shot = i; c.jobs[i * bands + b].look = look; c.jobs[i * bands + b].names = names; c.jobs[i * bands + b].fast = c.format.fast }
+    }
+    let n = shots.len() * bands
+    let past = c.past.view_of()
+    let watched = c.watched
+    std.tasks.par_for_chunks_mut(mut c.jobs[0..n], 1) { _, mut j =>
+        let s = shots[j[0].shot]
+        j[0].make(s.pic, past, s.qps)
+        if j[0].look.kept || watched { j[0].s.smooth(j[0].g, j[0].names) }
+    }
+    for i in 0..shots.len() {
+        let out = Vec.new<u8>()
+        for b in 0..bands { let u = c.jobs[i * bands + b].unit.view_of(); out.push_u32_be(u.len().to_u32()); out.push_bytes(u) }
+        c.weights.push((shots[i].coming, shots[i].guess, out.len(), shots[i].index))
+        c.out.push(Sample { data: move out, shown: shots[i].index, key: shots[i].first })
+        if c.watched { c.gather(i * bands, bands); c.seen.push((shots[i].index, c.shown())) }
+    }
+    if last { c.gather(n - bands, bands); c.last = shots.len() - 1 }
+}
+
+/// Puts the bands of a picture together.
+priv fn Desk.gather(mut c: Desk, from: u64, bands: u64) {
+    for k in from..from + bands {
+        let (w, top, h) = (c.jobs[k].s.w, c.jobs[k].top, c.jobs[k].g.h)
+        copy(mut c.done.light[top * 16 * w..(top + h) * 16 * w], c.jobs[k].s.light)
+        copy(mut c.done.tint[top * 8 * w..(top + h) * 8 * w], c.jobs[k].s.tint)
+    }
+}
+
+/// The finished picture becomes one to look at, and the oldest is forgotten.
+priv fn Desk.remember(mut c: Desk, s: Shot) needs { std.tasks.Tasks } {
+    if s.first { c.known = 0; c.keys += 1; c.number = 0; c.origin = s.index }
+    if c.past.len() < KEPT { c.past.push(Past.new(c.done.w, c.done.h)) }
+    for k in 1u64..c.past.len() { let to = c.past.len() - k; c.past.swap(to, to - 1) }
+    c.known = std.num.min(c.known + 1, KEPT)
+    c.number += 1
+    c.past[0].take(c.done)
+    c.past[0].place = ((s.index - c.origin) * 2).to_u32()
+    for k in 0..c.jobs.len() {
+        // Its bands are the last ones made.
+        if c.jobs[k].look.both || c.jobs[k].look.place != c.past[0].place || c.jobs[k].shot != c.last { continue }
+        c.past[0].calmed(c.jobs[k].g, c.jobs[k].top)
+    }
+}
+
+// Squares that did not move, for the pictures between.
+priv fn Past.calmed(mut p: Past, g: Grid, top: u64) {
+    for y in 0..g.h * 2 { for x in 0..g.w * 2 {
+        let i = (y * 2 + 1) * g.wide + x * 2 + 1
+        let m = g.mv[0][i]
+        p.calm[(top * 2 + y) * g.w * 2 + x] = on(g.who[0][i] == 0 && m.x >= -1 && m.x <= 1 && m.y >= -1 && m.y <= 1).to_u8()
+    } }
+}
+
+/// The finished picture as yuv420p, without the hidden edges.
+priv fn Desk.shown(c: Desk) -> Vec<u8> {
+    let (w, h, wide) = (c.format.w, c.format.h, c.done.w)
+    let out = Vec.with_capacity<u8>(w * h * 3 / 2)
+    for y in 0..h { out.push_bytes(c.done.light[y * wide..y * wide + w]) }
+    for k in 0u64..2 { for y in 0..h / 2 { for x in 0..w / 2 { out.push(c.done.tint[y * wide + x * 2 + k]) } } }
+    out
+}
+
+/// The next picture to show, when it is ready.
+pub fn Coder.next_shown(mut c: Coder) -> Option<Vec<u8>> {
+    for i in 0..c.desk.seen.len() { if c.desk.seen[i].0 == c.next_seen { c.next_seen += 1; if c.desk.seen.try_remove(i) is .Some(v) { return .Some(v.1) } } }
+    .None
+}
+
+/// The sound beside the pictures: as many frames of AAC as the film needs, each made once.
+pub struct Ear { mix: Mix, coder: Aac, frames: Vec<Vec<u8>> }
 
 pub fn Ear.new(move mix: Mix) -> Ear {
     let coder = Aac.new(mix.rate)
     let first = mix.take(FRAME)
     coder.push(first, true)
-    Ear { mix, coder, frames: 0 }
+    Ear { mix, coder, frames: [] }
 }
 
-pub fn Ear.next(mut e: Ear) -> Vec<u8> {
-    let pcm = e.mix.take(FRAME)
-    e.frames += 1
-    e.coder.push(pcm, false)
-}
+/// Makes the sound up to the frame `k`.
+pub fn Ear.until(mut e: Ear, k: u64) { while e.frames.len() < k { let pcm = e.mix.take(FRAME); e.frames.push(e.coder.push(pcm, false)) } }
 
 /// What a finished film is.
 @derive(Copy)
-pub struct Made { pictures: u64, keys: u64, sounds: u64, video: u64, sound: u64, peak: f32, cut: u64 }
+pub struct Made { pictures: u64, keys: u64, sounds: u64, video: u64, sound: u64, peak: f32, cut: u64, times: u64 }
 
 pub fn told(move e: std.sys.IoError, what: str) -> Sorry {
     let std.sys.IoError { kind, .. } = e
     Sorry { why: "$what : $kind" }
 }
 
-/// Reads every picture of the input. `rate` is in kilobits a second, 0 for none. `media` is a file of its own, taken away at the end.
-pub fn make(shape: Shape, format: Format, rate: u64, move mix: Mix, out: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
-    let (media, part) = ("$out.media", "$out.part")
-    let got = try recorded(shape, format, rate, move mix, media, part, seen)
+/// What is asked of the whole film: kilobits a second at most for the pictures, and
+/// bytes at most for the file; 0 for no limit.
+@derive(Copy)
+pub struct Limits { rate: u64 = 0, bytes: u64 = 0 }
+
+/// Reads every picture of the input. What is written beside `out` is taken away at the end.
+pub fn make(shape: Shape, format: Format, limits: Limits, move mix: Mix, out: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+    let (media, part, spool) = ("$out.media", "$out.part", "$out.images")
+    let got = try recorded(shape, format, limits, move mix, media, part, spool, seen)
     dropped(media)
+    if limits.bytes > 0 { dropped(spool) }
     if got.is_err() { dropped(part) }
     let m = got?
     std.sys.Fs.rename(part, out) catch { e => fail told(move e, out) }
@@ -135,60 +350,131 @@ pub fn make(shape: Shape, format: Format, rate: u64, move mix: Mix, out: str, se
 // Removes a file of ours that is no longer useful. One that stays is only in the way.
 priv fn dropped(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
 
-priv fn recorded(shape: Shape, format: Format, weight: u64, move mix: Mix, media: str, part: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
-    let file = std.sys.Fs.open(media, .ReadWriteCreateTrunc) catch { e => fail told(move e, media) }
-    defer std.sys.Fs.close_quiet(move file)
-    let proof: Option<std.os.Fd> = if seen.is_empty() { .None } else { .Some(std.sys.Fs.open(seen, .Truncate) catch { e => fail told(move e, seen) }) }
-    defer shut(move proof)
+// The pictures of a film, the first time from the input, kept aside when they may be needed again.
+priv struct Feed { shape: Shape, input: std.bytes.Bytes, again: bool, at: u64, whole: u64 }
+
+// Puts one picture at the head of `input`. False when there are no more.
+priv fn Feed.next(mut f: Feed, spool: Option<std.os.Fd>, count: u64) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Sorry } {
+    let size = f.shape.size()
+    if f.again {
+        if f.at >= f.whole { return false }
+        let .Some(fd) = spool else { return false }
+        f.input.clear()
+        while f.input.len() < size { if (std.sys.Fs.read_at(fd, f.at + f.input.len(), size - f.input.len(), mut f.input) catch { e => fail told(move e, "images gardées") }) == 0 { fail Sorry { why: "le disque a perdu des images" } } }
+        f.at += size
+        return true
+    }
+    while f.input.len() < size {
+        if (std.sys.Stdio.read_in(mut f.input) catch { e => fail told(move e, "lecture des images") }) > 0 { continue }
+        if f.input.len() == 0 { return false }
+        fail Sorry { why: "l'entrée s'arrête au milieu de l'image ${count + 1} : ${f.input.len()} octets sur $size" }
+    }
+    if spool is .Some(fd) { std.sys.Fs.write_all(fd, f.input.view_range(0, size)) catch { e => fail told(move e, "images gardées (disque plein ?)") }; f.whole += size }
+    true
+}
+
+// What one writing of the film gave.
+priv struct Written { pictures: Track, sounds: Track, video: u64, sound: u64, sizes: Vec<u32> }
+
+priv fn recorded(shape: Shape, format: Format, limits: Limits, move mix: Mix, media: str, part: str, spool: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+    let kept: Option<std.os.Fd> = if limits.bytes == 0 { .None } else { .Some(std.sys.Fs.open(spool, .ReadWriteCreateTrunc) catch { e => fail told(move e, spool) }) }
+    defer shut(move kept)
     let heard = !mix.voices.is_empty()
     let rate = mix.rate
     let ear = Ear.new(move mix)
-    let coder = Coder.new(shape, format)
-    coder.budget.share = weight.to_f64() * 125.0 * format.unit.to_f64() / format.rate.to_f64()
-    let (pictures, sounds) = (Track.new(), Track.new())
-    let (video, sound): (u64, u64) = (0, 0)
-    let sample = Vec.new<u8>()
-    let input = std.bytes.Bytes.new()
-    let size = shape.size()
+    let fast = format.rate.to_f64() / format.unit.to_f64()
+    let feed = Feed { shape, input: std.bytes.Bytes.new(), again: false, at: 0, whole: 0 }
+    let pace = Pace.new(fast)
+    pace.share = limits.rate.to_f64() * 125.0 / fast
+    let (made, times): (Option<Written>, u64) = (.None, 1)
+    let (last, half): ((f64, f64), f64) = ((0.0, 0.0), 6.5)
+    while true {
+        let coder = Coder.new(shape, format)
+        coder.pace = move pace
+        let w = fill(mut coder, mut feed, kept, media, mut ear, heard, seen)?
+        if w.sizes.is_empty() { fail Sorry { why: "aucune image sur l'entrée" } }
+        // The head of the file takes a few bytes for each picture and each frame of sound.
+        let head = 2000 + w.pictures.len() * 13 + w.sounds.len() * 5
+        let weight = w.video + w.sound + head
+        if limits.bytes == 0 || weight <= limits.bytes { made = .Some(move w); break }
+        if limits.bytes < w.sound + head + w.sizes.len() * 40 { fail Sorry { why: "${limits.bytes} octets ne suffisent pas : le son seul en prend ${w.sound + head}" } }
+        if times >= 5 { fail Sorry { why: "ce film ne tient pas dans ${limits.bytes} octets, même au plus léger : le raccourcir, ou le faire plus petit" } }
+        // Once more, now that the weight of each picture is known.
+        let part = (limits.bytes - w.sound - head).to_f64() * (1.0 - 0.015 * times.to_f64()) / w.video.to_f64()
+        let (lift, video) = (coder.pace.lift, w.video.to_f64())
+        // How many steps halve the weight of this film.
+        if times > 1 && video < last.1 && lift > last.0 { half = ((lift - last.0) / doubled(last.1 / video)).max(4.0).min(18.0) }
+        last = (lift, video)
+        pace = Pace.again(w.sizes.clone(), part, fast, lift + half * doubled(1.0 / part))
+        feed.again = true
+        feed.at = 0
+        times += 1
+    }
+    let .Some(w) = move made else { fail Sorry { why: "aucune image sur l'entrée" } }
+    let Written { pictures, sounds, video, sound, .. } = move w
+    let film = Film { format, pictures, sound: sounds, rate, config: ear.coder.config() }
+    let file = std.sys.Fs.open(media, .Read) catch { e => fail told(move e, media) }
+    defer std.sys.Fs.close_quiet(move file)
+    joined(film.start(video + sound), file, video + sound, part)?
+    Made { pictures: film.pictures.len(), keys: film.pictures.keys.len(), sounds: film.sound.len(), video, sound, peak: ear.mix.peak, cut: ear.mix.cut, times }
+}
+
+// Writes the whole film once in the file `media`, from its beginning.
+priv fn fill(mut coder: Coder, mut feed: Feed, kept: Option<std.os.Fd>, media: str, mut ear: Ear, heard: bool, seen: str) -> Written needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+    let file = std.sys.Fs.open(media, .Truncate) catch { e => fail told(move e, media) }
+    defer std.sys.Fs.close_quiet(move file)
+    let proof: Option<std.os.Fd> = if seen.is_empty() { .None } else { .Some(std.sys.Fs.open(seen, .Truncate) catch { e => fail told(move e, seen) }) }
+    defer shut(move proof)
+    let format = coder.format
+    let w = Written { pictures: Track.new(), sounds: Track.new(), video: 0, sound: 0, sizes: [] }
+    coder.desk.watched = proof.is_some()
+    let size = feed.shape.size()
     // Half a second of pictures, then the sound that goes with it.
     let group = std.num.max(format.rate / format.unit / 2, 1)
-    let (from, held): (u64, u64) = (0, 0)
+    let (at, held): (u64, u64) = (0, 0)
     let open = true
     while open {
-        while open && input.len() < size { open = (std.sys.Stdio.read_in(mut input) catch { e => fail told(move e, "lecture des images") }) > 0 }
-        if input.len() >= size {
-            let key = coder.add(input.view_range(0, size), mut sample)
-            input.consume(size)
-            if proof is .Some(f) { std.sys.Fs.write_all(f, coder.shown()) catch { e => fail told(move e, seen) } }
-            pictures.sizes.push(sample.len().to_u32())
-            if key { pictures.keys.push(coder.count.to_u32()) }
-            std.sys.Fs.write_all(file, sample) catch { e => fail told(move e, media) }
-            video += sample.len()
+        open = feed.next(kept, coder.count)?
+        if open { coder.add(feed.input.view_range(0, size)); feed.input.consume(size) } else { coder.end() }
+        if proof is .Some(f) { while coder.next_shown() is .Some(v) { std.sys.Fs.write_all(f, v) catch { e => fail told(move e, seen) } } }
+        let ready = std.mem.take(mut coder.out)
+        let from = at - w.pending(held)
+        for i in 0..ready.len() {
+            let s = ready[i]
+            // Shown one picture late, so that each one is there in time.
+            w.pictures.late.push((s.shown + 1 - w.pictures.sizes.len()).to_u32())
+            w.pictures.sizes.push(s.data.len().to_u32())
+            while w.sizes.len() <= s.shown { w.sizes.push(0) }
+            w.sizes[s.shown] = s.data.len().to_u32()
+            if s.key { w.pictures.keys.push(w.pictures.sizes.len().to_u32()) }
+            std.sys.Fs.write_all(file, s.data) catch { e => fail told(move e, media) }
+            w.video += s.data.len()
+            at += s.data.len()
             held += 1
-            open = true
-        } else if input.len() > 0 { fail Sorry { why: "l'entrée s'arrête au milieu de l'image ${coder.count + 1} : ${input.len()} octets sur $size" } }
-        if held == group || (!open && held > 0) {
-            pictures.chunk(from, held)
+            if held < group && (open || i + 1 < ready.len()) { continue }
+            w.pictures.chunk(from, held)
             held = 0
-            from = video + sound
             if heard {
                 // One frame more than the film: the last one finishes the one before.
-                let need = (coder.count * format.unit * rate.to_u64() + format.rate * FRAME - 1) / (format.rate * FRAME) + 1
-                let block = Vec.new<u8>()
-                let had = ear.frames
-                while ear.frames < need { let f = ear.next(); sounds.sizes.push(f.len().to_u32()); block.push_bytes(f) }
-                sounds.chunk(from, ear.frames - had)
-                std.sys.Fs.write_all(file, block) catch { e => fail told(move e, media) }
-                sound += block.len()
-                from += block.len()
+                let need = (w.pictures.len() * format.unit * ear.mix.rate.to_u64() + format.rate * FRAME - 1) / (format.rate * FRAME) + 1
+                ear.until(need)
+                let (had, start) = (w.sounds.len(), at)
+                for k in had..need {
+                    std.sys.Fs.write_all(file, ear.frames[k]) catch { e => fail told(move e, media) }
+                    w.sounds.sizes.push(ear.frames[k].len().to_u32())
+                    w.sound += ear.frames[k].len()
+                    at += ear.frames[k].len()
+                }
+                if need > had { w.sounds.chunk(start, need - had) }
             }
+            from = at
         }
     }
-    if coder.count == 0 { fail Sorry { why: "aucune image sur l'entrée" } }
-    let film = Film { format, pictures, sound: sounds, rate, config: ear.coder.config() }
-    joined(film.start(video + sound), file, video + sound, part)?
-    Made { pictures: coder.count, keys: film.pictures.keys.len(), sounds: ear.frames, video, sound, peak: ear.mix.peak, cut: ear.mix.cut }
+    w
 }
+
+// Bytes of the last pictures, not yet in a run.
+priv fn Written.pending(w: Written, held: u64) -> u64 { let (sum, n) = (0u64, w.pictures.sizes.len()); for k in n - held..n { sum += w.pictures.sizes[k].to_u64() }; sum }
 
 priv fn shut(move f: Option<std.os.Fd>) needs { std.sys.Fs } { if move f is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
 

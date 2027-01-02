@@ -10,86 +10,226 @@ priv const MOST: [[u8; 52]; 3] = [
     [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,9,10,11,13,14,16,18,20,23,25],
 ]
 
-@inline @overflow(wrap)
-priv fn within(v: i32, most: i32) -> i32 { if v < -most { -most } else if v > most { most } else { v } }
+@inline(always) @overflow(wrap)
+priv fn held(v: simd<i16, 16>, most: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.min(std.simd.i16x16.max(v, all16(0) - most), most) }
+@inline(always)
+priv fn pick(m: simd<bool, 16>, a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.select(m, a, b) }
 
-// Smooths `n` places of an edge. `over` crosses it, `along` follows it.
-@overflow(wrap)
-priv fn edge(mut pic: [u8], at: u64, over: u64, along: u64, n: u64, force: u8, qp: u64, light: bool) {
-    let (alpha, beta) = (ALPHA[qp].to_i32(), BETA[qp].to_i32())
-    let base = if force < 4 { MOST[force.to_u64() - 1][qp].to_i32() } else { 0 }
-    for i in 0..n {
-        let q = at + i * along
-        let (p0, p1, q0, q1) = (pic[q - over].to_i32(), pic[q - 2 * over].to_i32(), pic[q].to_i32(), pic[q + over].to_i32())
-        if size(p0 - q0) >= alpha || size(p1 - p0) >= beta || size(q1 - q0) >= beta { continue }
-        if !light {
-            if force == 4 {
-                pic[q - over] = ((2 * p1 + p0 + q1 + 2) >> 2).to_u8()
-                pic[q] = ((2 * q1 + q0 + p1 + 2) >> 2).to_u8()
-            } else {
-                let d = within((((q0 - p0) << 2) + p1 - q1 + 4) >> 3, base + 1)
-                pic[q - over] = byte(p0 + d)
-                pic[q] = byte(q0 - d)
-            }
-            continue
-        }
-        let (p2, q2) = (pic[q - 3 * over].to_i32(), pic[q + 2 * over].to_i32())
-        let (calm_p, calm_q) = (size(p2 - p0) < beta, size(q2 - q0) < beta)
-        if force == 4 {
-            let close = size(p0 - q0) < (alpha >> 2) + 2
-            if close && calm_p {
-                let p3 = pic[q - 4 * over].to_i32()
-                pic[q - over] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3).to_u8()
-                pic[q - 2 * over] = ((p2 + p1 + p0 + q0 + 2) >> 2).to_u8()
-                pic[q - 3 * over] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3).to_u8()
-            } else { pic[q - over] = ((2 * p1 + p0 + q1 + 2) >> 2).to_u8() }
-            if close && calm_q {
-                let q3 = pic[q + 3 * over].to_i32()
-                pic[q] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3).to_u8()
-                pic[q + over] = ((p0 + q0 + q1 + q2 + 2) >> 2).to_u8()
-                pic[q + 2 * over] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3).to_u8()
-            } else { pic[q] = ((2 * q1 + q0 + p1 + 2) >> 2).to_u8() }
-        } else {
-            let most = base + (if calm_p { 1 } else { 0 }) + (if calm_q { 1 } else { 0 })
-            let d = within((((q0 - p0) << 2) + p1 - q1 + 4) >> 3, most)
-            pic[q - over] = byte(p0 + d)
-            pic[q] = byte(q0 - d)
-            if calm_p { pic[q - 2 * over] = (p1 + within((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1, base)).to_u8() }
-            if calm_q { pic[q + over] = (q1 + within((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1, base)).to_u8() }
-        }
+// How an edge is smoothed: where its two sides differ less than `alpha` and
+// `beta`, by `most` at most; below zero, not at all.
+@derive(Copy)
+priv struct Edge { alpha: i16, beta: i16, most: simd<i16, 16>, strong: bool }
+
+// Three points on each side of an edge, and a fourth for the strong ones.
+@inline(always) @overflow(wrap)
+priv fn light_edge(mut v: [simd<i16, 16>; 8], e: Edge) -> bool {
+    let (p3, p2, p1, p0, q0, q1, q2, q3) = (v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+    let beta = all16(e.beta)
+    let near = bare(p0 - q0)
+    let go = (near < all16(e.alpha)) & (bare(p1 - p0) < beta) & (bare(q1 - q0) < beta) & (e.most >= all16(0))
+    if !std.simd.boolx16.any(go) { return false }
+    let (calm_p, calm_q) = (bare(p2 - p0) < beta, bare(q2 - q0) < beta)
+    let (one, two, four) = (all16(1), all16(2), all16(4))
+    if e.strong {
+        let close = near < all16((e.alpha >> 2) + 2)
+        let (sp, sq) = (go & close & calm_p, go & close & calm_q)
+        let mid = p0 + q0
+        v[3] = pick(sp, (p2 + p1 + p1 + mid + mid + q1 + four) >> all16(3), pick(go, (p1 + p1 + p0 + q1 + two) >> two, p0))
+        v[2] = pick(sp, (p2 + p1 + mid + two) >> two, p1)
+        v[1] = pick(sp, (p3 + p3 + p2 + p2 + p2 + p1 + mid + four) >> all16(3), p2)
+        v[4] = pick(sq, (q2 + q1 + q1 + mid + mid + p1 + four) >> all16(3), pick(go, (q1 + q1 + q0 + p1 + two) >> two, q0))
+        v[5] = pick(sq, (q2 + q1 + mid + two) >> two, q1)
+        v[6] = pick(sq, (q3 + q3 + q2 + q2 + q2 + q1 + mid + four) >> all16(3), q2)
+        return true
+    }
+    let most = e.most + pick(calm_p, one, all16(0)) + pick(calm_q, one, all16(0))
+    let d = held(((q0 - p0) * four + p1 - q1 + four) >> all16(3), most)
+    let (low, high) = (all16(0), all16(255))
+    v[3] = pick(go, std.simd.i16x16.min(std.simd.i16x16.max(p0 + d, low), high), p0)
+    v[4] = pick(go, std.simd.i16x16.min(std.simd.i16x16.max(q0 - d, low), high), q0)
+    let mid = (p0 + q0 + one) >> one
+    v[2] = pick(go & calm_p, p1 + held((p2 + mid - p1 - p1) >> one, e.most), p1)
+    v[5] = pick(go & calm_q, q1 + held((q2 + mid - q1 - q1) >> one, e.most), q1)
+    true
+}
+
+// Colours: two points on each side, one changes.
+@inline(always) @overflow(wrap)
+priv fn tint_edge(p1: simd<i16, 16>, p0: simd<i16, 16>, q0: simd<i16, 16>, q1: simd<i16, 16>, e: Edge) -> (simd<i16, 16>, simd<i16, 16>) {
+    let beta = all16(e.beta)
+    let go = (bare(p0 - q0) < all16(e.alpha)) & (bare(p1 - p0) < beta) & (bare(q1 - q0) < beta) & (e.most >= all16(0))
+    if e.strong { let two = all16(2); return (pick(go, (p1 + p1 + p0 + q1 + two) >> two, p0), pick(go, (q1 + q1 + q0 + p1 + two) >> two, q0)) }
+    let d = held(((q0 - p0) * all16(4) + p1 - q1 + all16(4)) >> all16(3), e.most + all16(1))
+    (pick(go, std.simd.i16x16.min(std.simd.i16x16.max(p0 + d, all16(0)), all16(255)), p0), pick(go, std.simd.i16x16.min(std.simd.i16x16.max(q0 - d, all16(0)), all16(255)), q0))
+}
+
+// What to do along 16 points, whose quarters have the forces `f`.
+@inline @overflow(wrap)
+priv fn edge_of(f: [u8; 4], qp: u64) -> Edge {
+    let m: [i16; 16] = [-1; 16]
+    for k in 0u64..4 { if f[k] > 0 { let v = if f[k] == 4 { 0i16 } else { MOST[f[k].to_u64() - 1][qp].to_i16() }; for i in 0u64..4 { m[k * 4 + i] = v } } }
+    Edge { alpha: ALPHA[qp].to_i16(), beta: BETA[qp].to_i16(), most: std.simd.i16x16.from_array(m), strong: f[0] == 4 }
+}
+
+@inline(always)
+priv fn any_of(f: [u8; 4]) -> bool { f[0] | f[1] | f[2] | f[3] != 0 }
+
+/// Which picture each number of each list stands for: two lists may know the same.
+@derive(Copy)
+pub struct Names { of: [[i8; 4]; 2], both: bool }
+@inline(always)
+fn Names.name(n: Names, l: u64, w: i8) -> i8 { if w < 0 { -1 } else { n.of[l][w.to_u64() & 3] } }
+
+@inline(always) @overflow(wrap)
+priv fn apart(a: Move, b: Move) -> bool {
+    let (x, y) = (a.x.to_i32() - b.x.to_i32(), a.y.to_i32() - b.y.to_i32())
+    x > 3 || x < -3 || y > 3 || y < -3
+}
+
+// How strongly the edge between two small squares is smoothed, when neither is
+// made from this picture alone.
+@inline @overflow(wrap)
+priv fn Grid.force(g: Grid, p: u64, q: u64, n: Names) -> u8 {
+    if g.count[p] | g.count[q] != 0 { return 2 }
+    let (a0, b0) = (g.who[0][p], g.who[0][q])
+    if !n.both { return if a0 != b0 || apart(g.mv[0][p], g.mv[0][q]) { 1 } else { 0 } }
+    let (pa, pb, qa, qb) = (n.name(0, a0), n.name(1, g.who[1][p]), n.name(0, b0), n.name(1, g.who[1][q]))
+    if !((pa == qa && pb == qb) || (pa == qb && pb == qa)) { return 1 }
+    let same = (pa < 0 || !apart(g.mv[0][p], g.mv[0][q])) && (pb < 0 || !apart(g.mv[1][p], g.mv[1][q]))
+    let turned = (pa < 0 || !apart(g.mv[0][p], g.mv[1][q])) && (pb < 0 || !apart(g.mv[1][p], g.mv[0][q]))
+    let fine = if pa != pb { if pa == qa { same } else { turned } } else { same || turned }
+    if fine { 0 } else { 1 }
+}
+
+// Do the four squares of the block at `k` come from the same place?
+@inline
+fn Grid.even(g: Grid, k: u64) -> bool {
+    let (a, b, c) = (k + 2, k + 2 * g.wide, k + 2 * g.wide + 2)
+    for l in 0u64..2 {
+        let (w, m) = (g.who[l][k], g.mv[l][k])
+        if g.who[l][a] != w || g.who[l][b] != w || g.who[l][c] != w || g.mv[l][a] != m || g.mv[l][b] != m || g.mv[l][c] != m { return false }
+    }
+    true
+}
+
+// Sixteen rows of 16 become columns.
+@inline(always)
+priv fn zip8(a: simd<u8, 16>, b: simd<u8, 16>) -> (simd<u8, 16>, simd<u8, 16>) {
+    let (x, y) = (std.simd.u8x16.to_array(a), std.simd.u8x16.to_array(b))
+    (std.simd.u8x16.from_array([x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3], x[4], y[4], x[5], y[5], x[6], y[6], x[7], y[7]]),
+     std.simd.u8x16.from_array([x[8], y[8], x[9], y[9], x[10], y[10], x[11], y[11], x[12], y[12], x[13], y[13], x[14], y[14], x[15], y[15]]))
+}
+@inline(always)
+priv fn turned16(mut v: [simd<u8, 16>; 16]) {
+    for _ in 0u64..4 {
+        let u = v
+        for k in 0u64..8 { let (a, b) = zip8(u[k], u[k + 8]); v[k * 2] = a; v[k * 2 + 1] = b }
     }
 }
 
-// How strongly the edge between two blocks of 4 is smoothed.
-@inline @overflow(wrap)
-pub fn Band.force(b: Band, p: u64, q: u64, border: bool) -> u8 {
-    if b.past[p] == 0 || b.past[q] == 0 { return if border { 4 } else { 3 } }
-    if b.count[p] != 0 || b.count[q] != 0 { return 2 }
-    if b.past[p] != b.past[q] || size(b.dx[p].to_i32() - b.dx[q].to_i32()) >= 4 || size(b.dy[p].to_i32() - b.dy[q].to_i32()) >= 4 { 1 } else { 0 }
+/// The finished points of a band.
+pub struct Sheet { w: u64, light: Vec<u8>, tint: Vec<u8> }
+
+@inline(always)
+priv fn wide_of(v: simd<u8, 16>) -> simd<i16, 16> { std.simd.i16x16.widen_u8(v) }
+
+// The edges that go down, of the light: sixteen rows, from eight points before the block.
+@overflow(wrap)
+priv fn Sheet.down(mut s: Sheet, at: u64, forces: [[u8; 4]; 4], qp: u64, side: u64) {
+    let w = s.w
+    // Points before the block are in `before`, the others in `here`, turned.
+    let here: [simd<u8, 16>; 16] = [std.simd.u8x16.splat(0); 16]
+    let before = here
+    for r in 0u64..16 { here[r] = std.simd.u8x16.load_slice(s.light, at + r * w) }
+    turned16(mut here)
+    let first = any_of(forces[0])
+    if first { for r in 0u64..16 { before[r] = two(s.light, at + r * w - 8, at + r * w - 8) }; turned16(mut before) }
+    let (touched, past) = (false, false)
+    for e in 0u64..4 {
+        if !any_of(forces[e]) { continue }
+        let v: [simd<i16, 16>; 8] = [all16(0); 8]
+        for k in 0u64..4 { v[k] = wide_of(if e == 0 { before[4 + k] } else { here[e * 4 - 4 + k] }); v[4 + k] = wide_of(here[e * 4 + k]) }
+        if !light_edge(mut v, edge_of(forces[e], if e == 0 { side } else { qp })) { continue }
+        touched = true
+        for k in 1u64..7 {
+            let b = narrow(v[k])
+            if k >= 4 { here[e * 4 + k - 4] = b } else if e == 0 { before[4 + k] = b; past = true } else { here[e * 4 - 4 + k] = b }
+        }
+    }
+    if touched { turned16(mut here); for r in 0u64..16 { std.simd.u8x16.store_slice(here[r], mut s.light, at + r * w) } }
+    if past { for k in 0u64..8 { before[8 + k] = before[k] }; turned16(mut before); for r in 0u64..16 { std.bytes.store_u64_le_slice(mut s.light, at + r * w - 8, std.simd.u64x2.lane(std.simd.u64x2.from_u8_bits(before[r]), 0)) } }
+}
+
+@overflow(wrap)
+priv fn Sheet.along(mut s: Sheet, at: u64, e: Edge) {
+    let w = s.w
+    let v: [simd<i16, 16>; 8] = [all16(0); 8]
+    let top = at - (if e.strong { 4 * w } else { 3 * w })
+    for k in 1u64..7 { v[k] = load16(s.light, at + k * w - 4 * w) }
+    if e.strong { v[0] = load16(s.light, top); v[7] = load16(s.light, at + 3 * w) }
+    if !light_edge(mut v, e) { return }
+    for k in 1u64..7 { std.simd.u8x16.store_slice(narrow(v[k]), mut s.light, at + k * w - 4 * w) }
+}
+
+// One edge of the colours that goes down: eight rows of two pairs on each side.
+@overflow(wrap)
+priv fn Sheet.tint_down(mut s: Sheet, at: u64, e: Edge) {
+    let w = s.w
+    let pairs: [[u64; 2]; 4] = [[0; 2]; 4]
+    for r in 0u64..8 { let v = std.bytes.load_u64_le(s.tint, at + r * w - 4); for k in 0u64..4 { pairs[k][r >> 2] = pairs[k][r >> 2] | (((v >> (16 * k)) & 0xffff) << (16 * (r & 3))) } }
+    let v: [simd<i16, 16>; 4] = [all16(0); 4]
+    for k in 0u64..4 { v[k] = wide_of(std.simd.u64x2.to_u8_bits(std.simd.u64x2.from_array(pairs[k]))) }
+    let (a, b) = tint_edge(v[0], v[1], v[2], v[3], e)
+    let (x, y) = (std.simd.u64x2.to_array(std.simd.u64x2.from_u8_bits(narrow(a))), std.simd.u64x2.to_array(std.simd.u64x2.from_u8_bits(narrow(b))))
+    for r in 0u64..8 { let i = 16 * (r & 3); std.bytes.store_u32_le_slice(mut s.tint, at + r * w - 2, ((x[r >> 2] >> i) & 0xffff).to_u32() | (((y[r >> 2] >> i) & 0xffff) << 16).to_u32()) }
+}
+
+@overflow(wrap)
+priv fn Sheet.tint_along(mut s: Sheet, at: u64, e: Edge) {
+    let w = s.w
+    let (a, b) = tint_edge(load16(s.tint, at - 2 * w), load16(s.tint, at - w), load16(s.tint, at), load16(s.tint, at + w), e)
+    std.simd.u8x16.store_slice(narrow(a), mut s.tint, at - w)
+    std.simd.u8x16.store_slice(narrow(b), mut s.tint, at)
 }
 
 /// Smooths the whole band, block after block.
 @overflow(wrap)
-pub fn Band.smooth(mut b: Band, qp: u64) {
-    let wide = b.w * 4
-    let w = b.w * 16
-    let tint = colour_qp(qp)
-    for y in 0..b.h { for x in 0..b.w {
-        for side in 0u64..2 { for e in 0u64..4 {
-            if e == 0 && (if side == 0 { x } else { y }) == 0 { continue }
-            for k in 0u64..4 {
-                let (bx, by) = if side == 0 { (x * 4 + e, y * 4 + k) } else { (x * 4 + k, y * 4 + e) }
-                let q = by * wide + bx
-                let f = b.force(if side == 0 { q - 1 } else { q - wide }, q, e == 0)
-                if f == 0 { continue }
-                let (over, along) = if side == 0 { (1u64, w) } else { (w, 1u64) }
-                edge(mut b.light, by * 4 * w + bx * 4, over, along, 4, f, qp, true)
-                if e & 1 == 0 {
-                    let at = by * 2 * w + bx * 2
-                    edge(mut b.colour, at, over, along, 2, f, tint, false)
-                    edge(mut b.colour, at + w / 2, over, along, 2, f, tint, false)
-                }
+pub fn Sheet.smooth(mut s: Sheet, g: Grid, n: Names) {
+    let (w, wide) = (s.w, g.wide)
+    for y in 0..g.h { for x in 0..g.w {
+        let (mb, k) = (y * g.w + x, g.at(x, y))
+        let qp = g.qp[mb].to_u64()
+        let alone = g.kinds[mb] >= FINE
+        // Nothing inside: one movement and nothing to add.
+        let plain = !alone && g.full[mb] & 15 == 0 && g.even(k)
+        for side in 0u64..2 {
+            let beside = if side == 0 { x > 0 } else { y > 0 }
+            let other = if !beside { mb } else if side == 0 { mb - 1 } else { mb - g.w }
+            let step = if side == 0 { 1u64 } else { wide }
+            let turn = if side == 0 { wide } else { 1u64 }
+            let forces: [[u8; 4]; 4] = [[0; 4]; 4]
+            let some = false
+            if beside {
+                if alone || g.kinds[other] >= FINE { forces[0] = [4; 4] } else { for i in 0u64..4 { let q = k + i * turn; forces[0][i] = g.force(q - step, q, n) } }
+                some = any_of(forces[0])
             }
-        } }
+            if alone { let f: [u8; 4] = [3; 4]; forces[1] = f; forces[2] = f; forces[3] = f; if g.bigs[mb] != 0 { forces[1] = [0; 4]; forces[3] = [0; 4] }; some = true }
+            else if !plain {
+                let e: u64 = if g.bigs[mb] != 0 { 2 } else { 1 }
+                let by = e
+                while e < 4 { for i in 0u64..4 { let q = k + i * turn + e * step; forces[e][i] = g.force(q - step, q, n) }; if any_of(forces[e]) { some = true }; e += by }
+            }
+            if !some { continue }
+            let (at, to) = ((y * 16 * w + x * 16), (y * 8 * w + x * 16))
+            let mean = (qp + g.qp[other].to_u64() + 1) >> 1
+            let (own, near) = (tint_qp(qp), (tint_qp(qp) + tint_qp(g.qp[other].to_u64()) + 1) >> 1)
+            if side == 0 {
+                if (if beside { std.num.max(mean, qp) } else { qp }) > 15 { s.down(at, forces, qp, mean) }
+                for e in [0u64, 2] { let q = if e == 0 { near } else { own }; if any_of(forces[e]) && q > 15 { s.tint_down(to + e * 4, edge_of(forces[e], q)) } }
+            } else {
+                for e in 0u64..4 { let q = if e == 0 { mean } else { qp }; if any_of(forces[e]) && q > 15 { s.along(at + e * 4 * w, edge_of(forces[e], q)) } }
+                for e in [0u64, 2] { let q = if e == 0 { near } else { own }; if any_of(forces[e]) && q > 15 { s.tint_along(to + e * 2 * w, edge_of(forces[e], q)) } }
+            }
+        }
     } }
 }

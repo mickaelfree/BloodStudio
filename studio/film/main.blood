@@ -101,7 +101,7 @@ priv fn taken(g: Stageset, base: str, t: Take, p: Plan, z: Size, count: u64, dir
         if !a.again && std.sys.Fs.exists(out.file)? && std.sys.Fs.exists("$dir/$key.txt")? {
             out.noises = read_noises(std.sys.Fs.read_text("$dir/$key.txt")?)
             out.reused = true
-        } else { job = .Some(Job { take: t.clone(), count, path: "$dir/.$key.part" }) }
+        } else { job = .Some(Job { take: t.clone(), count, path: "$dir/.$key.part", to: out.file.clone() }) }
     } catch {
         Sorry { why } => { out.why = why },
         std.sys.IoError { kind, .. } => { out.why = "une prise déjà faite ne se lit pas ($kind)" },
@@ -118,7 +118,7 @@ priv fn keep_take(mut out: Shot1, path: str, move done: Result<(Reel, Vec<u8>, u
         .Ok((reel, _, ms)) => {
             let lines = ""
             for n in reel.noises { lines.push("${n.at} ${n.kind} ${n.place.x} ${n.place.y} ${n.place.z}\n") }
-            try { std.sys.Fs.write("${out.file[0..out.file.len() - 4]}.txt", std.bytes.of_str(lines))?; std.sys.Fs.rename(path, out.file)? } catch { std.sys.IoError { kind, .. } => { out.why = "un fichier de la prise ne s'écrit pas ($kind)" } }
+            try { std.sys.Fs.write("${out.file[0..out.file.len() - 4]}.txt", std.bytes.of_str(lines))? } catch { std.sys.IoError { kind, .. } => { out.why = "un fichier de la prise ne s'écrit pas ($kind)" } }
             out.noises = reel.noises
             out.drawn = reel.drawn
             out.missing = reel.missing
@@ -181,7 +181,10 @@ priv fn still(a: Asked, p: Plan, g: Stageset, z: Size, at: f32, count_tail: u64,
     let jobs: Vec<Job> = [Job { take: p.takes[c].clone(), count: m.clips[c].frames + count_tail, path: "", only: .Some(f) }]
     if c > 0 && f.to_f32() / p.fps.to_f32() < PASSAGE { jobs.push(Job { take: p.takes[c - 1].clone(), count: m.clips[c - 1].frames + count_tail, path: "", only: .Some(m.clips[c - 1].frames + f) }) }
     let (now, old, first) = (Vec.new<u8>(), Vec.new<u8>(), true)
-    for done in move shoot_each(g, jobs, z, p.fps, a.quick, p.seed) {
+    let news = std.sync.Channel.unbounded<News>()
+    let drawn = shoot_each(g, jobs, z, p.fps, a.quick, p.seed, news)
+    std.sync.Channel.release(move news)
+    for done in move drawn {
         let (_, px, _) = done?
         if first { now = move px } else { old = upright(px, z) }
         first = false
@@ -235,9 +238,27 @@ priv fn make(a: Asked, temp: str) -> u8 needs { render.Board, std.sys.Fs, std.sy
         if job is .Some(j) { jobs.push(j); whose.push(i) }
     }
     let (began, k) = (std.sys.Clock.now(), 0u64)
-    for done in move shoot_each(g, jobs, z, p.fps, a.quick, p.seed) { keep_take(mut shots[whose[k]], jobs[k].path, move done); k += 1 }
-    let takes_ms = (std.sys.Clock.now() - began) / 1000000
-    render.Gl.close()
+    let clips = clips_of(p, [s.file.clone() for s in shots], tail)
+    let waited = Vec.filled<Option<u64>>(shots.len(), .None)
+    for j in 0u64..whose.len() { waited[whose[j]] = .Some(j) }
+    let name = "${a.plan}$suffix.mp4"
+    let part = "$dir/.${name}.part.mp4"
+    let shot = if a.alone || a.quick || p.weight > 0.0 { "" } else { bloodshot_program(tools) }
+    let m = Montage { size: Size { w: z.w, h: z.h }, fps: p.fps, draft: a.quick, clips, letters: [], paints: paints(p.style), weight: p.weight }
+    let heard = [[Noise { at: n.at, kind: n.kind.clone(), place: n.place } for n in s.noises] for s in shots]
+    let whole = !shots.any({ s => !s.why.is_empty() })
+    let news = std.sync.Channel.unbounded<News>()
+    if !whole { std.sync.Channel.close(news) }
+    // The film is mounted while its takes are drawn: each one is read once it is whole.
+    let (drawn, takes_ms, mounted) = scope {
+        let hand = fork { mount(p, m, z, tools, g.assets, temp, part, heard, waited, whose, !shot.is_empty(), news)? }
+        let all = shoot_each(g, jobs, z, p.fps, a.quick, p.seed, news)
+        let ms = (std.sys.Clock.now() - began) / 1000000
+        render.Gl.close()
+        (move all, ms, hand.join())
+    }
+    std.sync.Channel.release(move news)
+    for done in move drawn { keep_take(mut shots[whose[k]], jobs[k].path, move done); k += 1 }
     let rows = Vec.new<str>()
     let bad = Vec.new<str>()
     for i in 0u64..shots.len() {
@@ -250,32 +271,52 @@ priv fn make(a: Asked, temp: str) -> u8 needs { render.Board, std.sys.Fs, std.sy
         if !shots[i].why.is_empty() { bad.push("prise ${shots[i].name} (ligne ${p.takes[i].line}) : ${shots[i].why}") }
     }
     if !bad.is_empty() {
+        let _ = try std.sys.Fs.remove(part)
         // The good ones stay: only the broken ones are made again.
         std.sys.Stdio.write_out("{\"ok\":false,\"error\":${quote(std.text.join(bad, " · "))},\"prises\":[${std.text.join(rows, ",")}]}\n")?
         return 2
     }
-    let files = [s.file.clone() for s in shots]
-    let clips = clips_of(p, files, tail)
-    let (atlas, letters) = words_of_plan(p, clips, z, ui.font_home())?
-    let sounds = sounds_of(p, clips, [[Noise { at: n.at, kind: n.kind.clone(), place: n.place } for n in s.noises] for s in shots])
-    let before = std.sys.Clock.now()
-    score(p, clips, sounds, tools, temp, "$temp/film.wav")?
-    let sound_ms = (std.sys.Clock.now() - before) / 1000000
-    before = std.sys.Clock.now()
-    let m = Montage { size: Size { w: z.w, h: z.h }, fps: p.fps, draft: a.quick, clips, letters, paints: paints(p.style), weight: p.weight }
-    let name = "${a.plan}$suffix.mp4"
-    let part = "$dir/.${name}.part.mp4"
-    let note = ""
-    let by = "studio"
-    let shot = if a.alone || a.quick || p.weight > 0.0 { "" } else { bloodshot_program(tools) }
+    let Mounted { sound_ms, ms: montage_ms, m: full, atlas } = match move mounted { .Ok(v) => v, .Err(Sorry { why }) => { let _ = try std.sys.Fs.remove(part); fail Sorry { why } } }
+    let (by, note) = ("studio", "")
     if !shot.is_empty() {
-        try { with_bloodshot(shot, m, atlas, "$temp/film.wav", temp, part)?; by = "bloodshot" } catch { Sorry { why } => { note = ",\"bloodshot\":${quote(why)}" }, std.sys.IoError { .. } => { note = ",\"bloodshot\":\"un fichier ne s'écrit pas\"" } }
+        let before = std.sys.Clock.now()
+        try { with_bloodshot(shot, full, atlas, "$temp/film.wav", temp, part)?; by = "bloodshot" } catch { Sorry { why } => { note = ",\"bloodshot\":${quote(why)}" }, std.sys.IoError { .. } => { note = ",\"bloodshot\":\"un fichier ne s'écrit pas\"" } }
+        if by == "studio" {
+            let news = std.sync.Channel.unbounded<News>()
+            let done = try assemble(tools, full, atlas, "$temp/film.wav", part, Vec.filled<Option<u64>>(shots.len(), .None), news)
+            std.sync.Channel.release(move news)
+            if done is .Err(Sorry { why }) { let _ = try std.sys.Fs.remove(part); fail Sorry { why: why.clone() } }
+        }
+        montage_ms += (std.sys.Clock.now() - before) / 1000000
     }
-    if by == "studio" { assemble(tools, m, atlas, "$temp/film.wav", part) catch { Sorry { why } => { let _ = try std.sys.Fs.remove(part); fail Sorry { why } } } }
     let data = std.sys.Fs.read(part)?
     if a.recipe.is_empty() { std.sys.Fs.rename(part, "$dir/$name")? } else { std.sys.Fs.write_atomic(a.to, data)?; std.sys.Fs.remove(part)? }
-    std.sys.Stdio.write_out("{\"ok\":true,\"film\":${quote(if a.recipe.is_empty() { "build/films/$name" } else { a.to })},\"secondes\":${m.frames().to_f32() / p.fps.to_f32()},\"taille\":\"${z.w}x${z.h}\",\"images_par_seconde\":${p.fps},\"octets\":${data.len()},\"sha256\":\"${hex(data)}\",\"montage\":\"$by\"$note,\"prises\":[${std.text.join(rows, ",")}],\"prises_ms\":$takes_ms,\"son_ms\":$sound_ms,\"montage_ms\":${(std.sys.Clock.now() - before) / 1000000},\"ms\":${(std.sys.Clock.now() - start) / 1000000}}\n")?
+    std.sys.Stdio.write_out("{\"ok\":true,\"film\":${quote(if a.recipe.is_empty() { "build/films/$name" } else { a.to })},\"secondes\":${m.frames().to_f32() / p.fps.to_f32()},\"taille\":\"${z.w}x${z.h}\",\"images_par_seconde\":${p.fps},\"octets\":${data.len()},\"sha256\":\"${hex(data)}\",\"montage\":\"$by\"$note,\"prises\":[${std.text.join(rows, ",")}],\"prises_ms\":$takes_ms,\"son_ms\":$sound_ms,\"montage_ms\":$montage_ms,\"ms\":${(std.sys.Clock.now() - start) / 1000000}}\n")?
     0
+}
+
+// What the montage says of itself.
+priv struct Mounted { sound_ms: u64, ms: u64, m: Montage, atlas: Atlas }
+
+// Sound, words and montage, as soon as what they need is there. The montage is left to
+// another program when there is one (`other`): it reads all the takes at once.
+priv fn mount(p: Plan, plain: Montage, z: Size, tools: str, shelf: str, temp: str, part: str, known: [Vec<Noise>], waited: [Option<u64>], whose: [u64], other: bool, news: std.sync.Channel<News>) -> Mounted
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Sorry } {
+    let heard = [[Noise { at: n.at, kind: n.kind.clone(), place: n.place } for n in some] for some in known]
+    if std.sync.Channel.is_closed(news) { fail Sorry { why: NOT_DRAWN } }
+    if !whose.is_empty() {
+        let first = news.recv() catch { std.sync.ChannelClosed { .. } => fail Sorry { why: NOT_DRAWN } }
+        if first is .Heard { noises } { for j in 0u64..whose.len() { heard[whose[j]] = [Noise { at: n.at, kind: n.kind.clone(), place: n.place } for n in noises[j]] } }
+    }
+    let m = plain.clone()
+    let before = std.sys.Clock.now()
+    score(p, m.clips, sounds_of(p, m.clips, heard), tools, shelf, temp, "$temp/film.wav")?
+    let sound_ms = (std.sys.Clock.now() - before) / 1000000
+    before = std.sys.Clock.now()
+    let (atlas, letters) = words_of_plan(p, m.clips, z, ui.font_home())?
+    m.letters = letters
+    if !other { assemble(tools, m, atlas, "$temp/film.wav", part, waited, news)? }
+    Mounted { sound_ms, ms: (std.sys.Clock.now() - before) / 1000000, m, atlas }
 }
 
 // The film of a recipe, in one go: its pictures go from the drawing to the montage and to
@@ -294,10 +335,13 @@ priv fn straight(a: Asked, p: Plan, g: Stageset, z: Size, tail: u64, temp: str, 
     let m = Montage { size: Size { w: z.w, h: z.h }, fps: p.fps, draft: a.quick, clips, letters, paints: paints(p.style), weight: p.weight }
     let seconds = m.frames().to_f32() / p.fps.to_f32()
     let cut = Vec.new<Cut>()
-    cut.push(Cut.new(p.clone(), move m, move atlas, g.tools, temp, part))
+    cut.push(Cut.new(p.clone(), move m, move atlas, g.tools, g.assets, temp, part))
     let (rows, bad) = (Vec.new<str>(), Vec.new<str>())
     let i: u64 = 0
-    for done in move shoot(g, jobs, z, p.fps, a.quick, p.seed, mut cut) {
+    let news = std.sync.Channel.unbounded<News>()
+    let drawn = shoot(g, jobs, z, p.fps, a.quick, p.seed, mut cut, news)
+    std.sync.Channel.release(move news)
+    for done in move drawn {
         let t = p.takes[i].clone()
         match move done {
             .Ok((reel, _, ms)) => {
@@ -330,6 +374,7 @@ priv fn timeline(a: Asked, temp: str) -> u8 needs { std.sys.Fs, std.sys.Process,
     let g = stageset(a.root, tools, temp)?
     let text = play_text(g, a.play)?
     let s = Story.start(machine(tools), g.program, g.dangers, text, 1280, 720)?
+    s.stands_on(g.place)
     s.checking = true
     let told = try told_times(mut s)
     let checks = Vec.new<str>()

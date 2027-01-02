@@ -35,17 +35,21 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `part ID X Y Z LX LY LZ R G B YAW TRANSPARENCE SOLIDE TANGAGE ROULIS` | Bloc nouveau ou modifié. |
 | `part … VX VY VZ RX RY RZ` | Six champs de plus pour un bloc ancré qui a une vitesse, puis une rotation en radians par seconde. |
 | `tuned FICHIER:CLÉ ÉTAT VALEUR` | Réponse à `set`. `set` : les scripts qui la lisent à partir de maintenant l'ont ; `later` : aucun script n'a encore lu ce fichier ; `read`, avec `watch` : un script vient de la lire. Sans `read`, un script a pu recopier l'ancienne au départ : il faut redémarrer. |
+| `soil X Y Z SX SY SZ SUITE` | Des cubes du sol lisse ont changé : coin bas et taille, en cubes de 4 studs, puis `NOMBRExCUBE` séparés par des virgules, X d'abord, puis Z, puis Y. CUBE = matière + plénitude × 256 + eau × 65536. |
+| `soil clear` | Il n'y a plus de sol. |
+| `soil ink N:RRVVBB,…` | Les couleurs qu'un script a données à des matières du sol (numéro, puis couleur) ; les autres gardent celle de la place. |
 | `copy DE ID` | Avant le premier `part` d'un bloc cloné par un script : même forme et mêmes images que DE. |
 | `form ID N` | Forme d'un bloc créé par un script, ou changée par lui : numéro de `PartType` (0 boule, 1 bloc, 2 cylindre, 3 coin, 4 angle). Un bloc n'est pas dit. |
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |
 | `at NOM X Y Z` | Un script a déplacé le personnage. |
-| `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |
+| `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort, ancré ou assis. |
+| `throw NOM VX VY VZ` | Un script lance ce personnage, ou il sort d'un siège : la fenêtre lui donne cette vitesse, en studs par seconde. Elle n'est dite que pour un personnage qu'elle conduit (`at`). |
 | `gui ID ORDRE X Y L H GENRE FOND_R FOND_G FOND_B FOND_T TEXTE_R TEXTE_G TEXTE_B TEXTE_T TAILLE ARRONDI CLIC TEXTE` | Élément visible du premier joueur, en pixels, déjà découpé et trié ; GENRE vaut `frame text button image field` ; CLIC vaut 0, 1, ou 2 pour une liste que la molette fait défiler. |
 | `mark ID DESSUS R V B PART R V B PART PIECE…` / `unmark ID` | `Highlight` : voir `studio/render/README.md`. Une PIECE `@NOM` est tout le personnage de ce joueur, dessiné par la fenêtre. |
 | `fx ID CLASSE PIECE NOM=VALEUR…` | Particules, `Beam`, `Trail`, `Fire`, `Smoke`, `Sparkles`, lampes : voir plus bas. `gone ID` l'enlève. |
 | `emit ID N`, `clear ID`, `forward ID N`, `offset ID X` | `Emit`, `Clear`, `FastForward` et `SetTextureOffset`. |
 | `fx ID CLASSE -1 NOM=VALEUR…` | `Lighting` et ce qu'il contient, seulement après un premier changement par un script : tout le ciel est alors redit et remplace celui du fichier. |
-| `look ID MATIERE REFLET` | `Material` (numéro) et `Reflectance`, quand un script les donne. |
+| `look ID MATIERE REFLET [R V B]` | `Material` (numéro) et `Reflectance`, quand un script les donne. Les trois dernières cases, de 0 à 1 : la `Color` de la `SurfaceAppearance` de la pièce, seulement si un script l'a changée. |
 | `limb ID NOM X Y Z LX LY LZ` / `unlimb ID` | La pièce ID du personnage NOM porte quelque chose à montrer. Sa place depuis le `HumanoidRootPart`. |
 | `board` `unboard` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |

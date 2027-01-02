@@ -51,7 +51,11 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 | `group("Lid")`, `pivot(x,y,z)` | an object of its own, and where it turns |
 | `hinge(name, on=, axis=, at=, low=, high=, speed=)` | the group `name` turns on the group `on`; degrees, and degrees by second. Without limits it turns for ever. `at=`: where its pivot goes; a list of places puts the same piece many times, `Roue1`, `Roue2`… |
 | `slide(name, on=, axis=, at=, low=, high=, speed=)` | the same along a line, in studs |
-| `attach(name, on=, at=, look=)`, `weight(name, mass)` | a place fixed on a piece; what a piece weighs in Roblox (without it, that of its plastic volume) |
+| `attach(name, on=, at=, look=)`, `weight(name, mass)` | a place fixed on a piece, or on each place of a shape when `on=` names the shape; what a piece weighs in Roblox (without it, that of its plastic volume) |
+| `hinge(…, turn=[0,180], names=["Gun1","Gun2"])` | for each place of `at=`, the degrees the piece is turned at rest, and its name |
+| `hit(name, at=, size=)` | the boxes that stop a body, in place of the ones found; lists give many. They are where the group is drawn, and follow each of its places. `hit(name)` alone: nothing stops a body |
+| `attribute(name, key, value)` | a number or a text that a script reads on the piece; on a shape with many places, on each one, unless a line says another value for one of them |
+| `tint(name, (r,g,b))` | a colour laid on the picture of the group, `SurfaceAppearance.Color` in Roblox: a game changes it without another picture. Paint the group nearly white |
 | `clearance swing_clear slide_clear grounded connected section_area volume size_x`, with `assert` | questions: the text stops with its line when one is not true |
 | `def f(a, b=1) = ...`, `[f(i) for i in range(5) if i != 2]`, `x if a > b else y`, `rand(low, high, i)` | rules and repeats |
 | `paint(size=1024, seed=1, strokes=1, edges=1, dark=1, shade=1, grain=1, scale=1)` | how strong the brush is |
@@ -83,6 +87,8 @@ sculta-blood render car.sculta --scene --view quad --out car.png
 sculta-blood lint car.sculta
 sculta-blood draw car.sculta --scene --out car.svg
 ```
+
+Pictures and files show each piece where its `hinge`, `slide` or `turn=` holds it, in its `tint`; `--drawn` leaves it where the text draws it. An imported file has the colour of its picture, face by face.
 
 `--view`: `quad iso front back left right top bottom`, or two angles such as `30,20`. `--mode`: `shaded`, `wire`, `section` (cut in half), `scale` (with a ruler), `checker` (squares of the picture: they stay squares where nothing is pulled). `lint` says what floats, goes through something, is open or too thin. `draw` gives a sheet with three sides and their sizes.
 
@@ -131,7 +137,7 @@ A gesture changes the line of its piece and keeps every other byte: notes, space
 
 `FACE` is `top bottom left right front back` or a place, `X,Y,Z`; so is `SIDE`, with the words of `bevel`. In the text a place is `near=(x,y,z)`, or a list of them, for `bevel round inset hollow extrude mat`: the closest face, or the closest side with what carries it on, such as a whole rim.
 
-The answer is JSON: `finding` (`CHANGED WOULD_CHANGE NO_CHANGE SHOWN UNDONE REDONE`, or `REFUSED CONFLICT CHANGED_SINCE NOTHING_TO_UNDO` with status 2 and nothing written), `revision`, `changes` line by line, `lines` with their values, `cost`, and `doubled`: faces of two pieces in one plane. `--at REVISION` refuses when the text changed meanwhile, `--by NAME` signs, `--drag KEY` joins the gestures of one pull in one undo. 200 undos are kept in `.studio/` of the game. A change by hand is never taken back. `--mesh FILE` writes the faces for a program that draws them, `--far` shows the lightest level.
+The answer is JSON: `finding` (`CHANGED WOULD_CHANGE NO_CHANGE SHOWN UNDONE REDONE`, or `REFUSED CONFLICT CHANGED_SINCE NOTHING_TO_UNDO` with status 2 and nothing written), `revision`, `changes` line by line, `lines` with their values, `cost`, and `doubled`: faces of two pieces in one plane. `--at REVISION` refuses when the text changed meanwhile, `--by NAME` signs, `--drag KEY` joins the gestures of one pull in one undo. 200 undos are kept in `.studio/` of the game. A change by hand is never taken back. `--mesh FILE` writes the faces for a program that draws them, where the text draws each piece, or in place with `--placed`, `--far` shows the lightest level.
 
 A number on a line of its own is a setting. A note after it says how far it goes: `Height = 5  # 3 à 9 pas 0.5 : of the trunk`.
 
