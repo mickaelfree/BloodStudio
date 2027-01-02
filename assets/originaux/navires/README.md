@@ -76,4 +76,4 @@ for piece in ship.GetChildren() {
 
 ## Épreuve
 
-`cd studio && blood test maillage -k ship` : le contrat de chaque navire, la marche sur le pont, les couleurs, les mêmes octets deux fois, le budget, et un script qui met un navire à l'eau dans le simulateur. Il faut les programmes de `build/`.
+`cd studio && blood test navires -k ship` : le contrat de chaque navire, la marche sur le pont, les couleurs, les mêmes octets deux fois, le budget, et un script qui met un navire à l'eau dans le simulateur. Il faut les programmes de `build/`.
