@@ -56,7 +56,7 @@ Rien n'a été envoyé à Roblox : ces limites sont celles de sa documentation.
 
 ## Fichiers abîmés
 
-Une épreuve abîme dix mille fois douze fichiers justes : tous sont lus ou refusés. 1 800 flux d'openh264 abîmés à part : pareil. Au plus 16 millions de points par image de film, 64 millions pour une image seule, 2 Go par fichier. Le fichier entier est en mémoire.
+Une épreuve abîme dix mille fois douze fichiers justes : tous sont lus ou refusés. Un film abîmé plus loin donne ce qui vient avant, depuis n'importe quel instant, et pareil quel que soit le nombre de cœurs. 1 800 flux d'openh264 abîmés à part : pareil. Au plus 16 millions de points par image de film, 64 millions pour une image seule, 2 Go par fichier. Le fichier entier est en mémoire.
 
 ## Mesures
 
