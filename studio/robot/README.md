@@ -107,6 +107,7 @@ Le robot lit les textes de l'écran, des panneaux et des boutons de la carte (`w
 | `lasts NOM N` | de l'achat au retour d'une valeur ou d'un texte à ce qu'il était, à 2,5 s ou un dixième près |
 | `kept` `lost`, avec ou sans `death` | obtenir, partir et revenir (ou mourir), comparer ; pour un article sans valeur visible, les mots de son bouton |
 | `shared` `own` | deux joueurs, un seul agit |
+| `pilot key P`, `pilot say /auto`, `pilot click Hud/Auto`, et des secondes | le robot lance le pilote d'essai du jeu, le laisse gagner (120 s sans autre nombre), l'arrête de la même façon, et continue lui-même. Ce que le pilote gagne prouve que l'on peut gagner : pas de `bloque` pour cela |
 
 - **Un nom** est celui d'un score, d'un attribut, d'un objet, d'un article ou d'un bouton, sans tenir compte des majuscules, des espaces et des accents ; `Bouton_Mixeur1` vend `Mixeur`. `%20` est un espace.
 - **Rien n'est passé sous silence** : le rapport, et `promesses` dans le JSON, donnent les tenues, les cassées et celles qui n'ont pas pu être essayées, avec la raison. `always sum` ne vaut que dans une partie : le robot gagne de l'argent.

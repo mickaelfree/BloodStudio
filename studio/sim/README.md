@@ -57,6 +57,7 @@ lasts Bouclier 30                     en secondes, une fois pris
 kept Coins                            gardé quand on part et revient ; lost Score : perdu
 death kept Coins                      gardé après une mort ; death lost Score : perdu
 shared Vague                          le même nombre pour tous ; own Coins : à chacun le sien
+pilot key P 60                        le jeu se joue seul : ce qui lance et arrête son pilote d'essai ; aussi pilot say /auto, pilot click Hud/Auto
 ```
 
 Pour les cas difficiles :
