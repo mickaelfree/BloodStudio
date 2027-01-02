@@ -66,7 +66,7 @@ Un bloc `Escadre_ID` suit la ligne `ID` de `Squadrons`. Deux sortes :
 
 **Un chef** : `Boss: true`. Sa vie est à l'écran de qui est à moins de 600 studs. Ses tourelles prennent les coups d'abord : la coque n'en reçoit qu'un tiers tant qu'il en reste une, et une tourelle détruite (`TurretHealth`, part de la vie) ne tire plus. Chacun est payé selon ses coups.
 
-**Couleurs** : les pièces d'un modèle qui portent l'attribut `Camp` (1, 2, 3) prennent `Paint: [Color3, Color3, Color3]` du navire, ou `Naval.paint(joueur, couleurs)`, gardées jusqu'à son départ.
+**Couleurs** : les pièces d'un modèle qui portent l'attribut `Camp` (1, 2, 3) prennent `Paint: [Color3, Color3, Color3]` de l'escadre, sinon du navire ; pour un joueur, `Naval.paint(joueur, couleurs)`, gardées jusqu'à son départ.
 
 ## Ce qu'un navire fait en plus
 
