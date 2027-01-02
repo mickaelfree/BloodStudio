@@ -32,7 +32,7 @@ Ce que fait un groupe entier :
 
 | Opération | Effet |
 | --- | --- |
-| `ground` (`sol`) | chaque objet descend, ou remonte, sur ce qui est dessous : le plus haut dessus qui ne dépasse pas son sommet, à l'aplomb de son milieu. Un toit au-dessus ne compte pas, un objet enterré ressort, ce qui est invisible ne porte rien. Sans sol dessous, il reste, et `notes` le dit |
+| `ground` (`sol`) | chaque objet descend, ou remonte, sur ce qui est dessous : le plus haut dessus qui ne dépasse pas son sommet, à l'aplomb de son milieu. Les objets choisis descendent du plus bas au plus haut : deux murs l'un sur l'autre le restent. Un toit au-dessus ne compte pas, un objet enterré ressort, ce qui est invisible ne porte rien. Sans sol dessous, il reste, et `notes` le dit |
 | `align x\|y\|z [low\|middle\|high, ou un nombre]` (`aligne`) | même milieu, même bord, ou cette place |
 | `spread [x\|y\|z]` (`repartis`) | le même écart entre les milieux ; le premier et le dernier restent. Sans lettre : le plus long côté |
 | `replace NOM` (`remplace`) | un modèle posé, une pièce posée ou un bloc devient cet autre, à la même place et au même angle, le pied à la même hauteur. Jeu reçu : une copie de cet objet, tournée pareil, prend la place |
@@ -47,7 +47,8 @@ Un groupe est mesuré par ses vrais blocs, modèles et pièces compris. Un bloc 
 | `--couleur rouge` | cette couleur exacte, en mot ou `#RRGGBB` |
 | `--zone`, `--class`, `--name`, `--tag`, `--setting`, `--uses`, `--near`, `--where`, `--depth` | comme dans `query` |
 
-- Elles s'ajoutent, et sont les mêmes dans `query`, `change` et les outils MCP. Dans `--where` : `nom:`, `pareils:`, `matiere:`, `couleur:`. `--name` prend un morceau de nom, `--nom` le nom entier.
+- Elles s'ajoutent, et sont les mêmes dans `query`, `change` et les outils MCP. Dans `--where` : `nom:`, `pareils:`, `matiere:`, `couleur:`. `--name` prend un morceau de nom, `--nom` le nom entier ; `--where 'nom:""'` les objets sans nom.
+- Dans un jeu reçu, un objet choisi à l'intérieur d'un autre objet choisi suit celui qui le tient : il n'est pas déplacé deux fois.
 - L'opération s'écrit alors **sans ID** : `move DX DY DZ`, `rotate DEGRÉS`, `set RÉGLAGE VALEUR`, `rename NOM`, `copy`, `repeat FOIS DX DY DZ`, `remove`, `into PARENT`.
 - `chosen` dit combien, sous quels noms, dans quels fichiers ; `changes` montre les vingt premiers. Au-delà, `select` n'en donne que vingt, et `select_total` les compte.
 - Un seul évènement, un seul `undo`. Le journal garde ce qui a été demandé : `move 3 0 0 --nom Souche`.
@@ -62,12 +63,14 @@ Un groupe s'écrit en une passe dans chaque sorte de fichier, puis le vrai lecte
 | --- | --- | --- |
 | `query --nom Souche`, 10 000 objets | 25 ms | 32 ms |
 | `change`, un objet sur 10 000 | 80 ms | 65 ms |
-| `change`, 5 000 objets sur 10 000 | 73 ms | 107 ms (suppression : 252 ms) |
+| `change`, 5 000 objets sur 10 000 | 73 ms | 93 à 104 ms (suppression : 110 ms) |
+| `change`, 20 000 objets sur 40 000 | | 440 à 550 ms (suppression : 390 ms) |
+| `studio build` juste après | | 8 ms, et 33 ms pour 40 000 objets |
 | 1 500 blocs d'une carte `.pieces` | 32 ms (avant : 6,3 s) | |
 | 1 500 éléments dans six écrans | 173 ms | |
 | 1 500 blocs d'une carte qui a vingt pistes | 25 ms | |
 
-Ce qui reste dans un jeu reçu : la place est refaite deux fois par `project.build`, à l'ouverture et après le changement, et relue, pour prouver que `studio build` ferait la même chose. C'est 40 % du travail, et c'est la preuve : elle reste.
+Dans un jeu reçu, chaque changement construit la place et la relit, pour prouver que `studio build` ferait la même chose. Cette preuve n'est payée qu'une fois : la place construite reste dans `build/garde/place`, avec l'empreinte du fichier d'origine, de `src/`, de `changes/` et des deux programmes. La commande suivante et `studio build` la prennent si tout cela est pareil au bit près ; abîmée, coupée ou d'un autre jeu, elle est refaite. Effacer `build/garde` ne change que le temps.
 
 ### La révision prise toute seule
 
@@ -94,12 +97,13 @@ build/studio risque games/Mine Monnaie.take                            # avant d
 | `retire JEU NOM…` | enlève un fichier que rien n'emploie ; refuse, et dit qui s'en sert, sinon |
 | `doublons JEU` | les fonctions écrites plusieurs fois, les plus coûteuses d'abord |
 | `risque JEU NOM` | chaque endroit qui en dépend, les scripts touchés de plus loin (`through`), les parties qui jouent ces fonctions (`shown_by`), et celles qu'aucune partie ne joue (`never_played`) |
-| `textes JEU ANCIEN NOUVEAU [dans=…] [mot=oui] [nom=oui]` | un texte que lit le joueur, ou un commentaire, dans les scripts, la fiche, les écrans, les dialogues et les parties. Sans NOUVEAU : où il est. `dans=` : `code`, `src`, `ui`, `dialogues`, `play`, `fiche` ou un fichier ; `mot=oui` : le mot entier |
+| `textes JEU ANCIEN NOUVEAU [dans=…] [mot=oui] [nom=oui] [avec=FICHIER:LIGNE]` | un texte que lit le joueur, ou un commentaire, dans les scripts, la fiche, les écrans, les dialogues et les parties ; dans un jeu reçu, aussi les textes des objets (`Text`, `PlaceholderText`, `ActionText`, `ObjectText`…), les `StringValue` et les attributs. Sans NOUVEAU : où il est. `dans=` : `code`, `src`, `ui`, `dialogues`, `play`, `fiche`, `place` ou un fichier ; `mot=oui` : le mot entier |
 | `ecris JEU FICHIER NOUVEAU --at R` | le nouveau texte d'un fichier lu à la révision R, réuni avec ce que les autres ont écrit depuis |
 
 Tout marche sur un jeu d'ici et sur un jeu reçu de Roblox, en Luau comme en Blood. `change JEU --do "renomme Or Argent"` fait la même chose, donc le serveur MCP aussi.
 
 - **Un nom, un mot de script, un texte : trois commandes.** `renomme` change le nom d'une chose partout où il la désigne, sauvegardes comprises. `studio code JEU rename` change un mot d'un script là où il veut dire la même chose. `textes` change des lettres entre guillemets ; « Acheté », écrit dans un réglage et attendu par huit lignes de parties, n'est un nom pour aucun des deux autres. Il refuse un texte qui est aussi le nom d'une chose et donne la commande `renomme` ; il laisse les mots du programme, et les montre dans `uncertain`.
+- **Un nom n'est pas un texte.** `WaitForChild("Lave")`, `["Lave"]`, `.Name == "Lave"`, une étiquette, le nom d'un attribut, un ordre de partie : `textes` n'y touche jamais, même avec `nom=oui`. Un mot seul dont rien ne dit s'il est lu (`{ part = "Lave" }`) reste, et `uncertain` le montre ; `avec=` le prend. Mesuré sur trois jeux reçus : 1 056 mots changés un par un, aucun nom pris pour un texte ; six parties attendaient un texte que l'outil avait laissé, et dit.
 - **Sûr ou dit.** Un mot change quand sa place dit ce qu'il est. Les autres sont dans `uncertain`, avec la raison ; `avec=FICHIER:LIGNE` en prend un. `notes` compte le même mot dans les scripts qui ne parlent jamais de cette chose.
 - Un nom qui désigne plusieurs choses est refusé (`WHICH`) avec la liste ; ajouter `genre=…`, ou écrire son chemin.
 - **Ce que les joueurs possèdent suit** : une ligne de `Before` dans `SauvegardeSettings` mène l'ancien nom au nouveau, et la fiche reçoit `avant ANCIEN NOM`. `studio game JEU` refait alors le même jeu.
@@ -344,6 +348,8 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - `choose_tests.blood` : neuf gestes de groupe, chacun un seul `undo` aux mêmes octets ; les noms ; la révision prise seule ; quatre programmes en même temps, sur la même couleur (un passe, trois sont prévenus) puis chacun sur son objet (rien de perdu) ; les mêmes choix dans un jeu reçu.
 - `mass_tests.blood` : dix-neuf gestes de groupe dans des pièces, un écran et des pistes, comparés au même fait objet par objet.
 - `arrange_tests.blood` : dix gestes au sol, alignés, répartis, remplacés, chacun un seul `undo` ; les mêmes dans un jeu reçu, que `studio build` construit.
+- `village_tests.blood` : un jeu reçu plein de noms en double, de modèles dans des modèles, de blocs sans nom, d'étiquettes et d'attributs : trente gestes de groupe, chacun annulé et refait, les fichiers comparés octet pour octet ; la place gardée, prise seulement quand elle est la bonne.
+- `readers_tests.blood` : 52 lignes de Luau qui disent chacune si « Lave » est un nom ou un texte : aucun nom pris, aucun texte oublié.
 - `phrase_tests.blood` : un texte changé dans trois sortes de fichiers, chacun avec ses guillemets ; le mot du programme et le nom de l'écran restent.
 - `choose.blood` : un groupe écrit d'un coup est le même texte qu'un objet après l'autre.
 - `words_tests.blood` : trois personnes dans un même script, chacune rend ses mots ; son propre travail ne refuse personne ; un écran gardé n’est cru que pour les mêmes octets.
