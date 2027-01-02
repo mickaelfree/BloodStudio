@@ -13,6 +13,21 @@ Sortie : 0 rien de trop lourd, 2 quelque chose l'est ou le jeu ne se lance pas, 
 
 Un budget est un mot et un nombre par ligne, `#` pour un commentaire : `ecran.cree 60`, `octets.descend 5000`, `place 3000000`. Un mot inconnu est refusé, avec la liste. Une partie non comptée fait échouer le budget.
 
+## Des milliers de blocs libres
+
+```
+studio poids blocs JEU|PLACE.rbxl [PARTIE]   lesquels ancrer, lesquels réunir, et le gain, joué
+    --vers SORTIE.rbxl                       écrit la place allégée ; celle d'origine ne change pas
+    --sans-jouer                             les nombres seulement ; --json pour un programme
+```
+
+Une ville reçue de 20 800 briques libres devient 964 blocs, et la même image. Avant, le simulateur n'a pas assez de mémoire pour la jouer ; après, la partie passe. `studio poids JEU`, `studio terrain lire PLACE` et `studio world recevoir JEU` disent les mêmes nombres quand il y en a beaucoup.
+
+- **À ancrer** : un bloc libre, droit, posé sur ce qui ne bouge pas, son milieu au-dessus de son appui. Restent libres, avec la raison : ce qui ne repose sur rien, ce qui penche, ce qu'une soudure, une contrainte ou une force tient, un personnage ou un véhicule, et ce qu'un script nomme, lui ou son dossier.
+- **À réunir** : des blocs du même dossier, du même nom, avec les mêmes propriétés, qui ont une face entière en commun. Jamais un bloc qui contient quelque chose.
+- **Le gain** est celui du simulateur, pas d'un téléphone. Une partie qui passait et ne passe plus empêche d'écrire la place.
+- Pas vu : un script qui parcourt toute la carte sans nommer personne ; un bloc posé sur le sol lisse, qui reste libre ; le dessin d'une matière, qui recommence une fois par bloc réuni.
+
 ## Comment c'est compté
 
 Les parties de `play/` sont jouées une fois, chacune avec deux compteurs :
@@ -49,6 +64,7 @@ Roblox dit que ces choses coûtent, et donne rarement un nombre. Lu le 1er janvi
 | `ecran.cree`, `ecran.touche` | 300 et 3 000 par seconde | compté ; un élément changé dix fois dans une image compte une fois |
 | `objet.cree` | 300 par seconde | compté |
 | `corps` | 150 blocs libres éveillés | compté ; des blocs soudés en font un |
+| `blocs.libres` | 1 000 blocs libres posés sans bouger | lu dans la place |
 | `vivant`, `table` | 300 objets et 1 200 cases de plus par minute | compté ; `table` ne voit que `table.insert`, et laisse une table qui a raccourci une fois |
 | `message.descend` | 50 par seconde vers un joueur | compté |
 | `octets.descend`, `octets.monte` | 20 000 par seconde | estimé : la règle du simulateur, Roblox ne donne pas la sienne |
