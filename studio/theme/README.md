@@ -17,6 +17,8 @@ build/studio map games/MonJeu              # la carte seule, dans le style du je
 | `arene` | pistes larges, néons | gradins, trophée |
 | `grimoire` | salles, tapis, murs de livres | tours, livre ouvert |
 
+`effect` dit ce que le mot a coûté ou rendu : blocs du décor et part de sol nu, avant et après, et si la note en perd des points.
+
 ## La palette du jeu
 
 Huit couleurs, chacune avec un sens, sur tous les écrans et les scripts des kits. Les formes, les lettres et la carte restent.
