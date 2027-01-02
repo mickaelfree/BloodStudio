@@ -15,11 +15,11 @@ Refait le 1er janvier 2027 au soir, sur la base `fe79f805` et les corrections de
 | Lot 3 · création (223 à 253) | 47 | 15 | 3 | 1 | 0 | 66 |
 | Lot 4 · compatibilité Roblox (254 à 261) | 16 | 4 | 3 | 2 | 0 | 25 |
 | Lot 5 · mesures des joueurs (262 à 269) | 15 | 4 | 2 | 2 | 0 | 23 |
-| Lot 6 · usine à jeux (270 à 278) | 9 | 9 | 0 | 0 | 6 | 24 |
+| Lot 6 · usine à jeux (270 à 278) | 13 | 10 | 0 | 0 | 1 | 24 |
 | Chapitre 7 · preuves (279 à 312) | 3 | 3 | 0 | 0 | 0 | 6 |
 | Chapitre 8 · barème (313 à 340) | 6 | 3 | 2 | 0 | 0 | 11 |
 | Dépôts, mode opératoire, annexes (179 à 186, 341 à 730) | 13 | 18 | 1 | 1 | 3 | 36 |
-| **Total** | **234** | **126** | **22** | **11** | **19** | **412** |
+| **Total** | **238** | **127** | **22** | **11** | **14** | **412** |
 | Ce matin | 187 | 147 | 54 | 11 | 13 | 412 |
 
 **À retenir.**
@@ -34,6 +34,7 @@ Corrigé ici, avec une épreuve vue en échec d'abord :
 - la visite de `note` revient vendre : un jeu à sac sain passe de 75 à 87, et sa sauvegarde est essayée (C46) ;
 - une place XML qui commence par `<?xml …?>` ou un commentaire est lue, et la garde (E06) ;
 - `inset` après `bevel` dit quel mot prend la seule face plate ; une recette du dépôt ne se construisait plus (D10 à D15, D61) ;
+- `pret` ne dit plus « 0 scripts, 0 cartes, 0 écrans » à un jeu reçu de Roblox (C24) ;
 - l'épreuve gardée `make-sans-ffmpeg` était rouge, et la révision de rbx-dom dans `NOTICE.md` n'existait pas.
 
 ## Les quinze manques qui pèsent le plus
@@ -54,7 +55,7 @@ Du plus lourd au moins lourd pour faire un jeu de bout en bout. `T` est un dossi
 | 10 | De la scène à la partie, un objet perd son identifiant | `build/studio replay $T/a Recolte --object oufjr2qy2 --no-image` (ligne B12) | `studio/replay` `studio/ops` | l'histoire du rocher choisi en édition, et l'inverse depuis un problème vu en partie | libre |
 | 11 | La preuve du robot fait 127 lignes et ne se réduit pas | ligne C44 | `studio/robot` `studio/replay` | `--reduce` accepte une preuve du robot et en garde moins de vingt lignes, même défaut | libre |
 | 12 | Une ressource qui s'épuise avant le prix de l'outil : impasse non vue | `cp -r docs/epreuve/relecture/lot-0/impasse-trois-recoltes $T/t; build/studio robot $T/t` | `studio/robot` | « bloque » : 15 Coins au plus, l'outil en coûte 75 | libre |
-| 13 | Un jeu reçu de Roblox n'a ni variantes, ni outils de pose, et `pret` lui compte 0 script | lignes C23, C24 et E59 | `studio/ways` `studio/plugin` `studio/pret` | trois variantes ou un refus qui dit la suite ; 47 scripts comptés | libre |
+| 13 | Un jeu reçu de Roblox n'a ni variantes, ni outils de pose, et le refus ne dit pas quoi faire | lignes C23 et E59 | `studio/ways` `studio/plugin` | trois variantes, et l'outil de végétation posé ; ou un refus qui nomme la suite | libre |
 | 14 | Import, plan, variante ou `ways` coupés net ne se reprennent pas : « n'est pas vide » | lignes G10 et G11 | `studio/forge` `studio/plan` `studio/variant` `studio/ways` | la même commande relancée finit le travail, ou dit que c'est un reste coupé et comment l'effacer | libre |
 | 15 | `balance --compare` rate deux jeux du dépôt sur quatre : « aucun bouton Menu » (CampDesMines), « sommes DIFFÉRENTES » (ArenaQuest) | ligne F41 | `studio/balance` | code 0 sur les quatre fiches, seul et à quatre ensemble | `task/balance-stable` pour une part |
 
@@ -125,7 +126,6 @@ Revérifié ce soir. Ce qui n'est plus vrai a été retiré de la liste.
 | `swarm/tasks/vrai-roblox.task:11` | le simulateur partage les attributs d'un client avec le serveur | plus maintenant (ligne B59) |
 | `docs/MISSION.md:277` | sept agents au plus | levé par le propriétaire, selon `swarm/README.md` |
 | `studio change` et `replay` | deux révisions différentes pour le même jeu | elles ne se comparent pas (ligne B47) |
-| `pret` sur un jeu reçu | « 0 scripts, 0 cartes, 0 écrans » | 47 scripts (ligne C24) |
 
 ## Ce qui n'a pas été essayé
 
@@ -134,7 +134,7 @@ Revérifié ce soir. Ce qui n'est plus vrai a été retiré de la liste.
 - Les suites entières (`make check`, `make smoke`, `make test`, `proof --all`, `proof faults`) : `grand-essai`. Ici : les épreuves de `judge`, `project`, `rbxlx`, `sculta`, `stats`, et les parties de `proof` nommées dans les lignes.
 - Un vrai client OpenCode ou Inspector ; seul le protocole l'a été.
 - 100 projets dans l'usine, et les jeux piégés de `tests/pieges`, que cet audit n'a pas lus.
-- Les images et les films de ce soir : leur présence et leur taille ont été vérifiées ; ils n'ont pas été regardés un par un.
+- Les images et les films de ce soir : six images ont été regardées (A09, A20, C07, C15, D18, D34) ; pour les autres, seules la présence et la taille ont été vérifiées.
 - Les décisions du registre des 55 dépôts : comptées et leurs révisions vérifiées, pas rejugées.
 - Les durées : quatre cœurs, charge de 2 à 44. Aucune n'est une mesure.
 
@@ -219,7 +219,7 @@ Revérifié ce soir. Ce qui n'est plus vrai a été retiré de la liste.
 | C21 | 65 | y trouver un défaut en partie | Partielle | H0 | `build/studio game docs/epreuve/fiches/VergerLunaire.fiche $T/j; build/studio import $T/j/build/VergerLunaire.rbxl $T/i; f=$(ls $T/i/src/StarterPlayer/StarterPlayerScripts/Zones*.client.luau); cp -r $T/i $T/sain; grep -n 'CanCollide\|CanQuery' $f; sed -i '/CanCollide = false/s/false/true/' $f; diff $T/sain/src $T/i/src -r; build/studio robot $T/i --preuves $T/p; ls $T/p; P=$(ls $T/p/*.play \| head -1); build/studio robot $T/i --partie $P; build/studio robot $T/sain --partie $P` | le mur fermé est trouvé, avec sa partie, mais rangé « à regarder » quand la machine est occupée : le robot n'a plus le temps de le refaire ; code 0 |  |
 | C22 | 65 | correction réversible et revérifiée | Partielle | H0 | `comme C21` | « Le défaut est toujours là », puis « n'est plus là » sur la copie saine ; la correction n'est pas proposée |  |
 | C23 | 65 | proposer trois variantes d’un projet existant, mesurer les compromis | Échec reproduit | H0 | `comme C20` | `ways` sur un jeu reçu : « ne se lit pas : Is a directory » ; `stats --try` : « n'a pas de studio.fiche », code 2 : trois variantes n'existent que pour une fiche |  |
-| C24 | 65 | dire ce qui reste à valider chez Roblox | Vérifiée | H0 | `comme C20` | treize étapes, chacune avec sa commande ; mais « 0 scripts, 0 cartes » pour un jeu reçu qui a 47 scripts ; code 2 voulu | Partielle |
+| C24 | 65 | dire ce qui reste à valider chez Roblox | Vérifiée | H0 | `comme C20` | treize étapes, chacune avec sa commande ; « comme jeu reçu de Roblox » au lieu de « 0 scripts » (corrigé ici) ; code 2 voulu : il reste des étapes | Partielle |
 | B15 | 67 | Inventaire : branche, SHA, modifications, instructions | Partielle | H0 | `build/studio state games/CoinRush` | branche et révision du contenu ; ni SHA Git ni fichiers modifiés ; code 0 |  |
 | B16 | 70 | Rejouer MineRush et retester ses défauts | Vérifiée | H0 | `cp -r swarm/essais/MineRush $T/mr; build/studio play $T/mr; build/studio note $T/mr` | toutes les parties ok, et les défauts de la carte dits ; code 0 |  |
 | B17 | 71 | Témoin accessible et jumeau inaccessible : le studio les sépare | Partielle | H0 | `cp -r docs/epreuve/relecture/lot-0/minerai-par-ascenseur $T/m; build/studio robot $T/m` | un minerai en haut d'un ascenseur est toujours accusé « grave · partie-impossible » ; code 0 |  |
@@ -536,17 +536,17 @@ Revérifié ce soir. Ce qui n'est plus vrai a été retiré de la liste.
 
 | Id | Ligne | Demande | Statut | Cible | Commande | Réponse | Ce matin |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| F24 | 271 | Usine : cinq fiches et une cassée, budget CPU, mémoire, temps, index JSON et HTML | Non testée | H0 | `build/studio plan usine $T/u docs/epreuve/depart-mure/Mini.fiche tests/game/ArenaQuest.fiche $T/Casse.fiche --coeurs 2 --memoire 3000 ; lire index.json, index.html et mesures.json` | rejouée en ce moment sur une machine calme | Vérifiée |
-| F25 | 271 | Coupure SIGKILL au milieu du troisième jeu, deux premiers intacts, reprise sans doublon | Non testée | H0 | `build/studio plan usine $T/u docs/epreuve/depart-mure/Mini.fiche docs/epreuve/depart-mure/Verger.fiche --coeurs 1 ; tuée net après 40 s ; la même commande` | rejouée en ce moment sur une machine calme | Vérifiée |
+| F24 | 271 | Usine : cinq fiches et une cassée, budget CPU, mémoire, temps, index JSON et HTML | Vérifiée | H0 | `build/studio plan usine $T/u docs/epreuve/depart-mure/Mini.fiche tests/game/ArenaQuest.fiche $T/Casse.fiche --coeurs 2 --memoire 3000 ; lire index.json, index.html et mesures.json` | deux jeux faits (86 et 89), la fiche cassée « rate » avec sa raison ; 165 s, 750 Mo au plus, deux programmes ensemble ; code 2 voulu |  |
+| F25 | 271 | Coupure SIGKILL au milieu du troisième jeu, deux premiers intacts, reprise sans doublon | Vérifiée | H0 | `build/studio plan usine $T/u docs/epreuve/depart-mure/Mini.fiche docs/epreuve/depart-mure/Verger.fiche --coeurs 1 ; tuée net après 40 s ; la même commande` | tuée net après 40 s ; la même commande finit les deux jeux (86 et 87) et ne refait pas le premier ; code 0 |  |
 | F26 | 271 | Une défaillance n'arrête pas les autres | Vérifiée | H0 | `comme F24` | la fiche cassée est « rate » avec ses deux erreurs, les autres continuent |  |
-| F27 | 271 | Trois profils de joueur sur chaque jeu de l'usine | Non testée | H0 | `build/studio plan usine $T/u tests/game/ArenaQuest.fiche tests/game/CandyFactory.fiche puis lire index.json` | rejouée en ce moment sur une machine calme | Échec reproduit |
-| F28 | 271 | L'index dit ce qui n'est pas mesuré | Non testée | H0 | `grep -c "pas mesur" $T/u/index.html ; build/usine/note.json du même jeu` | rejouée en ce moment sur une machine calme | Échec reproduit |
+| F27 | 271 | Trois profils de joueur sur chaque jeu de l'usine | Vérifiée | H0 | `comme F24` | débutant, régulier, optimisateur pour le simulateur et pour le combat. Fermé | Échec reproduit |
+| F28 | 271 | L'index dit ce qui n'est pas mesuré | Vérifiée | H0 | `build/studio plan usine $T/u docs/epreuve/fiches/GouffreAmbre.fiche --coeurs 3 ; lire index.html et index.json` | GouffreAmbre : « 12 points pas mesurés : la note peut monter, le jeu n'a pas perdu ces points », et les deux raisons dans index.json. Fermé | Échec reproduit |
 | F47 | 271-278, 314-316 | Tokens, appels, sessions neuves, 20 000 tokens, zéro ligne | Non testée | — | — | à `mesure-mission` |  |
 | F29 | 272 | Cinq demandes fixes, une par genre | Vérifiée | H0 | `head -3 studio/plan/essai/?-*.txt; for f in studio/plan/essai/?-*.txt; do n=$(basename $f .txt); build/studio plan idee $f; done` | les cinq textes donnent leur genre et une fiche ; code 0 |  |
 | F30 | 272 | Bataille navale en transfert | Partielle | H0 | `build/studio variant games/Mine tests/variant/BatailleNavale.fiche $T/n` | la variante navale se fait et se joue (voir G12) ; l'épreuve avec une petite IA reste à `mesure-mission` | Non testée |
 | F31 | 272 | Demande inconnue : facteur à vélo qui livre des lettres | Partielle | H0 | `echo "Un facteur à vélo livre des lettres dans un village. Les chiens lui courent après. La nuit, son vélo s'abîme et il le répare." > $T/i; build/studio plan idee $T/i; build/studio plan $T/i $T/p; cat $T/p/fiches/*; ls -R $T/p \| head -30` | genre « gestes », et ce qui manque est dit avec la ligne à écrire ; part tenue 7 sur 100 : ni vélo, ni lettres, ni chiens ; code 0 |  |
 | F32 | 272 | Genre inconnu dans une fiche | Vérifiée | H0 | `printf 'nom X\ngenre puzzle\nmonnaie Or depart 0\n' > $T/x.fiche; build/studio game $T/x.fiche $T/x` | deux fautes avec ligne, choix et exemple, code 2 |  |
-| F33 | 273 | Une seule commande : projet, scripts, scènes, parties, place, rapport, captures, icône, vidéo | Non testée | H0 et H1 rendu CPU | `build/studio plan usine $T/u docs/epreuve/depart-mure/Verger.fiche --coeurs 2 --films` | rejouée en ce moment sur une machine calme | Partielle |
+| F33 | 273 | Une seule commande : projet, scripts, scènes, parties, place, rapport, captures, icône, vidéo | Partielle | H0 et H1 rendu CPU | `build/studio plan usine $T/u docs/epreuve/depart-mure/Verger.fiche --coeurs 2 --films` | 192 s, code 0 : place, page, icône, cinq images, film ; la fiche est donnée, pas produite |  |
 | F34 | 273 | Ce qui manque de validation réelle est gardé à part | Partielle | H0 | `build/studio game docs/epreuve/depart-mure/Verger.fiche $T/j; build/studio note $T/j --json; build/studio note --help \| head -30` | note 87, et « à regarder » : sons, vrai téléphone, plaisir ; l'index de l'usine ne le reprend pas ; code 0 |  |
 | F35 | 274 | Trois directions et trois boucles distinctes depuis une fiche | Vérifiée | H0 | `build/studio ways docs/epreuve/depart-mure/Verger.fiche $T/w; ls $T/w; build/studio ways take $T/w/combat-arene; build/studio game docs/epreuve/depart-mure/Verger.fiche $T/j; build/studio ways take $T/w/obby-grimoire obby $T/j;  build/studio robot $T/w/combat-arene` | trois directions, une page ; code 0 |  |
 | F36 | 274 | Direction combat sans défaut grave | Vérifiée | H0 | `comme F35` | direction combat : 86 sur 100, robot 0 grave ; code 0. Fermé | Partielle |
