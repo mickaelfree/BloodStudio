@@ -16,3 +16,7 @@ Une faute, c'est : plus de 5 s ; un arrêt brutal ; un code autre que 0, 1 ou 2 
 Les bibliothèques ont déjà leurs propres essais, bien plus nombreux : `media`, `mesh`, `audio`, `rbxl`, `rbxlx`, `pixel`, `pack`. Ici, c'est la commande entière.
 
 Un lecteur de plus : une ligne dans `readers` (`main.blood`), et son fichier sain dans `samples.blood`.
+
+## Un gros jeu reçu
+
+`studio abime place 20000 FICHIER.rbxl` fabrique une place de 20 000 objets comme les gens en envoient : vieilles classes, unions, maillages, scripts de 200 000 octets dont certains désactivés, noms vides, en double, avec `/`, `"`, emoji ou 300 signes. `received_tests.blood` la reçoit, change un objet de chaque nom et relit la place construite : un seul a changé, le bon, et `undo` rend les mêmes octets.
