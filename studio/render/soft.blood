@@ -28,10 +28,12 @@ priv const BAND: u64 = 4
 priv const WHOLE: u64 = 40
 
 /// One size of a picture. Bytes and packed colours are in `ink`, one number per
-/// point and sample; floats are in `num`, one or four per point.
-pub struct Plate { w: u64, h: u64, d: u64, per: u64, shift: u64, ink: Vec<Vec<u32>>, num: Vec<Vec<f32>> }
+/// point and sample; floats are in `num`, one or four per point. An empty band
+/// was never drawn into: it stands for zeros and takes no memory. With `cells`,
+/// the floats of a band are folded: see soft_fold.blood.
+pub struct Plate { w: u64, h: u64, d: u64, per: u64, shift: u64, ink: Vec<Vec<u32>>, num: Vec<Vec<f32>>, cells: Vec<Vec<u32>> }
 
-/// `kind` and `flags` are those of gl.c.
+/// `kind` and `flags` are those of gl.c, and FOLDED.
 pub struct Pic { kind: i32, flags: i32, levels: Vec<Plate> }
 
 priv struct Heap { floats: Vec<f32>, order: Vec<u32> }
@@ -86,7 +88,7 @@ pub struct Facet { x: [f32; 3], y: [f32; 3], z: [f32; 3], w: [f32; 3], row: u32,
 pub struct Share { order: u64, from: u64, to: u64, start: u64, end: u64, facets: Vec<Facet>, heads: Vec<u32>, items: Vec<u32> }
 
 /// One band of the place drawn into, held by one worker.
-pub struct Strip { band: u64, ink: Vec<u32>, num: Vec<f32>, deep: Vec<f32>,
+pub struct Strip { band: u64, ink: Vec<u32>, num: Vec<f32>, deep: Vec<f32>, cells: Vec<u32>, calm: Vec<Calm>, spare: Vec<f32>,
     // For solid surfaces, the triangle each sample shows, its place in `laid`
     // plus one: colours are only worked out once nothing can hide them.
     who: Vec<u32>, laid: Vec<Laid>, faces: Vec<Face> }
@@ -107,7 +109,7 @@ pub struct Store {
     // Light of each byte.
     light: Vec<f32>,
     // The place drawn into.
-    w: u64, h: u64, kind: i32, per: u64, deep: bool,
+    w: u64, h: u64, kind: i32, per: u64, deep: bool, folded: bool,
     // Never eight points at once: soft_eight.blood must change nothing.
     single: bool,
 }
@@ -117,6 +119,10 @@ pub struct Soft {
     free: Vec<i32>, heap_free: Vec<i32>, aims: Vec<Aim>, tools: Vec<Tool>, forms: Vec<(i32, i32)>,
     tool: i32, state: i32, tex: [i32; 11], aim: i32, at: [i32; 4], cut: [i32; 4],
     shade: Vec<u8>,
+    // Whole bands to work on, for a folded picture.
+    spare: Vec<Vec<f32>>,
+    // The last picture read, to write the next one in.
+    seen: Vec<u8>,
 }
 
 /// Who does the work of the bands.
@@ -149,9 +155,9 @@ pub fn Soft.new() -> Soft {
         shade.push(((if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 }) * 255.0 + 0.5).to_u8())
     }
     Soft {
-        store: Store { pics: [], heaps: [], scene: Scene.of(Vec.filled<f32>(FRAME_FLOATS, 0.0)), orders: [], shares: [], light, w: 0, h: 0, kind: 0, per: 1, deep: false, single: false },
+        store: Store { pics: [], heaps: [], scene: Scene.of(Vec.filled<f32>(FRAME_FLOATS, 0.0)), orders: [], shares: [], light, w: 0, h: 0, kind: 0, per: 1, deep: false, folded: false, single: false },
         free: [], heap_free: [], aims: [], tools: [], forms: [],
-        tool: 0, state: 0, tex: [0i32; 11], aim: 0, at: [0i32; 4], cut: [0i32; 4], shade,
+        tool: 0, state: 0, tex: [0i32; 11], aim: 0, at: [0i32; 4], cut: [0i32; 4], shade, spare: [], seen: [],
     }
 }
 
@@ -172,19 +178,81 @@ pub fn Soft.keep(mut s: Soft, id: i32, move p: Pic) -> i32 {
     s.store.pics.len().to_i32()
 }
 
-/// An empty place to draw into, in bands.
+/// An empty place to draw into, in bands. Each takes its memory when it is drawn into.
 priv fn blank(kind: i32, w: i32, h: i32, per: i32) -> Plate {
-    let p = Plate { w: w.to_u64(), h: h.to_u64(), d: 1, per: per.to_u64(), shift: BAND, ink: [], num: [] }
-    let rows: u64 = 1u64 << BAND
-    for b in 0..(p.h + rows - 1) >> BAND {
-        let n = std.num.min(rows, p.h - (b << BAND)) * p.w * p.per
-        match kind {
-            2 => p.num.push(Vec.filled<f32>(n * 4, 0.0)),
-            3 | 5 => p.num.push(Vec.filled<f32>(n, 0.0)),
-            _ => p.ink.push(Vec.filled<u32>(n, 0)),
+    let p = Plate { w: w.to_u64(), h: h.to_u64(), d: 1, per: per.to_u64(), shift: BAND, ink: [], num: [], cells: [] }
+    for _ in 0..(p.h + (1u64 << BAND) - 1) >> BAND { if kind is 2 | 3 | 5 { p.num.push([]) } else { p.ink.push([]) } }
+    p
+}
+
+// Numbers of one band: points, samples, and four floats for a point of kind 2.
+priv fn room_of(kind: i32, w: u64, h: u64, per: u64, band: u64) -> u64 { std.num.min(1u64 << BAND, h - (band << BAND)) * w * per * if kind == 2 { 4 } else { 1 } }
+
+// Was a band of this picture never drawn into?
+priv fn Soft.lacks(s: Soft, id: i32) -> bool {
+    let .Some(p) = s.store.pics[(id - 1).to_u64()] else { return false }
+    let l: Plate = p.levels[0]
+    if l.shift != BAND { return false }
+    for b in l.ink { if b.is_empty() { return true } }
+    for b in l.num { if b.is_empty() { return true } }
+    false
+}
+
+/// Zeros where nothing was drawn yet, for a picture about to be read.
+priv fn Soft.ready(mut s: Soft, id: i32) {
+    let i = (id - 1).to_u64()
+    let .Some(p) = std.mem.replace(mut s.store.pics[i], .None) else { return }
+    let (w, h, per) = (p.levels[0].w, p.levels[0].h, p.levels[0].per)
+    for b in 0..p.levels[0].ink.len() { if p.levels[0].ink[b].is_empty() { p.levels[0].ink[b] = Vec.filled<u32>(room_of(p.kind, w, h, per, b), 0) } }
+    for b in 0..p.levels[0].num.len() {
+        if !p.levels[0].num[b].is_empty() { continue }
+        if p.flags & FOLDED != 0 {
+            let (cells, kept) = folded_zeros(w / CELL)
+            p.levels[0].cells[b] = move cells
+            p.levels[0].num[b] = move kept
+        } else { p.levels[0].num[b] = Vec.filled<f32>(room_of(p.kind, w, h, per, b), 0.0) }
+    }
+    s.store.pics[i] = .Some(move p)
+}
+
+/// The units that an order reads, a bit each. What other orders left in the hands is not asked.
+priv fn units_of(what: u32, scene: Scene) -> u32 {
+    match what {
+        // The blurs of the shadows read only what the orders before them drew.
+        DO_CLEAR | DO_CAST | DO_ACROSS | DO_DOWN => 0,
+        // Unit 6: the shadows of the sun. Unit 9: what glass bends.
+        DO_PART | DO_SOIL | DO_WATER => if scene.shadows && scene.maps { 0x7ff } else { 0x7bf },
+        DO_PART_QUICK | DO_SOIL_QUICK | DO_WATER_QUICK => if scene.shadows && scene.maps { 0x5ff } else { 0x5bf },
+        _ => 0x1f,
+    }
+}
+
+// Before the orders that wait are done.
+priv fn Soft.ready_all(mut s: Soft, color: i32, depth: i32) {
+    // Most orders read the same pictures as the one before.
+    let seen: [i32; 11] = [0; 11]
+    for i in 0u64..s.store.orders.len() {
+        let units = units_of(s.store.orders[i].what, s.store.scene)
+        for k in 0u64..11 {
+            let id = s.store.orders[i].tex[k]
+            if units >> k.to_u32() & 1 == 0 || id <= 0 || id == seen[k] { continue }
+            seen[k] = id
+            if id != color && id != depth && s.lacks(id) { s.ready(id) }
         }
     }
-    p
+}
+
+/// Give back the memory of a picture that will be drawn again before it is read.
+pub fn Soft.rest(mut s: Soft, id: i32) needs { Crew } {
+    if id <= 0 { return }
+    s.flush()
+    s.spare = []
+    s.seen = []
+    if std.mem.replace(mut s.store.pics[(id - 1).to_u64()], .None) is .Some(p) {
+        for b in 0..p.levels[0].ink.len() { p.levels[0].ink[b] = [] }
+        for b in 0..p.levels[0].num.len() { p.levels[0].num[b] = [] }
+        s.store.pics[(id - 1).to_u64()] = .Some(move p)
+    }
 }
 
 priv fn inked(kind: i32, bytes: [u8], from: u64, count: u64) -> Vec<u32> {
@@ -202,7 +270,7 @@ priv fn inked(kind: i32, bytes: [u8], from: u64, count: u64) -> Vec<u32> {
 }
 
 priv fn given(kind: i32, w: u64, h: u64, d: u64, bytes: [u8], sides: u64) -> Plate {
-    let p = Plate { w, h, d, per: 1, shift: WHOLE, ink: [], num: [] }
+    let p = Plate { w, h, d, per: 1, shift: WHOLE, ink: [], num: [], cells: [] }
     let size = bytes.len() / sides
     for i in 0..sides { p.ink.push(inked(kind, bytes, i * size, w * h * d)) }
     p
@@ -212,7 +280,7 @@ priv fn given(kind: i32, w: u64, h: u64, d: u64, bytes: [u8], sides: u64) -> Pla
 /// bytes are colours.
 pub fn Soft.half(s: Soft, p: Plate, colors: bool) -> Plate {
     let (w, h) = (std.num.max(p.w / 2, 1), std.num.max(p.h / 2, 1))
-    let out = Plate { w, h, d: 1, per: 1, shift: WHOLE, ink: [], num: [] }
+    let out = Plate { w, h, d: 1, per: 1, shift: WHOLE, ink: [], num: [], cells: [] }
     for side in p.ink {
         let made = Vec.with_capacity<u32>(w * h)
         for y in 0..h {
@@ -248,7 +316,11 @@ pub fn Soft.half(s: Soft, p: Plate, colors: bool) -> Plate {
 pub fn Soft.texture(mut s: Soft, id: i32, form: i32, kind: i32, w: i32, h: i32, d: i32, bytes: [u8], flags: i32) -> i32 needs { Crew } {
     if id != 0 { s.flush() }
     let p = Pic { kind, flags, levels: [] }
-    if bytes.is_empty() { p.levels.push(blank(kind, w, h, 1)) } else { p.levels.push(given(kind, w.to_u64(), h.to_u64(), d.to_u64(), bytes, if form == 1 { 6 } else { 1 })) }
+    if bytes.is_empty() {
+        let l = blank(kind, w, h, 1)
+        if flags & FOLDED != 0 { for _ in 0..l.num.len() { l.cells.push([]) } }
+        p.levels.push(move l)
+    } else { p.levels.push(given(kind, w.to_u64(), h.to_u64(), d.to_u64(), bytes, if form == 1 { 6 } else { 1 })) }
     if flags & COPIES != 0 && !bytes.is_empty() {
         while true {
             let n = p.levels.len() - 1
@@ -428,13 +500,18 @@ pub fn Soft.copy_to(mut s: Soft, source: i32, target: i32, what: i32, w: i32, h:
 
 /// RGBA bytes, first row at the bottom. Zero outside the picture.
 pub fn Soft.read(mut s: Soft, target: i32, w: i32, h: i32) -> Vec<u8> needs { Crew } {
-    let out = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0)
+    let size = w.to_u64() * h.to_u64() * 4
     s.flush()
-    let .Some(p) = s.store.pics[(s.aims[(target - 1).to_u64()].color - 1).to_u64()] else { return out }
-    let plate = p.levels[0]
+    let .Some(p) = s.store.pics[(s.aims[(target - 1).to_u64()].color - 1).to_u64()] else { return Vec.filled<u8>(size, 0) }
+    let plate: Plate = p.levels[0]
     let wide = std.num.min(w.to_u64(), plate.w)
+    let out = std.mem.replace(mut s.seen, [])
+    // Zeros are only needed where the picture has nothing to give.
+    let holes = plate.ink.any({ b => b.is_empty() })
+    if out.len() != size || wide < w.to_u64() || plate.h < h.to_u64() || holes { out = Vec.filled<u8>(size, 0) }
     for y in 0..std.num.min(h.to_u64(), plate.h) {
         let row: [u32] = plate.ink[y >> plate.shift]
+        if row.is_empty() { continue }
         let (from, to) = ((y & ((1u64 << plate.shift) - 1)) * plate.w, y * w.to_u64() * 4)
         let line = out.slice_mut(to, to + wide * 4)
         let x: u64 = 0
@@ -465,6 +542,8 @@ pub fn Soft.flush(mut s: Soft) needs { Crew } {
     let aim = s.aims[(s.aim - 1).to_u64()]
     let size = if aim.color != 0 { aim.color } else { aim.depth }
     if size == 0 { s.store.orders.clear(); return }
+    s.ready_all(aim.color, aim.depth)
+    let cells: Vec<Vec<u32>> = []
     let taken = Vec.new<(Vec<Vec<u32>>, Vec<Vec<f32>>)>()
     for id in [aim.color, aim.depth] {
         let lent: (Vec<Vec<u32>>, Vec<Vec<f32>>) = ([], [])
@@ -476,6 +555,8 @@ pub fn Soft.flush(mut s: Soft) needs { Crew } {
                     s.store.h = p.levels[0].h
                     s.store.per = p.levels[0].per
                     s.store.kind = if aim.color != 0 { p.kind } else { -1 }
+                    s.store.folded = p.flags & FOLDED != 0
+                    cells = std.mem.replace(mut p.levels[0].cells, [])
                 }
                 lent = (std.mem.replace(mut p.levels[0].ink, []), std.mem.replace(mut p.levels[0].num, []))
                 s.store.pics[i] = .Some(move p)
@@ -518,13 +599,32 @@ pub fn Soft.flush(mut s: Soft) needs { Crew } {
             strips.push(Strip { band: b,
                 ink: if b < taken[0].0.len() { std.mem.replace(mut taken[0].0[b], []) } else { [] },
                 num: if b < taken[0].1.len() { std.mem.replace(mut taken[0].1[b], []) } else { [] },
-                deep: if b < taken[1].1.len() { std.mem.replace(mut taken[1].1[b], []) } else { [] }, who: [], laid: [], faces: [] })
+                deep: if b < taken[1].1.len() { std.mem.replace(mut taken[1].1[b], []) } else { [] },
+                cells: if b < cells.len() { std.mem.replace(mut cells[b], []) } else { [] }, calm: [], spare: [], who: [], laid: [], faces: [] })
         }
-        Crew.paint(s.store, mut strips)
+        // Folded bands go by sixteen, and work in the same memory each time.
+        if s.store.folded {
+            let done = Vec.with_capacity<Strip>(strips.len())
+            let wave = Vec.new<Strip>()
+            let left = strips.len()
+            for strip in move strips {
+                left -= 1
+                if !s.spare.is_empty() { strip.spare = std.mem.replace(mut s.spare[s.spare.len() - 1], []); s.spare.truncate(s.spare.len() - 1) }
+                wave.push(move strip)
+                if wave.len() < 16 && left > 0 { continue }
+                Crew.paint(s.store, mut wave)
+                for made in move std.mem.replace(mut wave, []) {
+                    if !made.spare.is_empty() && s.spare.len() < 16 { s.spare.push(std.mem.replace(mut made.spare, [])) }
+                    done.push(move made)
+                }
+            }
+            strips = move done
+        } else { Crew.paint(s.store, mut strips) }
         for strip in mut strips {
             if strip.band < taken[0].0.len() { taken[0].0[strip.band] = std.mem.replace(mut strip.ink, []) }
             if strip.band < taken[0].1.len() { taken[0].1[strip.band] = std.mem.replace(mut strip.num, []) }
             if strip.band < taken[1].1.len() { taken[1].1[strip.band] = std.mem.replace(mut strip.deep, []) }
+            if strip.band < cells.len() { cells[strip.band] = std.mem.replace(mut strip.cells, []) }
         }
     }
     let k: u64 = 0
@@ -534,6 +634,7 @@ pub fn Soft.flush(mut s: Soft) needs { Crew } {
             if std.mem.replace(mut s.store.pics[i], .None) is .Some(p) {
                 p.levels[0].ink = std.mem.replace(mut taken[k].0, [])
                 p.levels[0].num = std.mem.replace(mut taken[k].1, [])
+                if id == size { p.levels[0].cells = std.mem.replace(mut cells, []) }
                 s.store.pics[i] = .Some(move p)
             }
         }
@@ -679,6 +780,22 @@ pub struct Spot { b: V3, dx: V3, dy: V3, px: i32, py: i32 }
 
 /// All the orders, for one band.
 pub fn Store.strip(s: Store, mut strip: Strip) {
+    if !s.folded {
+        s.opens(mut strip)
+        s.fill_band(mut strip)
+        return
+    }
+    let (low, high) = s.drawn((strip.band << BAND).to_i32(), ((strip.band + 1) << BAND).to_i32())
+    if low >= high { return }
+    let (from, to) = (low / CELL, (high + CELL - 1) / CELL)
+    let before: Vec<f32> = s.spread(mut strip, from, to)
+    s.fill_band(mut strip)
+    let (cells, kept) = fold(mut strip.num, s.w, strip.cells, before, from, to, strip.calm)
+    strip.cells = move cells
+    strip.spare = std.mem.replace(mut strip.num, move kept)
+}
+
+priv fn Store.fill_band(s: Store, mut strip: Strip) {
     let (y0, y1) = ((strip.band << BAND).to_i32(), std.num.min((strip.band + 1) << BAND, s.h).to_i32())
     for i in 0u64..s.shares.len() {
         let share = s.shares.get_view(i) ?? continue
@@ -698,6 +815,49 @@ pub fn Store.strip(s: Store, mut strip: Strip) {
         }
     }
     s.settle(mut strip)
+}
+
+// The columns where something may be drawn in these rows, from the first to after the last.
+@inline(never)
+priv fn Store.drawn(s: Store, y0: i32, y1: i32) -> (u64, u64) {
+    let (low, high) = (s.w, 0u64)
+    for o in s.orders {
+        if o.y0 >= y1 || o.y1 <= y0 { continue }
+        low = std.num.min(low, std.num.max(o.x0, 0).to_u64())
+        high = std.num.max(high, std.num.min(std.num.max(o.x1, 0).to_u64(), s.w))
+    }
+    (low, high)
+}
+
+// The columns that a blur writes again on every row of this band.
+@inline(never)
+priv fn Store.covered(s: Store, band: u64) -> (u64, u64) {
+    let (y0, y1) = ((band << BAND).to_i32(), ((band + 1) << BAND).to_i32())
+    for o in s.orders { if o.what == DO_DOWN && o.y0 <= y0 && o.y1 >= y1 { return (std.num.max(o.x0, 0).to_u64(), std.num.min(std.num.max(o.x1, 0).to_u64(), s.w)) } }
+    (0, 0)
+}
+
+// The memory of the band, by the worker that draws it.
+@inline(never)
+priv fn Store.opens(s: Store, mut strip: Strip) {
+    let n = room_of(s.kind, s.w, s.h, s.per, strip.band)
+    if s.kind is 2 | 3 | 5 {
+        if strip.num.is_empty() { strip.num = Vec.filled<f32>(n, 0.0) }
+    } else if s.kind >= 0 && strip.ink.is_empty() { strip.ink = Vec.filled<u32>(n, 0) }
+    if s.deep && strip.deep.is_empty() { strip.deep = Vec.filled<f32>(room_of(3, s.w, s.h, s.per, strip.band), 0.0) }
+}
+
+// A folded band, its squares `from` to `to` put back where they are drawn. Gives what it was.
+@inline(never)
+priv fn Store.spread(s: Store, mut strip: Strip, from: u64, to: u64) -> Vec<f32> {
+    if strip.num.is_empty() { let (cells, kept) = folded_zeros(s.w / CELL); strip.cells = move cells; strip.num = move kept }
+    let n = room_of(s.kind, s.w, s.h, s.per, strip.band)
+    let whole = std.mem.replace(mut strip.spare, [])
+    if whole.len() != n { whole = Vec.filled<f32>(n, 0.0) }
+    // What a blur covers from top to bottom is not asked.
+    let (a, b) = s.covered(strip.band)
+    unfold(mut whole, strip.cells, strip.num, s.w, from, to, (a + CELL - 1) / CELL, b / CELL)
+    std.mem.replace(mut strip.num, move whole)
 }
 
 /// Solid surfaces hide each other: the last one in front gives the colour.

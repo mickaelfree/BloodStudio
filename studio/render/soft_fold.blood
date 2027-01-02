@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The shadows of the sun take four floats for each of six million points, and
+// most show a place where nothing throws any. A band of such a picture is kept
+// folded: a square of 16 x 16 points that holds one value keeps one point.
+// Nothing is rounded: what is read is what was drawn, bit for bit.
+namespace render
+
+/// A flag of a picture, for the processor alone: a card does not read it.
+priv const FOLDED: i32 = 64
+// Points along a square, as many as rows in a band.
+priv const CELL: u64 = 16
+// Floats of a square kept whole.
+priv const CELL_FLOATS: u64 = 1024
+
+// Does this square hold the same four floats everywhere?
+priv fn one_value(band: [f32], from: u64, row: u64, rows: u64) -> bool {
+    let first = std.simd.f32x4.load_slice(band, from)
+    let all = std.simd.f32x8.from_array([band[from], band[from + 1], band[from + 2], band[from + 3], band[from], band[from + 1], band[from + 2], band[from + 3]])
+    // Most squares that differ do so at the far corner.
+    if !std.simd.boolx4.all(std.simd.f32x4.load_slice(band, from + (rows - 1) * row + (CELL - 1) * 4) == first) { return false }
+    for y in 0..rows { for x in 0..CELL / 2 {
+        if !std.simd.boolx8.all(std.simd.f32x8.load_slice(band, from + y * row + x * 8) == all) { return false }
+    } }
+    true
+}
+
+/// A row of a blur: one value from `x0` to `a`, and one from `b` to `x1`. They
+/// are said here and not written in the band, which most often needs none of them.
+@derive(Copy)
+priv struct Calm { on: bool, x0: u64, a: u64, b: u64, x1: u64, left: V4, right: V4 }
+
+// Write in a band, from a column to another, the values that were only said.
+@inline(never)
+priv fn write_row(mut band: Vec<f32>, r: Calm, row: u64, from: u64, to: u64) {
+    for (begin, stop, v) in [(r.x0, r.a, r.left), (r.b, r.x1, r.right)] {
+        let (x, end) = (std.num.max(begin, from), std.num.min(stop, to))
+        let all = std.simd.f32x4.from_array([v.x, v.y, v.z, v.w])
+        while x < end { std.simd.f32x4.store_slice(all, mut band, row + x * 4); x += 1 }
+    }
+}
+
+@inline(never)
+priv fn write_calm(mut s: Strip, wide: u64) {
+    for y in 0..s.calm.len() { if s.calm[y].on { write_row(mut s.num, s.calm[y], y * wide * 4, 0, wide) } }
+    s.calm = []
+}
+
+// One value on every row of a square, and the same one: it needs no look at the band.
+priv fn calm_square(calm: [Calm], from: u64, to: u64) -> Option<V4> {
+    if calm.len() != CELL { return .None }
+    let first = NOTHING
+    for y in 0..CELL {
+        let r = calm[y]
+        if !r.on { return .None }
+        let v = if from >= r.x0 && to <= r.a { r.left } else if from >= r.b && to <= r.x1 { r.right } else { return .None }
+        if y == 0 { first = v } else if v.x != first.x || v.y != first.y || v.z != first.z || v.w != first.w { return .None }
+    }
+    .Some(first)
+}
+
+/// A band of zeros, folded.
+priv fn folded_zeros(many: u64) -> (Vec<u32>, Vec<f32>) { ([(c << 3).to_u32() | 1 for c in 0..many], Vec.filled<f32>(many * 4, 0.0)) }
+
+/// For each square, where it starts in the floats that are kept, and one if it
+/// holds a single point. `wide` is a whole number of squares, and the band whole.
+/// Squares before `from` and from `to` were not drawn into: they come from `cells`
+/// and `old`, what the band was before. `calm` says what is not written in the band.
+@inline(never)
+priv fn fold(mut band: Vec<f32>, wide: u64, cells: [u32], old: [f32], from: u64, to: u64, calm: [Calm]) -> (Vec<u32>, Vec<f32>) {
+    let (many, row) = (wide / CELL, wide * 4)
+    let made = Vec.with_capacity<u32>(many)
+    let size: u64 = 0
+    for c in 0..many {
+        let one = if c < from || c >= to { cells[c] & 1 == 1 } else if calm_square(calm, c * CELL, (c + 1) * CELL) is .Some(v) {
+            lay(mut band, c * CELL, v)
+            true
+        } else {
+            for y in 0..calm.len() { if calm[y].on { write_row(mut band, calm[y], y * row, c * CELL, (c + 1) * CELL) } }
+            one_value(band, c * CELL * 4, row, CELL)
+        }
+        made.push((size << 1).to_u32() | if one { 1 } else { 0 })
+        size += if one { 4 } else { CELL_FLOATS }
+    }
+    let kept = Vec.filled<f32>(size, 0.0)
+    for c in 0..many {
+        let (one, at) = (made[c] & 1 == 1, (made[c] >> 1).to_u64())
+        if c < from || c >= to {
+            let was = (cells[c] >> 1).to_u64()
+            if one { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(old, was), mut kept, at) } else {
+                for k in 0..CELL_FLOATS / 8 { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(old, was + k * 8), mut kept, at + k * 8) }
+            }
+            continue
+        }
+        let first = c * CELL * 4
+        if one { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(band, first), mut kept, at); continue }
+        for y in 0..CELL { for x in 0..CELL / 2 { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(band, first + y * row + x * 8), mut kept, at + (y * CELL + x * 2) * 4) } }
+    }
+    (made, kept)
+}
+
+/// Put the squares `from` to `to` where a whole band has them, but for `a` to `b`. The rest is left.
+@inline(never)
+priv fn unfold(mut band: Vec<f32>, cells: [u32], kept: [f32], wide: u64, from: u64, to: u64, a: u64, b: u64) {
+    let row = wide * 4
+    for c in from..to {
+        if c >= a && c < b { continue }
+        let (at, one, first) = ((cells[c] >> 1).to_u64(), cells[c] & 1 == 1, c * CELL * 4)
+        let same = std.simd.f32x4.load_slice(kept, at)
+        for y in 0..CELL { for x in 0..CELL {
+            std.simd.f32x4.store_slice(if one { same } else { std.simd.f32x4.load_slice(kept, at + (y * CELL + x) * 4) }, mut band, first + y * row + x * 4)
+        } }
+    }
+}
+
+@inline(always)
+priv fn Plate.folded_at(p: Plate, x: u64, y: u64) -> simd<f32, 4> {
+    let band = y / CELL
+    let c = p.cells[band][x / CELL]
+    let at = (c >> 1).to_u64()
+    std.simd.f32x4.load_slice(p.num[band], if c & 1 == 1 { at } else { at + ((y % CELL) * CELL + x % CELL) * 4 })
+}
+
+/// The same as `soft_point` of a picture of kind 2, for one that is folded.
+pub fn Plate.folded_point(p: Plate, u: f32, v: f32) -> V4 {
+    let (x, y) = (u * p.w.to_f32() - 0.5, v * p.h.to_f32() - 0.5)
+    let (fx, fy) = (x.floor(), y.floor())
+    let (x0, y0) = (fx.to_i64(), fy.to_i64())
+    let (xa, xb, ya, yb) = (inside(x0, p.w, false), inside(x0 + 1, p.w, false), inside(y0, p.h, false), inside(y0 + 1, p.h, false))
+    let (wx, wy) = (std.simd.f32x4.splat(x - fx), std.simd.f32x4.splat(y - fy))
+    let out: [f32; 4] = [0.0; 4]
+    if xa / CELL == xb / CELL && ya / CELL == yb / CELL {
+        let band = ya / CELL
+        let (c, kept): (u32, [f32]) = (p.cells[band][xa / CELL], p.num[band])
+        let at = (c >> 1).to_u64()
+        // Four times the same point: what is between them is that point too.
+        if c & 1 == 1 { return four(kept, at) }
+        let (a, b) = (at + ((ya % CELL) * CELL + xa % CELL) * 4, at + ((yb % CELL) * CELL + xa % CELL) * 4)
+        let next = (xb - xa) * 4
+        out = std.simd.f32x4.to_array(blend4(blend4(std.simd.f32x4.load_slice(kept, a), std.simd.f32x4.load_slice(kept, a + next), wx), blend4(std.simd.f32x4.load_slice(kept, b), std.simd.f32x4.load_slice(kept, b + next), wx), wy))
+    } else { out = std.simd.f32x4.to_array(blend4(blend4(p.folded_at(xa, ya), p.folded_at(xb, ya), wx), blend4(p.folded_at(xa, yb), p.folded_at(xb, yb), wx), wy)) }
+    v4(out[0], out[1], out[2], out[3])
+}
+
+test "what is folded comes back bit for bit" {
+    let band = Vec.filled<f32>(64 * 16 * 4, 0.0)
+    // One value, one value but for its last point, all different, zeros.
+    for y in 0u64..16 { for x in 0u64..48 { for k in 0u64..4 {
+        band[(y * 64 + x) * 4 + k] = if x < 32 { 0.1 + k.to_f32() } else { (x * 31 + y * 7 + k).to_f32() / 3.0 }
+    } } }
+    band[(15 * 64 + 20) * 4 + 2] = 9.5
+    let (cells, kept) = fold(mut band, 64, [], [], 0, 4, [])
+    assert kept.len() == 4 + 1024 + 1024 + 4
+    let back = Vec.filled<f32>(64 * 16 * 4, 5.0)
+    unfold(mut back, cells, kept, 64, 0, 4, 0, 0)
+    assert back == band
+    // Only the third square is drawn again, by a blur that says its first half: the others stay.
+    let part = Vec.filled<f32>(64 * 16 * 4, 5.0)
+    unfold(mut part, cells, kept, 64, 2, 3, 0, 0)
+    let calm = Vec.new<Calm>()
+    for y in 0u64..16 {
+        calm.push(Calm { on: true, x0: 32, a: 40, b: 48, x1: 48, left: v4(7.0, 7.0, 7.0, 7.0), right: NOTHING })
+        for x in 32u64..48 { for k in 0u64..4 { if x >= 40 { part[(y * 64 + x) * 4 + k] = y.to_f32() }; back[(y * 64 + x) * 4 + k] = if x < 40 { 7.0 } else { y.to_f32() } } }
+    }
+    let (after, less) = fold(mut part, 64, cells, kept, 2, 3, calm)
+    assert less.len() == 4 + 1024 + 1024 + 4
+    let seen = Vec.filled<f32>(64 * 16 * 4, 5.0)
+    unfold(mut seen, after, less, 64, 0, 4, 0, 0)
+    assert seen == back
+    // The same value to the end of every row: one point is enough.
+    for y in 0u64..16 { calm[y].a = 48 }
+    let (_, least) = fold(mut part, 64, cells, kept, 2, 3, calm)
+    assert least.len() == 4 + 1024 + 4 + 4
+    let whole = Plate { w: 64, h: 16, d: 1, per: 1, shift: BAND, ink: [], num: [band.clone()], cells: [] }
+    let small = Plate { w: 64, h: 16, d: 1, per: 1, shift: BAND, ink: [], num: [kept.clone()], cells: [cells.clone()] }
+    let soft = Soft.new()
+    for i in 0u64..400 {
+        let (u, v) = ((i * 37 % 400).to_f32() / 399.0, (i * 91 % 400).to_f32() / 399.0)
+        let (a, b) = (soft.store.soft_point(whole, 2, u, v, false), small.folded_point(u, v))
+        assert a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w
+    }
+}
