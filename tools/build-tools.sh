@@ -27,6 +27,7 @@ together+=(
   dialogue
   ecrans
   essai
+  familles
   graphe
   lien
   lignes
