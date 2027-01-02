@@ -29,9 +29,11 @@ Jamais de publication : la page donne seulement la commande, pour une personne.
 ## Ici : le crochet
 
 - `.git/hooks/pre-push` joue la version envoyée, pas le dossier où l'on travaille : `check`, `play`, et ce qui change. Sans la note ni le coût, trop longs pour un envoi.
+- Une étiquette (`git tag`) est vérifiée comme la version où elle mène.
 - Une faute retient l'envoi. `git push --no-verify` envoie quand même ; effacer le fichier l'enlève.
+- `studio share`, le bouton Git du bureau et `studio git share` n'obéissent à aucun crochet, celui d'un dépôt pouvant venir de n'importe qui : ils lisent celui-ci, et font eux-mêmes la même vérification (`studio garde JEU crochet`).
 - Les réponses des parties restent dans `.git/studio-garde` : seul ce qui a changé est rejoué ([`veille`](../project/veille/README.md)).
-- Un dépôt de plusieurs jeux a un crochet et une ligne par jeu. Un crochet écrit par quelqu'un d'autre n'est jamais remplacé, ni `core.hooksPath` changé : la ligne à ajouter est donnée.
+- Un dépôt de plusieurs jeux a un crochet et une ligne par jeu. Un crochet écrit par quelqu'un d'autre, ou complété à la main, n'est jamais remplacé, ni `core.hooksPath` changé : la ligne à ajouter est donnée. De même pour le fichier de GitHub.
 
 ## Sur GitHub : le fichier
 
@@ -60,9 +62,9 @@ Celle que Git ou GitHub donne. Pour une branche neuve, une version effacée en l
 - Jamais joué par GitHub lui-même : le fichier est joué ligne par ligne ici, `checkout` refait avec `git`.
 - Une copie étrangère peut changer le fichier de vérification dans sa propre demande : relire `.github/` avant de fusionner. GitHub ne lui donne ni secret ni droit d'écrire.
 - Ce que lit [`git`](../git/README.md) en Blood : un dépôt partiel, `reftable` ou avec des sous-modules est refusé. Avec LFS, les fichiers gardés ailleurs ne sont que leur adresse, et le jeu ne se construit pas.
-- `bloodstudio-git share`, sans le programme `git`, ne lance pas les crochets.
+- Un autre outil qui envoie sans lancer les crochets de Git n'est pas vérifié ici.
 - Un prix écrit dans un script, hors des réglages, n'est vu que comme un script changé.
 
 ## Épreuves
 
-`cd studio && blood test --timeout 120 garde`, après `make game-tools`. `sends_tests` : dix vrais `git push`, bons et mauvais. `bare_tests` : le fichier de GitHub sur une machine où le dépôt, Blood, les dossiers personnels et le réseau sont cachés ; une autre archive ; de fausses réponses, d'abord vérifiées capables de tromper `studio play` ; un lien vers un secret. Il écrit `SKIPPED` si le système refuse un monde à part (`unshare`) : ce n'est pas une réussite.
+`cd studio && blood test --timeout 120 garde`, après `make game-tools`. `sends_tests` : de vrais `git push` et `studio share`, bons et mauvais. `bare_tests` : le fichier de GitHub sur une machine où le dépôt, Blood, les dossiers personnels et le réseau sont cachés ; une autre archive ; de fausses réponses, d'abord vérifiées capables de tromper `studio play` ; un lien vers un secret. Il écrit `SKIPPED` si le système refuse un monde à part (`unshare`) : ce n'est pas une réussite.
