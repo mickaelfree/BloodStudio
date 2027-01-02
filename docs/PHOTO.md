@@ -9,7 +9,7 @@ Un fichier `images/NOM.photo` décrit une image. `studio make` joue la partie, p
 ```
 kind thumbnail        ou icon
 title MaMine
-play Histoire         une partie de play/
+play Histoire         une partie de play/ ; * : celle qui a le plus de gestes, et qui existe toujours
 yaw 30                autour de la scène, en degrés
 pitch 24              vers le bas
 distance 0.7          plus petit : plus près
