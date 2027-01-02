@@ -103,5 +103,73 @@ return __live({})
         self.assertNotIn("server check passed", logs)
 
 
+# Compare visible geometry after two translations. Both engines have their
+# own instance numbering. Sorting preserves multiplicity, unlike a set.
+MASK_PROBE = """
+local players = game:GetService("Players")
+local look = Instance.new("HumanoidDescription")
+local names = {"HatAccessory", "HairAccessory", "FaceAccessory", "NeckAccessory",
+               "ShouldersAccessory", "FrontAccessory", "BackAccessory", "WaistAccessory"}
+for i, name in names do
+    if bit32.band(mask, bit32.lshift(1, i - 1)) ~= 0 then look[name] = tostring(100 + i)..", 201" end
+end
+for i, name in {"Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg"} do
+    look[name.."Color"] = Color3.fromRGB(9 * i, 31 * i, 17 * i)
+end
+local before = Instance.new("HumanoidDescription")
+for i, name in names do
+    if look[name] == "" then before[name] = tostring(200 + i) end
+end
+local body = players:CreateHumanoidModelFromDescriptionAsync(before, Enum.HumanoidRigType.R15)
+assert(#body.Humanoid:GetAccessories() == 8 - expected)
+body.HumanoidRootPart.Anchored = true
+body:PivotTo(CFrame.new(5, 3, -7))
+body:PivotTo(CFrame.new(-2, 9, 10))
+body.Parent = workspace
+body.Humanoid:ApplyDescription(look)
+assert(body.LeftFoot.Color == look.LeftLegColor and body.RightHand.Color == look.RightArmColor)
+assert(#body.Humanoid:GetAccessories() == expected)
+assert(#body.Humanoid:GetAppliedDescription():GetAccessories(true) == 2 * expected)
+print("checked mask", mask)
+"""
+
+
+@unittest.skipUnless(HELPER.is_file(), "build the optional Luau helper first")
+class GuideParityTest(unittest.TestCase):
+    def pieces(self, source, count):
+        source += '\n__run({{1,"join","Mia"},{2.05,"join","Leo"}},3)\n'
+        result = subprocess.run([HELPER, "--game"], input=source, text=True,
+                                capture_output=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"@end 0 {count} 0", result.stderr)
+        self.assertIn("checked mask", result.stderr)
+        rows = [tuple(map(float, line.split()[1:])) for line in result.stdout.splitlines()]
+        self.assertEqual(len(rows), count)
+        self.assertTrue(all(len(row) == 9 for row in rows))
+        return sorted(rows)
+
+    def test_rigid_accessory_combinations(self):
+        written = constant("runtime", "RUNTIME")
+        for key in ("limbs", "always"):
+            written = written.replace("--@" + key + "\n", constant("sim", key.upper()))
+        existing = runtime()
+        # As in sim.finish without screens or live window requests.
+        for name, last in (("live", "end"), ("gui", "")):
+            part = constant("existing_" + name, "EXISTING_" + name.upper())
+            existing = existing.replace(part, "\n" * (part.count("\n") - 1) + last + "\n")
+        for mask in range(256):
+            with self.subTest(mask=mask):
+                slots = bin(mask).count("1")
+                probe = f"local mask, expected = {mask}, {slots}\n" + MASK_PROBE
+                a = written + '\n__server("Guide",function()\n' + probe + '\nend)\n'
+                b = (existing + '\n__code(1,"ServerScriptService/Rig",1,function(script,_G,shared) return function()\n'
+                     + probe + r"""
+end end)
+__tree("","ServerScriptService\nScript\n","1\t0\t1\t\tServerScriptService\n2\t1\t2\t1\tRig\n")
+__furnish()
+""")
+                self.assertEqual(self.pieces(a, 15 + slots), self.pieces(b, 15 + slots))
+
+
 if __name__ == "__main__":
     unittest.main()

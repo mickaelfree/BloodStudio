@@ -211,9 +211,11 @@ Dans l’aperçu d’une image `.photo`, **Fixer A** garde le rendu en mémoire.
 
 Depuis **Voir A**, choisis **Écarts** pour comparer deux images de mêmes dimensions. Le titre compte les pixels modifiés à la résolution d’origine. Le noir indique les pixels identiques. La luminosité indique le plus grand écart mesuré sur les canaux RVB prémultipliés et sur l’opacité. Les couleurs entièrement transparentes sont ignorées. Dans une vue réduite, chaque zone garde son écart maximal. La carte occupe jusqu’à 7,91 Mio pour 1 920 × 1 080 pixels. **Voir A** ou **Voir B** la libère.
 
+Dans **Voir A** ou **Écarts**, choisis **Volet** pour garder A à gauche et B à droite. Les deux images doivent avoir les mêmes dimensions. Le premier clic place la séparation au milieu. Les suivants donnent 75 % puis 25 % de la largeur à A, puis réaffichent A en entier. La vue utilise les deux rendus en mémoire et libère la carte des écarts. Si une seule colonne tient dans la vue, seule A apparaît.
+
 Pendant le rendu, l’atelier conserve le nom et le chemin de l’image demandée. Les commandes de vitrine et de forge sont refusées jusqu’à la fin de ce travail. Si tu changes de jeu, la réponse du précédent est ignorée. L’ancien aperçu ne permet plus d’ouvrir un texte du même nom dans le nouveau jeu. Un échec du rendu laisse A en mémoire.
 
-La référence occupe au plus 1 920 × 1 080 pixels RGBA, soit environ 7,9 Mio de données de pixels. Elle disparaît à la fermeture de l’application. Les commandes de comparaison apparaissent dès que la boîte a 520 unités de largeur à l’échelle choisie.
+La référence occupe au plus 1 920 × 1 080 pixels RGBA, soit environ 7,9 Mio de données de pixels. Elle disparaît à la fermeture de l’application. Les commandes de comparaison apparaissent dès que la boîte a 288 unités de largeur à l’échelle choisie. Elles se répartissent sur deux lignes en dessous de 496 unités.
 
 Pour faire un modèle à la main : Plus, Sculpter un modèle (ou Ctrl K). Les gestes : `studio/model/README.md`.
 ### Gestes des personnages
@@ -254,6 +256,10 @@ Un bouton de l'accueil, et de Plus. Une page, trois parties :
 Chaque bouton lance la commande que l'on écrirait : `studio compte`, `versions`, `stats`. Jamais essayé sur le vrai Roblox.
 
 ### Compte et avatar
+
+Ouvre **Couleurs du corps** pour régler la tête, le torse, chaque bras et chaque jambe. Saisis une couleur au format `#RRGGBB` et valide avec Entrée. Efface le champ pour retrouver la couleur initiale de cette zone. **Rétablir les couleurs** conserve les accessoires. Ces réglages restent locaux et s’appliquent au premier joueur au prochain essai en R6 ou R15. Charger un autre avatar remplace la tenue complète.
+
+**Poser ce personnage** inscrit uniquement les couleurs modifiées dans le nouveau script, après la tentative de lecture du profil et avant la création du PNJ R15. Une couleur héritée du profil peut donc différer hors ligne. Un fichier Personnage existant reste intact.
 
 Le bouton **Jouer · Aperçu R6** bascule entre R6 (par défaut) et R15 pour le prochain essai. Les deux joueurs locaux de F7 utilisent ce choix. En R15, quinze volumes forment le corps. Les coudes et les genoux se plient pendant la marche et le saut. Les accessoires du premier joueur suivent la tête ou le torse, sauf l’épaulière qui suit le bras droit. La ceinture reste au centre du bas du torse. En vue rapprochée, seul le corps du joueur dont on prend la vue disparaît.
 
