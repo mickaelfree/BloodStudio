@@ -13,6 +13,7 @@ cd studio && blood build --release proof.main --opt 2 -o ../build/bloodstudio-pr
 | --- | --- |
 | `studio proof` | la liste des épreuves |
 | `studio proof smoke`, `studio proof kits/new` | lancer une épreuve, ou une partie ; `--all` : toutes |
+| `studio proof version` | cette version est-elle bonne ? programmes, types, lint, essais de tous les paquets, épreuves ; une page |
 | `studio proof build [NOM…]` | construire les programmes de `build/` |
 | `studio proof faults [NOM…]` | remettre chaque faute dans une copie : son épreuve doit la voir |
 | `studio proof h0` | la recette sans réseau, écran, carte graphique ni interpréteur |
@@ -76,6 +77,23 @@ Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appel
 Plus sévère qu'avant : une étape que le juge dit « pas encore écrite » est ignorée, donc ratée avec `--strict` ; `studio find` compte aussi ce qu'il compare. `studio_models` refaisait ses deux programmes, l'épreuve prend ceux de `build/` : `studio proof build model_view scultab` d'abord après un changement.
 
 Lune reste un témoin, comme curl : sans eux, la partie est ignorée et le dit. Les juges de `tests/convert/judge` et les scénarios de `tests/roblox` sont encore des scripts Lune.
+
+## Une version
+
+```sh
+build/studio proof version                    # tout ; la page est aussi dans build/proofs/version/page.txt
+build/studio proof version --depuis COMMIT    # COMMIT était vert : seulement ce que les changements touchent
+build/studio proof version paquet/desk garde  # une partie, par le début des noms
+```
+
+La page dit ROUGE, VERT SEUL (raté à côté des autres, réussi sans rien d'autre), PAS PROUVÉ et ce qui prend le temps. `--neuf` refait tout ; `--tout` ajoute les scripts de `tests/` et les essais en mode optimisé ; `--json` pour un programme. Sortie 0 sans rien de rouge, 2 sinon.
+
+Chaque travail tourne dans une copie du dépôt, une par cœur, avec des programmes faits des sources du jour : deux `blood test` ne s'attendent plus, et `build/` n'est pas touché. Il laisse un relevé : sa réponse, et la somme de tout ce qu'il a lu. Linux date la première lecture de chaque fichier ; cette date est remise loin en arrière avant, et regardée après (`lane.blood`). Tant que rien de tout cela ne change, le travail est **repris** : une commande coupée continue donc où elle en était.
+
+- Un programme compte par ses sources et non par ses octets. Le compilateur ouvre toutes les sources d'un espace : pour les essais d'un paquet, seules comptent celles de ses paquets, de ceux de ses essais, et de ceux que son texte nomme.
+- `--depuis` sert surtout à une machine neuve, sans relevés : ce qui ne peut pas lire un fichier changé est « non touché », compté à part et jamais dit vert.
+- Un travail qui écrit dans les sources est rouge.
+- Limites : un fichier cherché et absent ne laisse pas de trace ; ce qui vient d'ailleurs (Lune, curl, la police du système) n'est pas dans la somme ; un disque qui ne date pas les lectures ne reprend rien, et la page le dit.
 
 ## Lent n'est pas bloqué
 
