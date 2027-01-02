@@ -1,10 +1,242 @@
 //! luau
-// Kit naval: the ships of the server. Written in the next step.
+// Kit naval: the ships of the server. They go around their place, hunt who they see, turn
+// their side to fire with every gun, run when they are nearly sunk, and keep away from the
+// islands and from each other.
+//
+// Each one thinks twice a second, not all in the same moment; between two thoughts it only
+// holds its course. Used by Naval.blood, which gives its `world`.
 namespace naval_flotte
+
 pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.NavalSettings)
+    let Route = require(ReplicatedStorage.NavalRoute)
+    let Tir = require(ReplicatedStorage.NavalTir)
+    let Feu = require(script.Parent.NavalFeu)
     let Flotte = Table {}
-    fn Flotte.start(_) {}
-    fn Flotte.station(_, block) { block.Transparency = 1; block.CanCollide = false; block.CanQuery = false }
-    fn Flotte.think(_) {}
+    let world = Table {}
+    let usual = Table { Sight: 300, Leash: 500, Skill: 0.5, Return: 45 }
+    // Where it may turn when its way is closed, from the smallest change.
+    let ways = [0, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, 1.9, -1.9, 2.6, -2.6]
+
+    fn Flotte.start(given) { for (name, value) in given { world[name] = value } }
+
+    fn member(station, i) {
+        if !station.Block.IsDescendantOf(workspace) { return }
+        let (about, x, z) = (station.About, station.X, station.Z)
+        // In a ring around the place, so that they do not come on top of each other.
+        let (way, ring) = (i * 2.4, 36 * math.sqrt(i - 1))
+        let ship = (world.spawn)(about.Ships[i], x - math.sin(way) * ring, z - math.cos(way) * ring, way, about.Side || "Enemy", 300)
+        if !ship {
+            warn("Naval: no room on the sea for the ${about.Ships[i]} of ${station.Block.Name}")
+            return
+        }
+        ship.Station = station
+        ship.Place = i
+        ship.Wild = 1 + 6 * (1 - math.clamp(about.Skill, 0, 1))
+        ship.Skill = math.clamp(about.Skill, 0, 1)
+        ship.Course = ship.State.Yaw
+        ship.Next = os.clock() + ship.Id % 10 * 0.05
+        ship.Lost = { => task.delay(math.max(about.Return, 1), member, station, i) }
+    }
+
+    fn Flotte.station(id, block) {
+        // Only a mark for who draws the map: nobody runs aground on it.
+        block.Transparency = 1
+        block.CanCollide = false
+        block.CanQuery = false
+        block.CanTouch = false
+        let given = Settings.Squadrons[id]
+        if !given { return warn("Naval: the block ${block.Name} asks for the squadron ${id}, which is not in Squadrons of NavalSettings") }
+        let about = Table {}
+        for (name, value) in usual { about[name] = value }
+        for (name, value) in given { about[name] = value }
+        let good = Table {}
+        for (_, name) in about.Ships || Table {} { if world.Ships[name] { table.insert(good, name) } else { warn("NavalSettings: the squadron ${id} has the ship ${tostring(name)}, which is not in Ships") } }
+        about.Ships = good
+        let station = Table { Block: block, About: about, X: block.Position.X, Z: block.Position.Z }
+        // Once the whole map is there, and one after the other.
+        task.defer({ => for (i, _) in good { member(station, i); task.wait(0.3) } })
+    }
+
+    fn far(ship, x, z) { return math.sqrt((ship.State.X - x) * (ship.State.X - x) + (ship.State.Z - z) * (ship.State.Z - z)) }
+    fn toward(ship, x, z) { return math.atan2(ship.State.X - x, ship.State.Z - z) }
+
+    fn reach(ship) {
+        let most = 0
+        for (i, _) in ship.Body.Guns { most = math.max(most, Feu.gun(ship, i).Range) }
+        return most
+    }
+
+    // The nearest one it may fire at; the one it already follows counts as closer.
+    fn target(ship, sight) {
+        let (best, least) = ((), math.huge)
+        for (_, other) in world.ships {
+            if other.Sinking || !(world.hostile)(ship, other) { continue }
+            let away = far(ship, other.State.X, other.State.Z)
+            // Who hit it is seen from further away.
+            if away > sight * (if other == ship.Foe { 1.6 } else if other == ship.Target { 1.2 } else { 1 }) || (world.sheltered)(other) { continue }
+            if other == ship.Target { away *= 0.7 }
+            if away < least { best = other; least = away }
+        }
+        return best
+    }
+
+    // Is there deep water that way, far enough to turn?
+    fn open(ship, way) {
+        let (state, about) = (ship.State, ship.About)
+        let (dx, dz, wide) = (-math.sin(way), -math.cos(way), about.Wide * 0.5 + 6)
+        let first = about.Long * 0.5
+        for i in 1..=5 {
+            let go = first + i * (about.Long * 0.3 + 8)
+            let (x, z) = (state.X + dx * go, state.Z + dz * go)
+            if Route.land(x, z, about.Draft) || Route.land(x - dz * wide, z + dx * wide, about.Draft) || Route.land(x + dz * wide, z - dx * wide, about.Draft) { return false }
+        }
+        return true
+    }
+
+    // The course it wants, pushed away from the ships around, then around the land.
+    fn steer(ship, wish, pace) {
+        let (x, z) = (-math.sin(wish), -math.cos(wish))
+        for (_, other) in world.ships {
+            if other == ship || other.Sinking { continue }
+            let (dx, dz) = (ship.State.X - other.State.X, ship.State.Z - other.State.Z)
+            let room = (ship.About.Long + other.About.Long) * 0.5 + 30
+            let away = dx * dx + dz * dz
+            if away > room * room { continue }
+            away = math.max(math.sqrt(away), 0.1)
+            let push = (room - away) / room * 3
+            x += dx / away * push
+            z += dz / away * push
+            // The one behind lets the other go.
+            if (dx * math.sin(ship.State.Yaw) + dz * math.cos(ship.State.Yaw)) > away * 0.5 && ship.Id > other.Id { pace *= 0.6 }
+        }
+        // And from the shore, before it is a matter of turning round.
+        let near = ship.About.Long * 0.5 + 18
+        for i in 0..=7 {
+            let (dx, dz) = (math.sin(i * math.pi / 4), math.cos(i * math.pi / 4))
+            if Route.land(ship.State.X + dx * near, ship.State.Z + dz * near, ship.About.Draft) { x -= dx * 0.9; z -= dz * 0.9 }
+        }
+        let course = math.atan2(-x, -z)
+        for (_, turn) in ways {
+            // The same side as the last time first: it does not hesitate before a cape.
+            let way = Route.round(course + turn * (ship.Hand || 1))
+            if !open(ship, way) { continue }
+            if turn != 0 { ship.Hand = (if turn > 0 { 1 } else { -1 }) * (ship.Hand || 1) }
+            ship.Course = way
+            ship.Gear = pace
+            return
+        }
+        // Land on every side: back, the way it came.
+        ship.Course = ship.State.Yaw
+        ship.Gear = -0.7
+    }
+
+    fn sees(ship, other) {
+        for i in 1..=5 {
+            let part = i / 6
+            if Route.floor(ship.State.X + (other.State.X - ship.State.X) * part, ship.State.Z + (other.State.Z - ship.State.Z) * part) > Route.sea() + 9 { return false }
+        }
+        return true
+    }
+
+    // Somebody near enough to see it, or to be seen by it?
+    fn watched(ship) {
+        for (_, player) in Players.GetPlayers() {
+            let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+            if root && far(ship, root.Position.X, root.Position.Z) < Settings.See { return true }
+        }
+        return false
+    }
+
+    fn decide(ship) {
+        let (station, state) = (ship.Station, ship.State)
+        // Held by something for a while: back, then the other way round.
+        let now = os.clock()
+        if math.abs(state.Speed) > 2 || (ship.Gear || 0) == 0 || !ship.Free { ship.Free = now }
+        if now - ship.Free > 2.5 { ship.Back = now + 3; ship.Free = now; ship.Round = -(ship.Round || 1); ship.Hand = -(ship.Hand || 1); ship.Tack = 0 }
+        if now < (ship.Back || 0) { ship.Course = state.Yaw + 0.5 * (ship.Hand || 1); ship.Gear = -0.8; return }
+        let about = station.About
+        let home = far(ship, station.X, station.Z)
+        ship.Away = home > about.Leash || ship.Away && home > about.Leash * 0.6
+        let enemy = if ship.Away { () } else { target(ship, about.Sight) }
+        ship.Target = enemy
+        if !enemy {
+            ship.Mode = if ship.Away { "home" } else { "patrol" }
+            if ship.Away { return steer(ship, toward(ship, station.X, station.Z), 0.9) }
+            // Around its place, each one a little further on the same ring.
+            let ring = math.clamp(about.Leash * 0.25, 40, 160)
+            let here = math.atan2(station.X - state.X, station.Z - state.Z)
+            ship.Round = ship.Round || 1
+            let (x, z) = (station.X, station.Z)
+            for i in 1..=5 {
+                // Past the islands that stand on the ring.
+                let angle = here + (0.25 + i * 0.35) * ship.Round
+                x = station.X - math.sin(angle) * (ring + ship.Place * 3)
+                z = station.Z - math.cos(angle) * (ring + ship.Place * 3)
+                let free = true
+                for (_, side) in [[0, 0], [24, 0], [-24, 0], [0, 24], [0, -24]] { if Route.land(x + side[1], z + side[2], ship.About.Draft) { free = false } }
+                if free { break }
+            }
+            return steer(ship, toward(ship, x, z), 0.5)
+        }
+        let (range, away, way) = (reach(ship), far(ship, enemy.State.X, enemy.State.Z), toward(ship, enemy.State.X, enemy.State.Z))
+        if ship.Health < ship.Ship.Health * Settings.Flee {
+            ship.Mode = "flee"
+            return steer(ship, way + math.pi, 1)
+        }
+        if away > range * 0.7 { ship.Mode = "chase"; return steer(ship, way, 1) }
+        // Its side to the enemy: all its guns look there. Closer when far, wider when near.
+        ship.Mode = "side"
+        let wide = if away > range * 0.5 { 1.2 } else if away > range * 0.28 { 1.57 } else { 2.1 }
+        if !ship.Board || os.clock() > (ship.Tack || 0) {
+            ship.Board = if Route.round(state.Yaw - way) >= 0 { 1 } else { -1 }
+            ship.Tack = os.clock() + 8
+        }
+        return steer(ship, way + wide * ship.Board, 0.75)
+    }
+
+    fn aim(ship, enemy) {
+        let (state, other) = (ship.State, enemy.State)
+        let high = Route.sea() + 1.5
+        let (from_, at) = (Vector3.new(state.X, high, state.Z), Vector3.new(other.X, high, other.Z))
+        let pace = Vector3.new(-math.sin(other.Yaw + other.Slip), 0, -math.cos(other.Yaw + other.Slip)) * (other.Speed * ship.Skill)
+        let to = Tir.lead(from_, at, pace, Feu.gun(ship, 1).Speed)
+        ship.Aim = toward(ship, to.X, to.Z)
+        ship.Range = far(ship, to.X, to.Z)
+    }
+
+    // Ten times a second.
+    fn Flotte.think(ship) {
+        // A ship that a script launched obeys that script.
+        if !ship.Station { return }
+        let now = os.clock()
+        if now >= ship.Next {
+            ship.Next = now + 0.5
+            ship.Awake = watched(ship)
+            if ship.Awake { decide(ship) } else { ship.Gear = 0; ship.Target = () }
+            let enemy = ship.Target
+            if enemy && !enemy.Gone {
+                aim(ship, enemy)
+                let away = far(ship, enemy.State.X, enemy.State.Z)
+                if away < reach(ship) * 0.97 && sees(ship, enemy) { Feu.fire(ship) }
+                if luau.len(ship.Tubes) > 0 && away < Settings.Torpedo.Range * 0.55 && away > 50 && now > (ship.Torpedo || 0) {
+                    // Aimed by the time a torpedo takes, and never two at once.
+                    let (shell, go) = (ship.Aim, away / Settings.Torpedo.Speed * enemy.State.Speed * ship.Skill)
+                    ship.Aim = toward(ship, enemy.State.X - math.sin(enemy.State.Yaw) * go, enemy.State.Z - math.cos(enemy.State.Yaw) * go)
+                    let (count, _) = Feu.torpedo(ship)
+                    if count > 0 { ship.Torpedo = now + 6 }
+                    ship.Aim = shell
+                }
+            }
+        }
+        // Between two thoughts it holds its course.
+        let off = Route.round(ship.Course - ship.State.Yaw)
+        ship.Steer = math.clamp(-off * 2.2, -1, 1)
+        let gear = ship.Gear || 0
+        ship.Throttle = if gear > 0 && math.abs(off) > 1.5 { gear * 0.6 } else { gear }
+    }
+
     return Flotte
 }
