@@ -66,4 +66,4 @@ Comme tout modèle « entier », il est invisible dans le vrai Roblox tant que `
 
 ## Les épreuves
 
-`cd studio && blood test navires` : soixante navires de tous les genres dans un jeu, sous le contrat (`contrat.blood`), à flot, dont chaque canon tire sans toucher son propre navire ; les mêmes octets deux fois ; trois dessins ; et la flotte faite à la main de [`assets/originaux/navires`](../../assets/originaux/navires/README.md).
+`cd studio && blood test navires` : soixante navires de tous les genres dans un jeu, sous le contrat (`contrat_tests.blood`), à flot, dont chaque canon tire sans toucher son propre navire ; les mêmes octets deux fois ; trois dessins ; et la flotte faite à la main de [`assets/originaux/navires`](../../assets/originaux/navires/README.md).
