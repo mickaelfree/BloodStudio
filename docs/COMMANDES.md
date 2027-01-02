@@ -213,6 +213,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio graphe JEU` | montre comment les mouvements d'un corps s'enchaînent. D'abord : `build/studio add JEU animateur` | écrit une image dans build/ |
 | `build/studio rig geste bonjour.glb JEU` | met dans le jeu une animation de Blender ou de Mixamo. D'abord : `build/studio anim JEU --neuf bonjour.geste && build/studio rig sortir JEU/anims/bonjour.anim bonjour.glb` | écrit anims/ et build/anims |
 | `build/studio anim geste JEU/anims/bonjour.anim --do "copier 0 0.5"` | change un mouvement : tirer une main, copier une pose ; --write l'écrit. D'abord : `build/studio anim JEU --neuf bonjour.geste` | rien sans --write |
+| `build/studio anim coach JEU/anims/bonjour.anim` | relit chaque pose d'un mouvement et dit quoi changer : pied dans le sol, geste sans élan. D'abord : `build/studio anim JEU --neuf bonjour.geste` | rien |
 | `build/studio anim joue JEU course` | joue un mouvement avec les scripts du jeu et dit l'écart avec le dessin. D'abord : `build/studio add JEU mouvements` | rien |
 | `build/studio vfx JEU effets` | liste les effets du jeu, leur forme et leurs couches. D'abord : `build/studio add JEU attaques` | rien |
 | `build/studio vfx JEU regler lame taille=2` | règle un effet : taille, couleur, courbes, couches ; --write l'écrit. D'abord : `build/studio add JEU attaques` | rien sans --write |
