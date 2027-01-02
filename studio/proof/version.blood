@@ -19,7 +19,7 @@ pub struct Record { pub id: str, pub key: str, pub state: str, pub why: str, pub
 @derive(std.Json)
 pub struct Version {
     pub ok: bool, pub state: str, pub milliseconds: u64, pub done: u64, pub kept: u64, pub since: u64,
-    pub red: Vec<Record>, pub alone: Vec<str>, pub not_proven: Vec<str>, pub limits: Vec<str>,
+    pub red: Vec<Record>, pub alone: Vec<str>, pub not_proven: Vec<str>, pub limits: Vec<str>, pub waiting: u64 = 0,
 }
 
 /// The other workspaces, and what each one has to say.
@@ -60,6 +60,20 @@ priv fn sources_of_tests(all: Vec<Pack>, asks: Map<str, Vec<str>>, name: str) ->
     out
 }
 
+// What a text names in the folder of a package: these sources alone, and whether the whole
+// folder counts. A folder without sources (`exemples/`) says nothing here: who reads it is seen.
+priv fn named_in(root: str, text: str, folder: str) -> (Vec<str>, bool) needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let parts = text.split("$folder/")
+    for i in 1..parts.len() {
+        let (name, end) = word_at(parts[i], 0)
+        if !name.is_empty() && parts[i][end..parts[i].len()].starts_with(".blood") && there("$root/$folder/$name.blood") { out.push("$folder/$name.blood"); continue }
+        if !name.is_empty() && parts[i][end..parts[i].len()].starts_with("/") && there("$root/$folder/$name") && !names("$root/$folder/$name").any({ f => f.ends_with(".blood") }) { continue }
+        return (out, true)
+    }
+    (out, false)
+}
+
 /// All the work of a version.
 pub fn all_work(root: str, whole_lot: bool) -> Vec<Work> needs { std.sys.Fs, std.sys.Env } fails { Stop } {
     let out = Vec.new<Work>()
@@ -69,26 +83,34 @@ pub fn all_work(root: str, whole_lot: bool) -> Vec<Work> needs { std.sys.Fs, std
         if words != line { out.push(Work { id: "essais/$dir", kind: "essais", dir: dir.clone(), steps: [step("test")], part: .None, own: [], guess: 30_000, starts: true }) }
         out.push(Work { id: "types/$dir", kind: "types et lint", dir: dir.clone(), steps: [step(w) for w in words.split(" ")], part: .None, own: [], guess: 30_000 }) } }
     let all = packs(root)?
+    let alone_named = Map.new<str, Vec<str>>()
     let (asks, count, starts) = (Map.new<str, Vec<str>>(), Map.new<str, u64>(), Set.new<str>())
     for p in all {
         let text = std.sys.Fs.read_text("$root/${p.folder}/package.blood") ?? ""
         let more = quoted_deps(text)
+        let only = Vec.new<str>()
         let n: u64 = 0
         for f in names("$root/${p.folder}") {
             if !f.ends_with(".blood") { continue }
             let source = read("$root/${p.folder}/$f")?
             n += times("\n$source", "\ntest \"")
             if source.contains("proof.") || source.contains("std.sys.Process") || source.contains("namespace proof") { let _ = starts.insert(p.name.clone()) }
-            for q in all { if q.name != p.name && !more.contains(q.name) && (source.contains("${q.folder}/") || source.contains("../${last_word(q.folder)}/")) { more.push(q.name.clone()) } }
+            for q in all { if q.name != p.name && !more.contains(q.name) {
+                let (sources, whole_folder) = named_in(root, source, q.folder)
+                for s in sources { if !only.contains(s) { only.push(s.clone()) } }
+                if whole_folder || source.contains("../${last_word(q.folder)}/") { more.push(q.name.clone()) }
+            } }
         }
         asks.insert(p.name.clone(), more)
+        alone_named.insert(p.name.clone(), only)
         count.insert(p.name.clone(), n)
     }
     for p in all {
         let n = count.lookup(p.name) ?? 0
         if n == 0 || p.folder.split("/")[0] != "studio" || there("$root/${p.folder}/package.lock") || !member(root, p.folder) { continue }
         let own = Vec.new<str>()
-        for f in sources_of_tests(all, asks, p.name) { if f != "studio/proof" || p.name == "proof" { own.push("$f/*") } }
+        for f in sources_of_tests(all, asks, p.name) { if f != "studio/proof" || p.name == "proof" { own.push(if f == p.folder { "$f/*" } else { "$f/+" }) } }
+        for f in alone_named.lookup(p.name) ?? Vec.new<str>() { if !own.contains(f) { own.push(f.clone()) } }
         // Every test that starts a program uses a little of this package: only the files it needs.
         if p.name != "proof" { for f in files_used(root, p.folder, "studio/proof", "proof")? { own.push(f.clone()) } }
         out.push(Work { id: "paquet/${p.name}", kind: "essais", dir: "studio", steps: [["blood", "test", p.name.clone(), "--timeout", "900"]], part: .None, own: own.clone(), guess: n * 500, package: p.name.clone(), starts: starts.contains(p.name) || n > 16 })
@@ -260,7 +282,7 @@ priv fn may_read(work: Work, path: str) -> bool {
 // -------------------------------------------------------------------- doing
 
 /// Plain data for the workers.
-priv struct Shop { whole: Whole, lanes: str, home: str, width: u64, env: Vec<str>, cores: Cores, compiler: str, tells: bool }
+priv struct Shop { whole: Whole, lanes: str, home: str, width: u64, env: Vec<str>, cores: Cores, compiler: str, tells: bool, until: u64 }
 
 priv fn lane_free(s: Shop) -> (u64, std.sys.Fs.Lock) needs { std.sys.Fs, std.sys.Clock } fails { Stop } {
     loop {
@@ -335,11 +357,13 @@ priv fn groups_of(s: Shop, work: Work) -> Vec<Work> needs { std.sys.Process, std
         // What cannot be listed is done in one piece: nothing is forgotten.
         if !r.ok() || lines.is_empty() { return [work.clone()] }
         lines = [key].to_vec()
-        for n in listed_tests("${r.out}${r.err}") { lines.push(n.clone()) }
+        // `blood test theme` takes the tests of `theme_cli` too: each package has its own work.
+        for n in listed_tests("${r.out}${r.err}") { if work.package.is_empty() || n.starts_with("${work.package}.") { lines.push(n.clone()) } }
         let _ = try { folder("${s.home}/lists")?; write(file, std.text.join(lines, "\n"))?; true }
     }
     let names = lines[1..lines.len()].to_vec()
-    let many = std.num.min((names.len() + GROUP - 1) / GROUP, if work.package == "desk" { 6 } else { MOST_GROUPS })
+    let size = if work.dir == "docs/epreuve" { 1 } else if HEAVY.any({ h => h == work.package }) { 2 } else { GROUP }
+    let many = std.num.min((names.len() + size - 1) / size, if work.package == "desk" { 6 } else { MOST_GROUPS })
     let out = Vec.new<Work>()
     for g in 0..many {
         let words: Vec<str> = ["blood", "test"]
@@ -350,8 +374,11 @@ priv fn groups_of(s: Shop, work: Work) -> Vec<Work> needs { std.sys.Process, std
     }
     out
 }
-/// So many tests in one group: what one test read counts for the others of its group.
-priv const GROUP: u64 = 2
+/// So many tests in one group: what one test read counts for the others of its group. To
+/// start a group costs two to eight seconds: two by two, the whole takes half an hour more.
+priv const GROUP: u64 = 8
+/// Those whose tests last ten seconds or more go two by two.
+priv const HEAVY: [str; 10] = ["theme", "theme_cli", "mcp", "vm", "lignes_cli", "ops", "git", "balance", "variant", "robot"]
 /// And so many groups at most. Each is a program to make, a second or two ; for the window
 /// (`desk`), half a minute.
 priv const MOST_GROUPS: u64 = 60
@@ -424,7 +451,7 @@ priv fn changed_since(root: str, commit: str) -> Vec<str> needs { std.sys.Proces
 }
 
 /// What the person asked: `since` is a commit that was green, `fresh` does everything again.
-pub struct Asked { pub since: str, pub fresh: bool, pub whole_lot: bool, pub only: Vec<str> }
+pub struct Asked { pub since: str, pub fresh: bool, pub whole_lot: bool, pub only: Vec<str>, pub minutes: u64 = 0 }
 
 pub fn version(root: str, a: Asked) -> Version needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.FsSys } fails { Stop } {
     let clock = std.time.Timer.start()
@@ -449,7 +476,7 @@ pub fn version(root: str, a: Asked) -> Version needs { std.sys.Process, std.sys.
         let env = clean_env()
         let compiler = run(["blood", "--version"], 30).out.trim().clone()
         must(!compiler.is_empty(), "the compiler does not answer")?
-        let shop = Shop { whole: w, lanes: lanes.clone(), home: home.clone(), width, env, cores: cores(), compiler, tells: disk_tells("$lanes/disk") }
+        let shop = Shop { whole: w, lanes: lanes.clone(), home: home.clone(), width, env, cores: cores(), compiler, tells: disk_tells("$lanes/disk"), until: if a.minutes == 0 { 0 } else { a.minutes * 60_000 } }
         if !shop.tells { out.not_proven.push("ce disque ne dit pas ce qui est lu : rien ne peut être repris la prochaine fois") }
         let todo = Vec.new<Work>()
         let plan = Vec.new<Work>()
@@ -478,18 +505,24 @@ pub fn version(root: str, a: Asked) -> Version needs { std.sys.Process, std.sys.
             }
             todo.push(move work)
         }
-        // The longest first: no core waits for a long one at the end.
-        todo.sort_by({ (x: Work, y: Work) -> std.Ordering => if x.guess == y.guess { x.id.cmp(y.id) } else if x.guess > y.guess { .Less } else { .Greater } })
+        // The longest first: no core waits for a long one at the end. In a short look, the
+        // shortest first: the most answers.
+        todo.sort_by({ (x: Work, y: Work) -> std.Ordering => if x.guess == y.guess { x.id.cmp(y.id) } else if (x.guess > y.guess) == (a.minutes == 0) { .Less } else { .Greater } })
         std.sys.Stdio.eprintln("${todo.len()} travaux, ${out.kept} repris, ${out.since} non touchés")
         let (lonely, beside) = (Vec.new<Work>(), Vec.new<Work>())
         for t in todo { if (if t.part is .Some(p) { alone(p) } else { false }) { lonely.push(t.clone()) } else { beside.push(t.clone()) } }
-        let all = [done(shop, t, true) for t in lonely]
-        let crowd = std.tasks.for_n_bounded(beside.len(), width) { i => done(shop, beside[i], false) }
+        // Those that want the whole machine are not for a short look.
+        let all = [if shop.until > 0 { Record { id: t.id.clone(), key: "", state: "waiting", why: "", milliseconds: 0, alone: false, reads: [] } } else { done(shop, t, true) } for t in lonely]
+        let crowd = std.tasks.for_n_bounded(beside.len(), width) { i =>
+            // No time left for this one: it is said, and done the next time.
+            if shop.until > 0 && clock.elapsed_ms() + beside[i].guess > shop.until { Record { id: beside[i].id.clone(), key: "", state: "waiting", why: "", milliseconds: 0, alone: false, reads: [] } } else { done(shop, beside[i], false) }
+        }
         for r in crowd { all.push(r.clone()) }
         // What failed beside others is done once more with the machine for itself. Both are said.
         for i in 0..all.len() {
             if all[i].state != "failed" || i < lonely.len() { continue }
             let work = beside[i - lonely.len()].clone()
+            if shop.until > 0 && clock.elapsed_ms() + all[i].milliseconds > shop.until { all[i].why = "pas rejoué seul, faute de temps\n${all[i].why}"; continue }
             // The tests that failed, and not the whole package: the others have passed.
             let some = if work.steps.len() == 1 { all[i].tests.clone() } else { Vec.new<str>() }
             let again = done(shop, work, true, some)
@@ -501,7 +534,9 @@ pub fn version(root: str, a: Asked) -> Version needs { std.sys.Process, std.sys.
             out.alone.push("${again.id} : ${last_lines(all[i].why)}")
             all[i] = again
         }
-        out.done = all.len()
+        let waiting = [r.id.clone() for r in all if r.state == "waiting"]
+        if !waiting.is_empty() { out.waiting = waiting.len(); out.not_proven.push("${waiting.len()} travaux, faute de temps (${few(waiting, 8)}) : la même commande sans --minutes") }
+        out.done = all.len() - waiting.len()
         let (sum, longest) = (0u64, 0u64)
         for i in 0..all.len() {
             sum += all[i].milliseconds
@@ -521,14 +556,14 @@ pub fn version(root: str, a: Asked) -> Version needs { std.sys.Process, std.sys.
     if !a.only.is_empty() { out.not_proven.push("le reste de la version : seulement ${std.text.join(a.only, ", ")}") }
     if !there("$root/build/BloodStudio") { out.not_proven.push("la fenêtre (make native) n'est pas construite : ni elle, ni make smoke-editor") } else { out.not_proven.push("make smoke-editor") }
     out.not_proven.push("les essais en Python et en JavaScript : make test, node --test tests/*.test.mjs")
-    out.ok = out.red.is_empty()
-    out.state = if out.red.is_empty() { "VERT" } else { "ROUGE" }
+    out.ok = out.red.is_empty() && out.waiting == 0
+    out.state = if !out.red.is_empty() { "ROUGE" } else if out.waiting > 0 { "PAS FINI" } else { "VERT" }
     out.milliseconds = clock.elapsed_ms()
     out
 }
 
 priv fn touches(w: Whole, reads: Vec<str>, path: str) -> bool {
-    for r in reads { if r == path || r.ends_with("/*") && path.starts_with(r[0..r.len() - 1]) { return true } }
+    for r in reads { if r == path || (r.ends_with("/*") || r.ends_with("/+") && !path.ends_with("_tests.blood")) && path.starts_with(r[0..r.len() - 1]) { return true } }
     // A file that is gone or new changes the list of its folder.
     w.sums.lookup(path).is_none() && reads.contains("${std.path.parent(path) ?? ""}/")
 }
