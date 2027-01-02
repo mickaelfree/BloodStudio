@@ -58,7 +58,7 @@ Roblox dit que ces choses coûtent, et donne rarement un nombre. Lu le 1er janvi
 | `objets.vus` | 5 000 blocs dans la vue la plus chargée | calculé : 25 endroits, 8 directions, 500 studs ; un mur ne cache rien |
 | `objets.envoyes`, `fichiers`, `attentes` | 20 000, 300, 30 | compté |
 
-Triangles : un bloc en a 12, un coin 8 ; une boule (224) et un cylindre (96) sont estimés ; une forme de Roblox n'est pas comptée et c'est dit. Images : 4 octets par point, donc au plus.
+Triangles : un bloc en a 12, un coin 8 ; une boule (224) et un cylindre (96) sont estimés ; une forme gardée dans la place ([maillage](../maillage/README.md)) est comptée à son niveau le plus fin ; une forme de Roblox ne l'est pas et c'est dit. Images : 4 octets par point, donc au plus.
 
 ## Preuves
 

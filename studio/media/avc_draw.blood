@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What was read of an H.264 picture becomes points. Nothing here looks at the
+// bits: the next pictures are read meanwhile.
+namespace media
+
+/// The points of a picture.
+pub struct Paint { light: Vec<u8>, tint: [Vec<u8>; 2] }
+
+pub fn Paint.new(n: u64) -> Paint {
+    Paint { light: Vec.filled<u8>(n * 256 + TAIL, 128), tint: [Vec.filled<u8>(n * 64 + TAIL, 128), Vec.filled<u8>(n * 64 + TAIL, 128)] }
+}
+
+/// A piece that comes from past pictures: where, and its size, in small blocks.
+@derive(Copy)
+pub struct Patch { x: u16, y: u16, w: u8, h: u8 }
+
+/// A number that is not zero, and its place among those of its block.
+@derive(Copy)
+pub struct Number { at: u32, v: i32 }
+
+@derive(Copy)
+pub struct Span { from: u32, to: u32 }
+
+/// A picture that was read: what its blocks are, where they come from, and their numbers.
+pub struct Draft {
+    cols: u64, rows: u64, kind: Vec<u8>, part: Vec<u32>, qp: Vec<u8>, filled: Vec<u16>, pattern: Vec<u8>, tint_way: Vec<u8>, way: Vec<u8>, count2: [Vec<u8>; 2],
+    mv: [Vec<Mv>; 2], index: [Vec<i8>; 2], who: [Vec<i32>; 2],
+    patches: Vec<Patch>, numbers: Vec<Number>, patch_at: Vec<Span>, number_at: Vec<Span>, slices: Vec<Slice>,
+}
+
+// ---- Pieces from past pictures ----
+
+pub fn Draft.slice_of(d: Draft, mb: u64) -> view Slice { d.slices[d.part[mb].to_u64() - 1] }
+
+// Draws a piece in one plane, whose first row in `out` is `top`.
+@overflow(wrap)
+priv fn Draft.patch(d: Draft, mut t: Table, q: Patch, plane: u64, past: [Paint], mut out: [u8], top: u64) {
+    let (x4, y4) = (q.x.to_u64(), q.y.to_u64())
+    let s = d.slice_of((y4 >> 2) * d.cols + (x4 >> 2))
+    let wide = d.cols * 4
+    let at = y4 * wide + x4
+    let e = eighth(at, wide)
+    let (i0, i1) = (d.index[0][e], d.index[1][e])
+    let small: u64 = if plane == 0 { 4 } else { 2 }
+    let (p, w, h) = (Plane { w: wide * small, h: d.rows * 4 * small }, q.w.to_u64() * small, q.h.to_u64() * small)
+    let to = (y4 * small - top) * p.w + x4 * small
+    let first = if i0 >= 0 { 0u64 } else { 1 }
+    let index = (if first == 0 { i0 } else { i1 }).to_u64()
+    let v = d.mv[first][at]
+    past_piece(mut t, past[s.slots[first][index]], plane, p, (x4 * 16).to_i32() + v.x.to_i32(), (y4 * 16).to_i32() + v.y.to_i32(), w, h, mut out, to, p.w)
+    let group: u64 = if plane == 0 { 0 } else { 1 }
+    if i0 >= 0 && i1 >= 0 {
+        let u = d.mv[1][at]
+        // The second piece waits in `table`, rows of 32.
+        let second = std.mem.take(mut t.second)
+        past_piece(mut t, past[s.slots[1][i1.to_u64()]], plane, p, (x4 * 16).to_i32() + u.x.to_i32(), (y4 * 16).to_i32() + u.y.to_i32(), w, h, mut second, 0, 32)
+        let heavy = if s.implied { s.heavy[i0.to_u64() * 32 + i1.to_u64()] } else { 32 }
+        if s.head.explicit {
+            let (a, b) = (s.head.weights[0][i0.to_u64()], s.head.weights[1][i1.to_u64()])
+            weighed(mut out, to, p.w, second, w, h, a.scale[plane], b.scale[plane], (a.more[plane] + b.more[plane] + 1) >> 1, s.head.shift[group].to_i32())
+        } else if heavy != 32 { weighed(mut out, to, p.w, second, w, h, 64 - heavy, heavy, 0, 5) }
+        else { mixed(mut out, to, p.w, second, w, h) }
+        t.second = second
+        return
+    }
+    if s.head.explicit {
+        let a = s.head.weights[first][index]
+        if a.scale[plane] != 1i32 << s.head.shift[group].to_i32() || a.more[plane] != 0 { faded(mut out, to, p.w, w, h, a.scale[plane], a.more[plane], s.head.shift[group].to_i32()) }
+    }
+}
+
+// Two calls: a choice between two planes would copy one.
+@inline
+priv fn past_piece(mut t: Table, f: Paint, plane: u64, p: Plane, x: i32, y: i32, w: u64, h: u64, mut out: [u8], to: u64, step: u64) {
+    if plane == 0 { light_from(mut t, f.light, p, x, y, w, h, mut out, to, step) } else { tint_from(mut t, f.tint[plane - 1], p, x, y, w, h, mut out, to, step) }
+}
+
+// ---- Numbers ----
+
+// Puts the numbers of a block that belong to a plane where they are added from.
+priv fn Draft.load(d: Draft, mb: u64, plane: u64, mut coef: [i32]) {
+    let span = d.number_at[mb]
+    let (from, to): (u32, u32) = match plane { 0 => (0, 256), 1 => (256, 320), _ => (320, 384) }
+    for k in span.from..span.to { let n = d.numbers[k.to_u64()]; if n.at >= from && n.at < to { coef[n.at.to_u64()] = n.v } }
+}
+
+// Adds the numbers of a colour. `at` is the first point of the block.
+@overflow(wrap)
+priv fn Draft.add_tint(d: Draft, mb: u64, c: u64, mut coef: [i32], mut out: [u8], at: u64, w: u64) {
+    let level = d.pattern[mb] >> 4
+    if level == 0 { return }
+    let (x, y) = (mb % d.cols, mb / d.cols)
+    for i in 0u64..4 {
+        let (k, to) = (256 + (c * 4 + i) * 16, at + (i >> 1) * 4 * w + (i & 1) * 4)
+        if level == 2 && d.count2[c][(y * 2 + (i >> 1)) * d.cols * 2 + x * 2 + (i & 1)] != 0 { add4(mut coef, k, mut out, to, w) }
+        else if coef[k] != 0 { add_flat(coef[k], 4, mut out, to, w); coef[k] = 0 }
+    }
+}
+
+@overflow(wrap)
+priv fn Draft.add_small(d: Draft, mb: u64, k: u64, mut coef: [i32], mut out: [u8], at: u64, w: u64) {
+    let (x, y) = (AT_X[k].to_u64(), AT_Y[k].to_u64())
+    let to = at + y * 4 * w + x * 4
+    if (d.filled[mb] >> (y * 4 + x).to_u16()) & 1 == 1 { add4(mut coef, k * 16, mut out, to, w) }
+    else if coef[k * 16] != 0 { add_flat(coef[k * 16], 4, mut out, to, w); coef[k * 16] = 0 }
+}
+
+@overflow(wrap)
+priv fn Draft.add_big(d: Draft, mb: u64, q: u64, mut coef: [i32], mut out: [u8], at: u64, w: u64) {
+    let (x, y) = ((q & 1) * 8, (q >> 1) * 8)
+    if (d.filled[mb] >> (y + x / 4).to_u16()) & 1 == 1 { add8(mut coef, q * 64, mut out, at + y * w + x, w) }
+}
+
+// What a whole block that is on whole points comes from: nothing when it is not one.
+@derive(Copy, Eq)
+priv struct Lift { part: u32, i0: i8, i1: i8, a: Mv, b: Mv }
+
+@inline @overflow(wrap)
+priv fn Draft.lift(d: Draft, mb: u64, fine: i16) -> Option<Lift> {
+    let span = d.patch_at[mb]
+    if d.kind[mb] & INSIDE != 0 || span.to != span.from + 1 || d.patches[span.from.to_u64()].w != 4 || d.patches[span.from.to_u64()].h != 4 { return .None }
+    let (x, y) = (mb % d.cols, mb / d.cols)
+    let (at, e) = (y * 4 * d.cols * 4 + x * 4, y * 2 * d.cols * 2 + x * 2)
+    let l = Lift { part: d.part[mb], i0: d.index[0][e], i1: d.index[1][e], a: STILL, b: STILL }
+    if l.i0 >= 0 { l.a = d.mv[0][at] }
+    if l.i1 >= 0 { l.b = d.mv[1][at] }
+    if (l.a.x | l.a.y | l.b.x | l.b.y) & fine != 0 { .None } else { .Some(l) }
+}
+
+// A still picture, or one that scrolls, has many such blocks side by side:
+// they are copied together. Returns how many were, from the block `mb`.
+@overflow(wrap)
+priv fn Draft.lifted(d: Draft, mb: u64, plane: u64, past: [Paint], mut out: [u8], to: u64) -> u64 {
+    let (fine, n): (i16, u64) = if plane == 0 { (3, 16) } else { (7, 8) }
+    let .Some(l) = d.lift(mb, fine) else { return 0 }
+    let s = d.slice_of(mb)
+    let two = l.i0 >= 0 && l.i1 >= 0
+    if s.head.explicit || (two && s.implied && s.heavy[l.i0.to_u64() * 32 + l.i1.to_u64()] != 32) { return 0 }
+    let (x, w, h) = (mb % d.cols, d.cols * n, d.rows * n)
+    let many: u64 = 1
+    while x + many < d.cols { let .Some(o) = d.lift(mb + many, fine) else { break }; if o != l { break }; many += 1 }
+    let wide = many * n
+    let from: [u64; 2] = [0; 2]
+    for k in 0u64..2 {
+        if (if k == 0 { l.i0 } else { l.i1 }) < 0 { continue }
+        let v = if k == 0 { l.a } else { l.b }
+        let down = if plane == 0 { 2i64 } else { 3 }
+        let (px, py) = ((x * n).to_i64() + (v.x.to_i64() >> down), (mb / d.cols * n).to_i64() + (v.y.to_i64() >> down))
+        if px < 0 || py < 0 || px + wide.to_i64() > w.to_i64() || py + n.to_i64() > h.to_i64() { return 0 }
+        from[k] = py.to_u64() * w + px.to_u64()
+    }
+    let first = if l.i0 >= 0 { 0u64 } else { 1 }
+    let a = past[s.slots[first][(if first == 0 { l.i0 } else { l.i1 }).to_u64()]]
+    if !two { if plane == 0 { copied(a.light, from[first], mut out, to, w, wide, n) } else { copied(a.tint[plane - 1], from[first], mut out, to, w, wide, n) }; return many }
+    let b = past[s.slots[1][l.i1.to_u64()]]
+    if plane == 0 { averaged(a.light, from[0], b.light, from[1], mut out, to, w, wide, n) } else { averaged(a.tint[plane - 1], from[0], b.tint[plane - 1], from[1], mut out, to, w, wide, n) }
+    many
+}
+
+@overflow(wrap)
+priv fn copied(src: [u8], from: u64, mut out: [u8], to: u64, w: u64, wide: u64, n: u64) {
+    for r in 0..n { hevc.keep(mut out[to + r * w..to + r * w + wide], src[from + r * w..from + r * w + wide]) }
+}
+
+@overflow(wrap)
+priv fn averaged(a: [u8], from: u64, b: [u8], from2: u64, mut out: [u8], to: u64, w: u64, wide: u64, n: u64) {
+    for r in 0..n {
+        let (p, q, o, x) = (from + r * w, from2 + r * w, to + r * w, 0u64)
+        while x + 16 <= wide {
+            let (u, v) = (std.simd.u8x16.load_slice(a, p + x), std.simd.u8x16.load_slice(b, q + x))
+            std.simd.u8x16.store_slice((u | v) - (((u ^ v) >> std.simd.u8x16.splat(1)) & std.simd.u8x16.splat(127)), mut out, o + x)
+            x += 16
+        }
+        while x < wide { out[o + x] = ((a[p + x].to_u32() + b[q + x].to_u32() + 1) >> 1).to_u8(); x += 1 }
+    }
+}
+
+// Some rows of blocks that come from past pictures, in one plane.
+@overflow(wrap)
+priv fn Draft.moved_rows(d: Draft, plane: u64, from: u64, past: [Paint], mut out: [u8]) {
+    let (t, coef, n) = (Table.new(), Vec.filled<i32>(384, 0), if plane == 0 { 16u64 } else { 8 })
+    let w = d.cols * n
+    for y in from..std.num.min(from + DEEP, d.rows) { let ready: u64 = 0; for x in 0..d.cols {
+        let mb = y * d.cols + x
+        if d.kind[mb] & INSIDE != 0 { continue }
+        if x >= ready { ready = x + d.lifted(mb, plane, past, mut out, (y - from) * n * w + x * n) }
+        let span = d.patch_at[mb]
+        if x >= ready { for k in span.from..span.to { d.patch(mut t, d.patches[k.to_u64()], plane, past, mut out, from * n) } }
+        if d.pattern[mb] == 0 { continue }
+        d.load(mb, plane, mut coef)
+        let at = (y - from) * n * w + x * n
+        if plane > 0 { d.add_tint(mb, plane - 1, mut coef, mut out, at, w); continue }
+        for q in 0u64..4 {
+            if (d.pattern[mb] >> q.to_u8()) & 1 == 0 { continue }
+            if d.kind[mb] & SIZE8 != 0 { d.add_big(mb, q, mut coef, mut out, at, w) } else { for k in q * 4..q * 4 + 4 { d.add_small(mb, k, mut coef, mut out, at, w) } }
+        }
+    } }
+}
+
+// ---- Blocks made from this picture ----
+
+// Which neighbours may be looked at: when blocks are closed, only those made the same way.
+priv fn Draft.around(d: Draft, mb: u64) -> Around {
+    let (x, y, cols, part) = (mb % d.cols, mb / d.cols, d.cols, d.part[mb])
+    let closed = d.slice_of(mb).closed
+    let a = Around { left: x > 0 && d.part[mb - 1] == part, top: false, right: false, corner: false }
+    if y > 0 { a.top = d.part[mb - cols] == part; a.right = x + 1 < cols && d.part[mb - cols + 1] == part; a.corner = x > 0 && d.part[mb - cols - 1] == part }
+    if closed {
+        if a.left { a.left = d.kind[mb - 1] & INSIDE != 0 }
+        if a.top { a.top = d.kind[mb - cols] & INSIDE != 0 }
+        if a.right { a.right = d.kind[mb - cols + 1] & INSIDE != 0 }
+        if a.corner { a.corner = d.kind[mb - cols - 1] & INSIDE != 0 }
+    }
+    a
+}
+
+// The block `mb` in one plane. `at` is its first point in `out`.
+@overflow(wrap)
+priv fn Draft.inside_block(d: Draft, mb: u64, plane: u64, mut coef: [i32], mut out: [u8], at: u64) {
+    let (kind, w) = (d.kind[mb], d.cols * (if plane == 0 { 16 } else { 8 }))
+    d.load(mb, plane, mut coef)
+    if kind & RAW != 0 {
+        let (n, from) = if plane == 0 { (16u64, 0u64) } else { (8u64, 192 + plane * 64) }
+        for y in 0..n { for x in 0..n { out[at + y * w + x] = coef[from + y * n + x].to_u8(); coef[from + y * n + x] = 0 } }
+        return
+    }
+    let a = d.around(mb)
+    if plane > 0 {
+        // For a colour the order is mean, across, down, slope.
+        let _ = inside_whole(mut out, at, w, 8, [2u64, 1, 0, 3][(d.tint_way[mb] & 3).to_u64()], a)
+        d.add_tint(mb, plane - 1, mut coef, mut out, at, w)
+        return
+    }
+    let wide = d.cols * 4
+    let small = mb / d.cols * 4 * wide + mb % d.cols * 4
+    if kind & WHOLE != 0 {
+        let _ = inside_whole(mut out, at, w, 16, d.way[small].to_u64(), a)
+        for k in 0u64..16 { d.add_small(mb, k, mut coef, mut out, at, w) }
+    } else if kind & BIG != 0 { for q in 0u64..4 {
+        let (x, y) = (q & 1, q >> 1)
+        let _ = inside(mut out, at + y * 8 * w + x * 8, w, 8, d.way[small + y * 2 * wide + x * 2].to_u64(), a.of_big(q))
+        d.add_big(mb, q, mut coef, mut out, at, w)
+    } } else { for k in 0u64..16 {
+        let (x, y) = (AT_X[k].to_u64(), AT_Y[k].to_u64())
+        let _ = inside(mut out, at + y * 4 * w + x * 4, w, 4, d.way[small + y * wide + x].to_u64(), a.of_small(k))
+        d.add_small(mb, k, mut coef, mut out, at, w)
+    } }
+}
+
+@derive(Copy)
+priv struct Insider { d: view Draft }
+impl hevc.Weaver for Insider {
+    @overflow(wrap)
+    fn work(w: Insider, b: hevc.Bit, mut points: [u8]) {
+        let (coef, n, d) = (Vec.filled<i32>(384, 0), if b.loom == 0 { 16u64 } else { 8 }, w.d)
+        for x in b.from..b.to {
+            let mb = b.row * d.cols + x
+            if d.kind[mb] & INSIDE != 0 { d.inside_block(mb, b.loom, mut coef, mut points, ((b.row - b.top) * n + b.lap) * d.cols * n + x * n) }
+        }
+    }
+}
+
+// ---- The edges, and the whole picture ----
+
+@derive(Copy)
+priv struct Smoother { d: view Draft, force: [u8] }
+impl hevc.Weaver for Smoother {
+    @overflow(wrap)
+    fn work(w: Smoother, b: hevc.Bit, mut points: [u8]) {
+        let (n, d) = (if b.loom == 0 { 16u64 } else { 8 }, w.d)
+        for x in b.from..b.to {
+            let mb = b.row * d.cols + x
+            let force = w.force[mb * FORCES..(mb + 1) * FORCES]
+            if force[0] != 0 { d.smooth_block(mb, b.loom, force, mut points, ((b.row - b.top) * n + b.lap) * d.cols * n + x * n) }
+        }
+    }
+}
+
+// Rows of blocks done by the same hand.
+priv const DEEP: u64 = 8
+
+/// Fills `p`. `past` has the pictures it looks at.
+pub fn Draft.draw(d: Draft, past: [Paint], mut p: Paint) needs { std.tasks.Tasks } {
+    let (w, n) = (d.cols * 16, d.cols * d.rows)
+    if !d.patches.is_empty() {
+        std.tasks.par_for_chunks_mut(mut p.light, DEEP * 16 * w) { k, mut out => if k * DEEP < d.rows { d.moved_rows(0, k * DEEP, past, mut out) } }
+        for c in 0u64..2 { std.tasks.par_for_chunks_mut(mut p.tint[c], DEEP * 4 * w) { k, mut out => if k * DEEP < d.rows { d.moved_rows(c + 1, k * DEEP, past, mut out) } } }
+    }
+    let inside: u64 = 0
+    for k in d.kind { if k & INSIDE != 0 { inside += 1 } }
+    let smooth = false
+    for s in d.slices { if s.head.smoothing != 1 { smooth = true } }
+    if inside > 0 { d.woven(mut p, 1, true, inside * 8 > n, Insider { d }) }
+    if smooth {
+        let force = Vec.zeroed_u8(n * FORCES)
+        std.tasks.par_for_chunks_mut(mut force, d.cols * DEEP * FORCES) { k, mut out => for i in 0..out.len() / FORCES { d.forces(k * d.cols * DEEP + i, mut out[i * FORCES..(i + 1) * FORCES]) } }
+        let busy: u64 = 0
+        for mb in 0..n { if force[mb * FORCES] != 0 { busy += 1 } }
+        d.woven(mut p, 4, false, busy * 2 > n, Smoother { d, force })
+    }
+    
+}
+
+priv fn Draft.woven<W: hevc.Weaver + std.Shareable>(d: Draft, mut p: Paint, lap: u64, reach: bool, heavy: bool, work: W) needs { std.tasks.Tasks } {
+    let w = d.cols * 16
+    let low = if lap > 2 { 2 } else { lap }
+    // Pushed one by one: a list made from an array would be a copy.
+    let looms = Vec.new<hevc.Loom>()
+    looms.push(hevc.Loom { data: std.mem.take(mut p.light), wide: w, cell: 16, tall: 16, halves: 1, lap, reach })
+    for c in 0u64..2 { looms.push(hevc.Loom { data: std.mem.take(mut p.tint[c]), wide: w / 2, cell: 8, tall: 8, halves: 1, lap: low, reach }) }
+    // Little to do: one hand for each plane is quicker than many that wait for each other.
+    if heavy { hevc.weave(mut looms, hevc.Cut.of(d.rows, d.cols, 16), work) }
+    else { std.tasks.par_for_chunks_mut(mut looms, 1) { k, mut l => for row in 0..d.rows { work.work(hevc.Bit { loom: k, row, from: 0, to: d.cols, top: 0, lap: 0 }, mut l[0].data.slice_mut(0, l[0].data.len())) } } }
+    p.light = std.mem.take(mut looms[0].data)
+    for c in 0u64..2 { p.tint[c] = std.mem.take(mut looms[c + 1].data) }
+}
+
+// ---- What is asked by the reader, in order ----
+
+@derive(Copy, Eq)
+pub enum Ask { Draw, Copy, Show }
+
+/// One thing to do with the places where pictures are: fill `slot` from a
+/// draft or from the place `other`, or show it.
+pub struct Task { ask: Ask, draft: Option<Draft>, slot: u64, other: u64, blocks: u64, tag: u64, wide: u64, hidden: [u64; 4] }
+
+pub struct Painter { paints: Vec<Paint>, ready: Vec<Shot> }
+
+pub fn Painter.new() -> Painter { Painter { paints: [], ready: [] } }
+
+pub fn Painter.obey(mut p: Painter, mut orders: Vec<Task>) needs { std.tasks.Tasks } {
+    for k in 0..orders.len() {
+        let (ask, slot, other, blocks) = (orders[k].ask, orders[k].slot, orders[k].other, orders[k].blocks)
+        while p.paints.len() <= slot { p.paints.push(Paint.new(1)) }
+        if ask == .Show { let s = p.cut(orders[k]); p.ready.push(move s); continue }
+        let mine = std.mem.replace(mut p.paints[slot], Paint.new(0))
+        if mine.light.len() != blocks * 256 + TAIL { mine = Paint.new(blocks) }
+        if ask == .Copy {
+            if other < p.paints.len() && p.paints[other].light.len() == mine.light.len() {
+                hevc.keep(mut mine.light, p.paints[other].light)
+                for c in 0u64..2 { hevc.keep(mut mine.tint[c], p.paints[other].tint[c]) }
+            }
+        } else {
+            let .Some(draft) = std.mem.replace(mut orders[k].draft, .None) else { continue }
+            let d = move draft
+            d.draw(p.paints, mut mine)
+        }
+        p.paints[slot] = move mine
+    }
+}
+
+// The picture without its hidden edges.
+priv fn Painter.cut(p: Painter, o: Task) -> Shot {
+    let (wide, high, hidden) = (o.wide, o.blocks * 256 / o.wide, o.hidden)
+    let f = p.paints[o.slot]
+    let (w, h) = (wide - hidden[0] - hidden[1], high - hidden[2] - hidden[3])
+    let out = Vec.with_capacity<u8>(w * h * 3 / 2)
+    for y in 0..h { let at = (y + hidden[2]) * wide + hidden[0]; out.push_bytes(f.light[at..at + w]) }
+    for c in 0u64..2 { for y in 0..h / 2 { let at = (y + hidden[2] / 2) * (wide / 2) + hidden[0] / 2; out.push_bytes(f.tint[c][at..at + w / 2]) } }
+    Shot { w, h, planes: out, tag: o.tag }
+}

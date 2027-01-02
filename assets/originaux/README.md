@@ -22,6 +22,8 @@ build/studio pixel JEU IconePiece                       dessiner une icône
 | Thèmes pirate, bonbon, espace, grimoire, mine | CanonBronze, Barque, AncreRouillee, Tonnelet, DonutGeant, CornetGlace, Soucoupe, Satellite, PileLivres, Chaudron, Chandelier, RocheOr, CristauxGrotte |
 | Icônes, 18 pixels | IconeAnimal, IconeBouclier, IconeCadeau, IconeCle, IconeCoeur, IconeCoffre, IconeEclair, IconeEpee, IconeEtoile, IconeGemme, IconePiece, IconePotion |
 
+Treize navires, leurs tourelles et leur port sont à part, en modèles entiers : [navires](navires/README.md).
+
 ## Quarante objets plus travaillés
 
 Araignee, BatonMage, Bouclier, CadeauRuban, CasqueChevalier, ChampiFache, Chat, Chien, CleOr, CoeurVie, CoffreRoyal, CoupeVictoire, Dragonnet, DrapeauEtape, FourPain, Gelee, GemmeBleue, Gobelin, GolemPierre, Hache, Kart, LameTournante, Lapin, Licorne, Marteau, OeufMystere, Pelle, PieceOr, Pingouin, Pioche, PotionVie, PotionVitesse, Presse, RobotGarde, RocheOr, SacADos, SacOr, Squelette, Tremplin, UsineCheminees.

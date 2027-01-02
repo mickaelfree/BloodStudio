@@ -1,0 +1,977 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 7b of the runtime for existing games: the feet of a character. What it stands on,
+// how it falls, how a speed throws it, how it jumps, how it sits.
+namespace sim
+
+// A body that stands costs nothing: it is looked at again only when it moved, or when the
+// part under its feet changed (`node.feet`, in the fourth slot of a part).
+priv const EXISTING_BODIES: str = r##"
+;(function()
+local states = setmetatable({}, { __mode = "k" }) -- body -> what follows, in `birth`
+local doubts, airs = {}, {} -- to look at in the next image; in the air, or pushed along the ground
+local STATE, abs = Enum.HumanoidStateType, math.abs
+-- Not confirmed, no page gives these numbers: a floor that is less than a stair (1.2 stud)
+-- under the feet holds the body where it is, without a fall; who is pushed along the ground brakes as a
+-- block that rubs with all its weight; a push up of less than 5 studs per second does not
+-- lift the feet; a body stands as soon as its middle, or 0.8 stud beside it, is over a floor.
+local STAIR, LIFT, EDGE = 1.2, 5, 0.8
+local SIDES = { { 0, 0 }, { EDGE, 0 }, { -EDGE, 0 }, { 0, EDGE }, { 0, -EDGE } }
+
+-- From the middle of the HumanoidRootPart to the ground: half of it, then HipHeight. An R6
+-- has a Torso, and legs as long as it:
+-- https://create.roblox.com/docs/reference/engine/classes/Humanoid#HipHeight
+function realm.tall(body, lead, human)
+	return human.HipHeight + lead.Size.Y * (child(core(body), "Torso") and 1.5 or 0.5)
+end
+-- A character without a player stands on the lowest of its parts: the HipHeight of a model
+-- that a script built is often wrong, and nobody sees it.
+local low = setmetatable({}, { __mode = "k" })
+function realm.tallOf(body, lead)
+	if low[body] then return low[body] end
+	local y = lead.CFrame[2]
+	local least = y - lead.Size.Y / 2
+	for _, item in partsOf(body) do
+		local top = item.CFrame[2] - extents(item, dataOf(item)).Y / 2
+		if top < least and y - top < 30 then least = top end
+	end
+	low[body] = y - least
+	return y - least
+end
+-- No limb of a player stops these rays: the grid need not follow them.
+local function ray(from, way, accept) return realm.raycast(from, way, accept, true) end
+local function birth(body)
+	local s = states[body]
+	if s then return s end
+	local lead, human = child(core(body), "HumanoidRootPart"), base.FindFirstChildOfClass(body, "Humanoid")
+	if not lead or not core(lead).part or not human then return nil end
+	s = { body = body, lead = lead, human = human, owner = core(body).owner, vx = 0, vy = 0, vz = 0,
+		up = false, flies = false, doubt = false, stood = false, floor = nil, walks = false, x = 0, y = 0, z = 0, under = 0, high = 3 }
+	states[body] = s
+	return s
+end
+local function doubt(s)
+	if s.doubt then return end
+	s.doubt = true
+	table.insert(doubts, s)
+	realm.unsteady, realm.frame = true, nil
+end
+-- This part moved, changed or left: who stands on it, or whose body it is, looks again.
+function realm.unsure(node) for _, s in node.feet do doubt(s) end end
+function realm.unsureOf(item)
+	local body = core(item).body
+	local s = body and states[body]
+	if s then doubt(s) end
+end
+local function watch(s, item)
+	local node = rawget(item, 4)
+	if not node then
+		node = { item = item, ties = {} }
+		rawset(item, 4, node)
+	end
+	node.feet = node.feet or {}
+	if not table.find(node.feet, s) then table.insert(node.feet, s) end
+end
+local function leave(s)
+	local node = s.floor and rawget(s.floor, 4)
+	s.floor = nil
+	if not node or not node.feet then return end
+	local i = table.find(node.feet, s)
+	if i then table.remove(node.feet, i) end
+	if #node.feet > 0 then return end
+	node.feet = nil
+	if not node.shape and not node.body and not node.stale and #node.ties == 0 then rawset(node.item, 4, nil) end
+end
+-- The HumanoidRootPart of a player enters the world, or its Anchored changed.
+function realm.enters(item, data)
+	if data.parent ~= data.body or data.name ~= "HumanoidRootPart" or not core(data.body).owner then return end
+	local s = birth(data.body)
+	if not s or s.lead ~= item then return end
+	watch(s, item)
+	-- What is anchored has no fall any more, nor the speed of it.
+	if s.flies and read(item, data, "Anchored") then realm.halt(s) end
+	doubt(s)
+end
+
+local function told(s, new)
+	local old = s.human:GetState()
+	if old == new then return end
+	realm.share(s.human, "state", new)
+	emit(s.human, "StateChanged", old, new)
+end
+-- The window moves this body itself, with the keys of its player.
+function realm.byHand(s) return s.owner and core(s.owner).driven or false end
+-- What holds it: a chair, an anchored part, its death, the window that walks it itself.
+local function kept(s)
+	local human, lead = s.human, s.lead
+	return s.hovers or core(human).dead or core(lead).locked or not core(lead).inWorld or human.Health <= 0 or human.Sit or lead.Anchored or realm.moored(s.body)
+		or realm.byHand(s) or realm.onFoot(lead) or (not s.owner and realm.tied(lead))
+end
+local function tall(s)
+	if s.owner then return realm.tall(s.body, s.lead, s.human) end
+	return realm.tallOf(s.body, s.lead)
+end
+-- What stops this body, for its player.
+local function solidFor(s, crossed)
+	local mine = nil
+	local parted = next(realm.parted) and realm.parted[read(s.lead, s.lead[1], "CollisionGroup")]
+	return function(item)
+		local data = item[1]
+		if data.body or under(item, s.body) then return false end
+		mine = mine or realm.assembly(s.lead)
+		if table.find(mine, item) or (parted and parted[read(item, data, "CollisionGroup")]) then return false end
+		if item.CanCollide then return true end
+		if crossed and not table.find(crossed, item) then table.insert(crossed, item) end
+		return false
+	end
+end
+-- Every part of the world as this side has it, each with its data, until `fn` says true.
+local function each(fn)
+	for _, item in parts do
+		local views = rawget(item, 2)
+		local data = views and (side and views[side] or views[0]) or rawget(item, 1)
+		if data.body or not data.inWorld or data.locked or (data.home and data.home ~= side) then continue end
+		if data.raw then decode(item, data) end
+		local m, size = read(item, data, "CFrame"), read(item, data, "Size")
+		fn(item, data, m, size)
+	end
+end
+-- The first top under a place. A few times, every part is looked at; who asks more, or has
+-- rays of its own, pays the grid of the rays, which costs as much as ten of these.
+local scans = 0
+local function under_(x, y, z, far, solid)
+	-- The smooth ground is found by a ray alone.
+	if realm.landed or scans >= 8 or realm.gridded() then
+		local hit = ray(vec(x, y, z), vec(0, -far, 0), solid)
+		if hit then return hit.Instance, hit.Position.Y end
+		return nil
+	end
+	scans += 1
+	local best, top = nil, y - far
+	each(function(item, data, m, size)
+		local a, b, c = size.X, size.Y, size.Z
+		local r = (a + b + c) / 2
+		if abs(m[1] - x) > r or abs(m[3] - z) > r then return end
+		local t = realm.topOf(m, realm.sizeOf(item, data), x, z, realm.formOf(item, data))
+		if t and t <= y and t >= top and solid(item) then best, top = item, t end
+	end)
+	return best, best and top
+end
+-- The floor under a body that is there, and the height of its top. `deep`: how far under its
+-- middle. Who is inside something solid, as a play puts them at the middle of what they
+-- touch, stays: nothing says which way Roblox would push them out. `over`: for who moves,
+-- only what is not higher than this over the feet.
+local function ground(s, x, y, z, deep, over, crossed)
+	local solid, high = solidFor(s, crossed), s.high
+	local best, top = nil, nil
+	for i, aside in SIDES do
+		local px, pz = x + aside[1], z + aside[2]
+		if over then
+			local item, t = under_(px, y - high + over, pz, over + deep, solid)
+			if item and (not top or t > top) then best, top = item, t end
+			if i == 1 and top and top >= y - high - 0.01 then break end
+			continue
+		end
+		local item, t = under_(px, y + high, pz, high + deep, solid)
+		if item and t > y + 0.01 then
+			if i == 1 and item[1].part then
+				local q, h = item.CFrame:PointToObjectSpace(vec(x, y, z)), item.Size / 2
+				if abs(q.X) <= h.X and abs(q.Y) <= h.Y and abs(q.Z) <= h.Z then return item, y - high end
+			end
+			item, t = under_(px, y, pz, deep, solid)
+		end
+		if item and (not top or t > top) then best, top = item, t end
+		if top and top >= y - high - STAIR then break end
+	end
+	if realm.landed then
+		-- Deep water is a floor too: the middle of the body stays at its surface.
+		local wet = realm.landWater(x, top and math.max(top + 0.3, y - 4) or y - 1, z) or top and realm.landWater(x, top + 0.3, z)
+		if wet and wet - high > (top or -math.huge) then return realm.landItem(), wet - high, true end
+	end
+	return best, top
+end
+-- The height of the floor under a body that stood there.
+local function topUnder(floor, x, y, z)
+	if floor == realm.landItem() then return realm.landed and realm.landTop(x, y, z) or nil end
+	return realm.topOf(read(floor, floor[1], "CFrame"), realm.sizeOf(floor, floor[1]), x, z, realm.formOf(floor, floor[1]))
+end
+local function depth(y) return math.max(y - workspaceItem.FallenPartsDestroyHeight, 10) end
+-- Smooth ground: what is a floor there is not known by its parts alone.
+local function soil() return realm.soil or realm.landed end
+-- In the water a character goes at 11.12 studs per second for a WalkSpeed of 16: measured by
+-- Rustudio 0.11.5 (humanoid_r15_swimming). Not confirmed: it floats with the middle of its
+-- body at the surface, and comes up at once to it.
+realm.swimShare = 11.12 / 16
+local feel
+-- It begins or ends to swim. https://create.roblox.com/docs/reference/engine/classes/Humanoid#Swimming
+local function swims(s, on)
+	if (s.swims or false) == on then return end
+	s.swims = on
+	as(nil, told, s, on and STATE.Swimming or STATE.Running)
+	as(nil, emit, s.human, "Swimming", on and s.human.WalkSpeed * realm.swimShare or 0)
+	feel(s)
+end
+function realm.swims(human, body, on)
+	local s = states[body]
+	if s then swims(s, on) end
+end
+local function materialOf(s)
+	if s.up then return Enum.Material.Air end
+	if s.swims then return Enum.Material.Water end
+	if s.floor and s.floor == realm.landItem() and realm.landed then
+		local p = s.lead.CFrame
+		return realm.landStuff(p[1], p[2] - s.high, p[3])
+	end
+	return s.floor and read(s.floor, core(s.floor), "Material") or s.material
+end
+function feel(s)
+	local now = materialOf(s)
+	local before = s.material
+	s.material = now
+	if before and now ~= before then as(nil, changed, s.human, core(s.human), "FloorMaterial") end
+end
+-- Without a floor, it is Air:
+-- https://create.roblox.com/docs/reference/engine/classes/Humanoid#FloorMaterial
+function realm.floorOf(human)
+	local up = upOf(core(human))
+	local s = up and states[up]
+	return s and materialOf(s) or Enum.Material.Plastic
+end
+local function stand(s, item, top)
+	s.under = top
+	if s.floor ~= item then
+		leave(s)
+		s.floor = item
+		watch(s, item)
+	end
+	s.stood, s.walks = true, false
+	s.x, s.y, s.z = s.lead.CFrame[1], s.lead.CFrame[2], s.lead.CFrame[3]
+	feel(s)
+end
+local function fly(s)
+	if s.flies then return end
+	s.flies = true
+	table.insert(airs, s)
+	realm.unsteady, realm.frame = true, nil
+end
+local function land(s)
+	s.up, s.vx, s.vy, s.vz = false, 0, 0, 0
+end
+function realm.halt(s)
+	land(s)
+	s.flies, s.through = false, nil
+	local i = table.find(airs, s)
+	if i then table.remove(airs, i) end
+end
+-- No floor under the feet. FreeFalling says true when that begins, false when it ends:
+-- https://create.roblox.com/docs/reference/engine/classes/Humanoid#FreeFalling
+local function rise(s, jumps)
+	s.up, s.fallen, s.tells, s.probe, s.swims = true, false, true, nil, false
+	leave(s)
+	feel(s)
+	fly(s)
+	if jumps then
+		as(nil, told, s, STATE.Jumping)
+		as(nil, emit, s.human, "Jumping", true)
+	else
+		s.fallen = true
+		as(nil, told, s, STATE.Freefall)
+		as(nil, emit, s.human, "FreeFalling", true)
+	end
+end
+local function put_(s, x, y, z)
+	local frame = s.lead.CFrame
+	-- Its player moves it, and the server has it: nobody else does.
+	as(nil, realm.slide, s.body, x - frame[1], y - frame[2], z - frame[3])
+end
+
+-- A joint or a mover that gives this body its speed. MaxForce is what it can push with:
+-- https://create.roblox.com/docs/reference/engine/classes/LinearVelocity
+-- https://create.roblox.com/docs/reference/engine/classes/BodyVelocity
+local function moverOf(s)
+	local node = rawget(s.lead, 4)
+	for _, tie in node and node.ties or {} do
+		local data = core(tie)
+		if data.class == "LinearVelocity" and data.inWorld and read(tie, data, "Enabled") ~= false then
+			local hook = data.props.Attachment0
+			if hook and core(hook).parent == s.lead then return tie, hook end
+		end
+	end
+	for _, below in core(s.lead).children do if core(below).class == "BodyVelocity" then return below end end
+	return nil
+end
+local function massOf(s)
+	local mass = 0
+	for _, item in realm.assembly(s.lead) do
+		if not read(item, core(item), "Massless") or item == s.lead then mass += realm.massOf(item, dataOf(item)) end
+	end
+	return math.max(mass, 1e-3)
+end
+local function drive(s, mover, hook, dt)
+	local p = core(mover).props
+	local v = vec(s.vx, s.vy, s.vz)
+	local most = dt / massOf(s)
+	if not hook then
+		local want, force = p.Velocity or vec(0, 2, 0), p.MaxForce or vec(4000, 4000, 4000)
+		local function one(key) return v[key] + clamp(want[key] - v[key], -force[key] * most, force[key] * most) end
+		s.vx, s.vy, s.vz = one("X"), one("Y"), one("Z")
+		return
+	end
+	local mode, lacks = p.VelocityConstraintMode and p.VelocityConstraintMode.Name or "Vector", nil
+	local near = p.RelativeTo and p.RelativeTo.Name == "Attachment0" and hook.WorldCFrame or nil
+	if mode == "Vector" then
+		local want = p.VectorVelocity or zero
+		lacks = (near and near:VectorToWorldSpace(want) or want) - v
+	elseif mode == "Line" then
+		local way = p.LineDirection or vec(1, 0, 0)
+		way = (near and near:VectorToWorldSpace(way) or way).Unit
+		lacks = way * ((p.LineVelocity or 0) - v:Dot(way))
+	else
+		if not realm.planes then
+			realm.planes = true
+			log("warn: LinearVelocity with VelocityConstraintMode Plane is not in the simulator: " .. nameOf(s.body) .. " is not pushed")
+		end
+		return
+	end
+	local force = p.MaxForce or 0
+	local far = lacks.Magnitude
+	if far < 1e-9 then return end
+	v += lacks * math.min(1, force * most / far)
+	s.vx, s.vy, s.vz = v.X, v.Y, v.Z
+end
+
+-- Its fall ended otherwise than on its feet: anchored, seated, put elsewhere.
+local function settles(s)
+	if not s.tells then return end
+	s.tells = false
+	as(nil, told, s, STATE.Running)
+	as(nil, emit, s.human, "FreeFalling", false)
+end
+-- A body that the window moves: it says where it is, and here its Humanoid says the rest.
+local function follow(s)
+	local human, lead = s.human, s.lead
+	if core(human).dead or core(lead).locked or not core(lead).inWorld or human.Sit or lead.Anchored then return end
+	if moverOf(s) then fly(s) end
+	local p = lead.CFrame
+	s.high = tall(s)
+	local item, top, wet = ground(s, p[1], p[2], p[3], depth(p[2]))
+	if item and p[2] - s.high - top <= STAIR and not (s.up and s.vy > LIFT) then
+		if s.up then
+			s.up, s.tells = false, false
+			stand(s, item, top)
+			as(nil, told, s, STATE.Landed)
+			if s.fallen then as(nil, emit, human, "FreeFalling", false) end
+			as(nil, told, s, STATE.Running)
+		else stand(s, item, top) end
+		swims(s, wet == true)
+		return
+	end
+	if not s.up then
+		if not item and not s.stood then return end -- a play without a floor
+		s.up, s.fallen, s.tells = true, false, true
+		leave(s)
+		feel(s)
+		if s.vy > LIFT then
+			as(nil, told, s, STATE.Jumping)
+			as(nil, emit, human, "Jumping", true)
+		end
+	end
+	if not s.fallen and s.vy <= LIFT then
+		s.fallen = true
+		as(nil, told, s, STATE.Freefall)
+		as(nil, emit, human, "FreeFalling", true)
+	end
+end
+-- Told by the window: the body went there since the last time.
+function realm.led(body, from, to)
+	local s = birth(body)
+	if not s then return end
+	local dt = clock - (s.at or clock)
+	s.at = clock
+	local v = dt > 1e-3 and dt < 0.5 and (to - from) / dt or zero
+	if v.Magnitude > 400 then v = zero end
+	s.vx, s.vy, s.vz = v.X, v.Y, v.Z
+	doubt(s)
+end
+-- What throws it: the window does it, when the image is over.
+realm.throws = {}
+local function throw(s, x, y, z)
+	s.vx, s.vy, s.vz = x, y, z
+	realm.throws[s.owner] = { x, y, z }
+end
+-- One that stands, or was just put somewhere.
+local function look(s)
+	if realm.byHand(s) then return follow(s) end
+	if s.flies or kept(s) then return end
+	local frame = s.lead.CFrame
+	local x, y, z = frame[1], frame[2], frame[3]
+	s.high = tall(s)
+	if moverOf(s) then fly(s) end
+	local floor, on = s.floor, s.on
+	s.on = nil
+	-- What a play made it touch is its floor: no need to look for it.
+	if on and core(on).inWorld and not on[1].locked and on.CanCollide then
+		local top = realm.topOf(read(on, on[1], "CFrame"), realm.sizeOf(on, on[1]), x, z, realm.formOf(on, on[1]))
+		if top and abs(y - s.high - top) <= 0.01 then
+			settles(s)
+			return stand(s, on, top)
+		end
+	end
+	if floor and core(floor).inWorld and not floor[1].locked and floor.CanCollide then
+		local top = not s.swims and topUnder(floor, x, y, z)
+		if top and y == s.y and abs(s.under - top) < 0.01 then
+			s.x, s.y, s.z = x, y, z
+			return feel(s)
+		end
+	end
+	-- In the ground, by more than a stair: out of it, as the ground that rises under somebody.
+	local up = realm.landed and realm.landLift(x, y - s.high + STAIR, z)
+	if up and up + s.high > y then
+		put_(s, x, up + s.high, z)
+		y = up + s.high
+	end
+	local item, top, wet = ground(s, x, y, z, depth(y))
+	if wet and top + s.high > y + 0.5 then
+		-- Under the water: it swims, and comes up at its speed when nothing leads it elsewhere.
+		if not realm.onFoot(s.lead) then realm.walk(s.human, s.lead, nil) end
+		settles(s)
+		s.up, s.vy, s.walks = false, 0, false
+		stand(s, item, top)
+		return swims(s, true)
+	end
+	if wet and top + s.high > y then
+		put_(s, x, top + s.high, z)
+		y = top + s.high
+	end
+	if not item then
+		-- Put over nothing at all, by a play or by a script: it stays there, as the plays
+		-- written before this file expect. Whose floor went away, or who walked off it, falls
+		-- out of the world.
+		local put = not s.walks and (abs(x - s.x) > 0.01 or abs(y - s.y) > 0.01 or abs(z - s.z) > 0.01)
+		if put or not s.stood or realm.soil then
+			s.stood = false
+			settles(s)
+			return leave(s)
+		end
+		return rise(s)
+	end
+	s.walks = false
+	if y - s.high - top > STAIR then return rise(s) end
+	settles(s)
+	stand(s, item, top)
+	swims(s, wet == true)
+end
+-- The ground changed between two corners: who is there looks again.
+function realm.landMoved(x0, y0, z0, x1, y1, z1)
+	realm.landRouse(x0, y0, z0, x1, y1, z1)
+	for _, s in states do
+		if core(s.lead).locked then continue end
+		local p = s.lead.CFrame
+		if p[1] >= x0 and p[1] <= x1 and p[2] + 6 >= y0 and p[2] - 8 <= y1 and p[3] >= z0 and p[3] <= z1 then doubt(s) end
+	end
+end
+
+-- One image of a body in the air, or pushed along the ground.
+local function glide(s, dt)
+	if realm.byHand(s) then
+		local mover, hook = moverOf(s)
+		if not mover or s.human.Sit or s.human.Health <= 0 then return true end
+		s.vy -= workspaceItem.Gravity * dt
+		drive(s, mover, hook, dt)
+		throw(s, s.vx, s.vy, s.vz)
+		return false
+	end
+	if kept(s) then land(s) return true end
+	local lead = s.lead
+	local frame = lead.CFrame
+	local x, y, z = frame[1], frame[2], frame[3]
+	local high = tall(s)
+	s.high = high
+	local mover, hook = moverOf(s)
+	local g = workspaceItem.Gravity
+	local vy = s.vy
+	if s.up or mover then
+		if s.up and not s.fallen and s.vy < g * dt then
+			s.fallen = true
+			if read(s.human, core(s.human), "Jump") then as(nil, put, s.human, core(s.human), "Jump", false) end
+			as(nil, told, s, STATE.Freefall)
+			as(nil, emit, s.human, "FreeFalling", true)
+		end
+		s.vy -= g * dt
+	end
+	if mover then drive(s, mover, hook, dt) end
+	-- The speed of a fall between two images is the middle one.
+	local dx, dy, dz = s.vx * dt, (mover and s.vy or (vy + s.vy) / 2) * dt, s.vz * dt
+	if not (abs(dx) + abs(dy) + abs(dz) < 1e6) then land(s) return true end
+	local far = sqrt(dx * dx + dz * dz)
+	local solid = solidFor(s)
+	if far > 1e-9 then
+		local step = far
+		for _, up in { (s.up and 0.3 or STAIR) - high, 0, 1.6 } do
+			local hit = ray(vec(x, y + up, z), vec(dx, 0, dz) * ((far + 1) / far), solid)
+			if hit and abs(hit.Normal.Y) < 0.7 then step = math.min(step, math.max(hit.Distance - 1, 0)) end
+		end
+		if step < far then
+			dx, dz = dx * step / far, dz * step / far
+			s.vx, s.vz = 0, 0
+		end
+	end
+	x, z = x + dx, z + dz
+	if dy > 0 then
+		-- The head, 2.2 studs over the middle.
+		local hit = ray(vec(x, y, z), vec(0, 2.2 + dy, 0), solid)
+		if hit then dy, s.vy = math.max(hit.Distance - 2.2, 0), 0 end
+	end
+	local ny = y + dy
+	-- What is under it, looked for once for ten images of a fall straight down, and again
+	-- where it lands: the floors may move meanwhile.
+	local probe = s.up and s.probe
+	if not probe or probe.left <= 0 or abs(probe.x - x) + abs(probe.z - z) > 0.2 or (probe.top and ny - high <= probe.top) then
+		local crossed = {}
+		local item, top, wet = ground(s, x, y, z, s.up and depth(y) or math.max(-dy, 0) + STAIR, s.up and 0.3 or STAIR, crossed)
+		probe = { left = 10, x = x, z = z, item = item, top = top, crossed = crossed, wet = wet == true }
+		s.probe = probe
+	end
+	probe.left -= 1
+	local item, top, crossed = probe.item, probe.top, probe.crossed
+	local was = s.up
+	if item and ny - high <= top + (was and 0 or STAIR) and s.vy <= LIFT then
+		-- On its feet, in this image or already.
+		ny = top + high
+		s.up, s.vy = false, 0
+		stand(s, item, top)
+		if not was and not mover then
+			local speed = sqrt(s.vx * s.vx + s.vz * s.vz)
+			local left = math.max(speed - g * dt, 0)
+			if left <= s.human.WalkSpeed then left = 0 end
+			if speed > 0 then s.vx, s.vz = s.vx * left / speed, s.vz * left / speed end
+		elseif was then s.vx, s.vz = mover and s.vx or 0, mover and s.vz or 0 end
+	elseif not was then rise(s) end
+	if x ~= frame[1] or ny ~= y or z ~= frame[3] then put_(s, x, ny, z) end
+	if ny < workspaceItem.FallenPartsDestroyHeight then
+		land(s)
+		as(nil, function()
+			s.human.Health = 0
+			if not s.owner and core(s.body).inWorld then setParent(s.body, nil) end
+		end)
+		return true
+	end
+	-- What the feet went through, and where they land, are touched as by who walks there.
+	for _, one in crossed do
+		local low = ny - high
+		if was and one[1].inWorld and one.Position.Y - one.Size.Y / 2 <= y - high and one.Position.Y + one.Size.Y / 2 >= low and not table.find(s.through or {}, one) then
+			s.through = s.through or {}
+			table.insert(s.through, one)
+			as(nil, realm.meet, s.human, lead, one)
+		end
+	end
+	if s.up then return false end
+	if was then
+		s.through, s.tells = nil, false
+		if probe.wet then
+			as(nil, emit, s.human, "FreeFalling", false)
+			swims(s, true)
+		else
+			as(nil, told, s, STATE.Landed)
+			as(nil, emit, s.human, "FreeFalling", false)
+			as(nil, told, s, STATE.Running)
+		end
+		if item[1].inWorld and s.human.Health > 0 then as(nil, realm.meet, s.human, lead, item) end
+	end
+	return not mover and s.vx == 0 and s.vz == 0
+end
+
+-- A speed written on a part of a body, or a push. True when the body takes it. Flat and not
+-- faster than its WalkSpeed, it is the speed of a walk: it is kept as it was written.
+-- https://create.roblox.com/docs/reference/engine/classes/BasePart#AssemblyLinearVelocity
+function realm.hurl(body, v, adds)
+	local s = states[body]
+	if not s then return false end
+	if s.doubt then as(s.owner, look, s) end
+	local hand = realm.byHand(s)
+	if hand then
+		if s.human.Health <= 0 or s.human.Sit or s.lead.Anchored or realm.moored(body) then return false end
+	elseif kept(s) or not (s.flies or s.floor) then return false end
+	if adds then v = vec(s.vx, s.vy, s.vz) + v / massOf(s) end
+	if not (v.Magnitude < 1e7) then return false end
+	if not s.flies and (not hand or not s.up or v.Y == s.vy) and v.Y <= LIFT and sqrt(v.X * v.X + v.Z * v.Z) <= math.max(s.human.WalkSpeed, 1) + 0.01 then return false end
+	if hand then
+		throw(s, v.X, v.Y, v.Z)
+		return true
+	end
+	s.vx, s.vy, s.vz = v.X, v.Y, v.Z
+	if not s.up and v.Y > LIFT then rise(s) end
+	fly(s)
+	return true
+end
+-- MoveTo brought it there.
+function realm.strides(lead)
+	local s = core(lead).body and states[core(lead).body]
+	if s then s.walks = true end
+end
+-- The character without a player that this part is a limb of, pushed in the same way.
+function realm.hurlOther(item, v, adds)
+	local up = core(item).parent
+	while up and up ~= workspaceItem and not base.FindFirstChildOfClass(up, "Humanoid") do up = core(up).parent end
+	if not up or up == workspaceItem or core(up).owner then return false end
+	local s = birth(up)
+	if not s then return false end
+	watch(s, s.lead)
+	if not s.flies then look(s) end
+	if realm.hurl(up, v, adds) then return true end
+	if not s.flies then realm.forgets(s) end
+	return false
+end
+-- Only a fall is followed: on its feet, its scripts do what they want of it.
+function realm.forgets(s)
+	leave(s)
+	states[s.body] = nil
+	local node = rawget(s.lead, 4)
+	local i = node and node.feet and table.find(node.feet, s)
+	if not i then return end
+	table.remove(node.feet, i)
+	if #node.feet > 0 then return end
+	node.feet = nil
+	if not node.shape and not node.body and not node.stale and #node.ties == 0 then rawset(s.lead, 4, nil) end
+end
+-- The floor of this one went away.
+function realm.drops(body)
+	local s = birth(body)
+	if not s or s.flies then return end
+	watch(s, s.lead)
+	local frame = s.lead.CFrame
+	s.stood, s.x, s.y, s.z = true, frame[1], frame[2], frame[3]
+	look(s)
+	if not s.flies then realm.forgets(s) end
+end
+
+-- A character that touches a seat that is not Disabled is welded to it:
+-- https://create.roblox.com/docs/reference/engine/classes/Seat
+-- https://create.roblox.com/docs/reference/engine/classes/VehicleSeat
+-- Not confirmed, no page says it: the middle of the HumanoidRootPart is half a stud and half
+-- its height over the seat; who got up from a seat can sit there again three seconds later.
+function realm.sits(seat, human)
+	local body = upOf(core(human))
+	local lead = body and child(core(body), "HumanoidRootPart")
+	if seat.Occupant == human then return end
+	if seat.Occupant or not lead or human.Health <= 0 or not core(seat).inWorld or not core(lead).inWorld then return end
+	local who = core(body).owner
+	if human.SeatPart then realm.gets_up(human) end
+	local s = states[body]
+	if s then
+		realm.calm(body)
+		land(s)
+		leave(s)
+	end
+	do
+		local on, under_ = at3(vec(0, seat.Size.Y / 2, 0)), at3(vec(0, -lead.Size.Y / 2 - 0.5, 0))
+		local goal = seat.CFrame * on * under_:Inverse()
+		if who then lead.CFrame = goal else realm.shiftAll(body, goal * lead.CFrame:Inverse()) end
+		local weld = make("Weld", "SeatWeld")
+		weld.C0, weld.C1, weld.Part0, weld.Part1 = on, under_, seat, lead
+		weld.Parent = seat
+		core(weld).sits = human
+		core(human).chair = weld
+	end
+	seat.Occupant, human.SeatPart = human, seat
+	put(human, core(human), "Sit", true)
+	told({ human = human }, STATE.Seated)
+	emit(human, "Seated", true, seat)
+end
+function realm.gets_up(human)
+	local seat, weld = human.SeatPart, core(human).chair
+	if not seat then return end
+	core(human).chair, core(human).left, core(human).leftAt = nil, seat, clock
+	human.SeatPart = nil
+	if not core(seat).locked and seat.Occupant == human then seat.Occupant = nil end
+	if weld then
+		core(weld).sits = nil
+		if not core(weld).locked then destroy(weld) end
+	end
+	if core(human).locked then return end
+	put(human, core(human), "Sit", false)
+	if not core(human).dead then told({ human = human }, STATE.Running) end
+	emit(human, "Seated", false, nil)
+	local body = upOf(core(human))
+	local s = body and states[body]
+	if not s then return end
+	s.stood, s.walks = true, true
+	doubt(s)
+	if realm.byHand(s) and core(seat).inWorld then
+		-- Its feet on the seat: the window would push it out on any side.
+		local p = s.lead.CFrame
+		local up = seat.Position.Y + extents(seat, seat[1]).Y / 2 + tall(s) - p[2]
+		if up > 0 then realm.slide(body, 0, up, 0) end
+	end
+end
+-- Who walks on a seat sits down.
+function realm.sitsOn(human, item)
+	local data = core(item)
+	if not (data.info.is.Seat or data.info.is.VehicleSeat) or not core(human).parent or not core(core(human).parent).owner then return end
+	if item.Disabled or item.Occupant or human.Sit then return end
+	local s = states[core(human).parent]
+	if s and s.hovers then return end -- a cheater, or the robot, who walks by itself
+	if core(human).left == item and clock - core(human).leftAt < 3 then return end
+	as(nil, realm.sits, item, human)
+end
+-- Up by JumpPower, or by what JumpHeight asks; out of a seat, its SeatWeld goes:
+-- https://create.roblox.com/docs/reference/engine/classes/Humanoid#Jump
+function realm.jumps(human, key)
+	local body = upOf(core(human))
+	local s = body and states[body]
+	if not s or human.Health <= 0 then return end
+	local rose = human.SeatPart ~= nil
+	if rose then realm.gets_up(human) end
+	if s.doubt then as(s.owner, look, s) end
+	local hand = realm.byHand(s)
+	-- On the key, the window makes it jump already, but not out of a seat.
+	if hand and (key and not rose or human.Sit or s.lead.Anchored) then return end
+	if s.up or not hand and (kept(s) or not (s.floor or rose)) then return end
+	local speed = human.UseJumpPower and human.JumpPower or sqrt(2 * workspaceItem.Gravity * math.max(human.JumpHeight, 0))
+	if speed <= 0 then return end
+	if hand then
+		throw(s, s.vx, speed, s.vz)
+		return true
+	end
+	s.stood, s.vy = true, speed
+	as(s.owner, rise, s, true)
+	return true
+end
+-- The speed of a body that the simulator moves now, or nil.
+function realm.flight(body)
+	local s = states[body]
+	return s and (s.flies or realm.byHand(s)) and vec(s.vx, s.vy, s.vz) or nil
+end
+function realm.flightOf(item)
+	local node = rawget(item, 4)
+	local s = node and node.feet and node.feet[1]
+	return s and s.lead == item and realm.flight(s.body) or nil
+end
+-- A play puts it somewhere (`go`, `touch`): it arrives without the speed that it had, and
+-- over nothing at all it stays there.
+function realm.calm(body, hovers)
+	local s = states[body]
+	if not s then return end
+	s.stood, s.hovers = false, hovers
+	if not s.flies then return end
+	local was = s.up
+	realm.halt(s)
+	if was then settles(s) end
+end
+function realm.arrives(body, item)
+	local s = states[body]
+	if s then s.on = item end
+end
+-- Could a body go there on foot, with jumps and falls? `touch` puts it there without a walk,
+-- and a play would pass on an ore that four walls close in. Everything here helps the body:
+-- it runs and jumps a little better than it does, and nothing is said in doubt. Nil: it can,
+-- or nobody knows. Else, why not.
+local floors, asked = nil, {}
+realm.lifts = setmetatable({}, { __mode = "k" }) -- the floors that moved
+local function surfaces()
+	local out = {}
+	for _, item in parts do
+		local data = item[1]
+		if data.locked or not data.inWorld or data.body or (data.home and data.home ~= side) then continue end
+		if data.raw then decode(item, data) end
+		if data.class == "TrussPart" then return false end -- somebody climbs
+		if not read(item, data, "CanCollide") then continue end
+		local m, e = read(item, data, "CFrame"), extents(item, data) / 2
+		if e.X >= 0.5 and e.Z >= 0.5 then table.insert(out, { item = item, lifts = realm.lifts[item], top = m[2] + e.Y, x0 = m[1] - e.X, x1 = m[1] + e.X, z0 = m[3] - e.Z, z1 = m[3] + e.Z }) end
+	end
+	return out
+end
+local function apart_(a, b)
+	local dx, dz = math.max(a.x0 - b.x1, b.x0 - a.x1, 0), math.max(a.z0 - b.z1, b.z0 - a.z1, 0)
+	return sqrt(dx * dx + dz * dz)
+end
+-- What is around the target, seen once: the floor under it, and whether the way is free in
+-- one direction at least. Most things lie in the open, and nothing else is looked for.
+local WAYS = { { 10, 0 }, { -10, 0 }, { 0, 10 }, { 0, -10 }, { 7, 7 }, { -7, 7 }, { 7, -7 }, { -7, -7 } }
+local function around(s, item, low, high)
+	local home = upOf(item[1])
+	local own = home and home ~= workspaceItem and home[1].class == "Model" and home or item
+	local p = item.CFrame
+	local x, z = p[1], p[3]
+	if realm.gridded() then
+		local function solid(one) return not one[1].body and one ~= item and one.CanCollide and not under(one, own) and not under(one, s.body) end
+		local floor_, top = under_(x, high + 0.5, z, high - low + 8, solid)
+		if not floor_ then return nil, true end
+		for _, way in WAYS do if not ray(vec(x, top + 3, z), vec(way[1], 0, way[2]), solid) then return floor_, true end end
+		return floor_, false
+	end
+	local floor_, top, near = nil, low - 7.5, {}
+	each(function(one, data, m, size)
+		local r = (size.X + size.Y + size.Z) / 2
+		if abs(m[1] - x) > r + 10 or abs(m[3] - z) > r + 10 or one == item or not read(one, data, "CanCollide") or under(one, own) then return end
+		local e = extents(one, data) / 2
+		table.insert(near, { m[1] - e.X, m[1] + e.X, m[2] - e.Y, m[2] + e.Y, m[3] - e.Z, m[3] + e.Z })
+		local t = realm.topOf(m, realm.sizeOf(one, data), x, z, realm.formOf(one, data))
+		if t and t <= high + 0.5 and t >= top then floor_, top = one, t end
+	end)
+	if not floor_ then return nil, true end
+	for _, way in WAYS do
+		local free = true
+		for _, b in near do
+			if b[3] > top + 3 or b[4] < top + 3 then continue end
+			local from, to = 0, 1
+			for _, axis in { { x, way[1], b[1], b[2] }, { z, way[2], b[5], b[6] } } do
+				local o, d = axis[1], axis[2]
+				if d == 0 then
+					if o < axis[3] or o > axis[4] then to = -1 end
+				else
+					local one, two = (axis[3] - o) / d, (axis[4] - o) / d
+					from, to = math.max(from, math.min(one, two)), math.min(to, math.max(one, two))
+				end
+			end
+			if from <= to then free = false break end
+		end
+		if free then return floor_, true end
+	end
+	return floor_, false
+end
+-- Is the place of the target closed by walls? Cells of one stud, from the target outwards:
+-- a body comes into a cell from a neighbour that is not too far under it, or from above.
+local function closed(s, item, low, high, leap, comes)
+	local home = upOf(item[1])
+	local own = home and home ~= workspaceItem and home[1].class == "Model" and home or item
+	local walls = {}
+	local function solid(one)
+		return not one[1].body and one ~= item and one.CanCollide and not under(one, own) and not under(one, s.body)
+	end
+	local function clear(x, y, z, x2, z2)
+		local hit = ray(vec(x, y, z), vec(x2 - x, 0, z2 - z), solid)
+		if hit then walls[hit.Instance] = true end
+		return not hit
+	end
+	local p = item.CFrame
+	local x, z = p[1], p[3]
+	local base_, floor_ = under_(x, high + 0.5, z, high - low + 8, solid)
+	if not base_ then return nil end
+	local me = s.lead.Position
+	local seen_, list = { ["0 0"] = true }, { { 0, 0, floor_ } }
+	local i = 1
+	while list[i] do
+		local one = list[i]
+		i += 1
+		local cx, cz, f = x + one[1], z + one[2], one[3]
+		if i > 300 or abs(one[1]) > 11 or abs(one[2]) > 11 then return nil end
+		if abs(me.X - cx) < 1.5 and abs(me.Z - cz) < 1.5 and abs(me.Y - 3 - f) < leap then return nil end
+		for _, way in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+			local nx, nz = one[1] + way[1], one[2] + way[2]
+			local key = nx .. " " .. nz
+			if seen_[key] then continue end
+			for _, from in { f + leap + 3, f + 80 } do
+				local hit = ray(vec(x + nx, from, z + nz), vec(0, f - leap - from - 0.1, 0), solid)
+				if not hit then continue end -- its floor is too low to jump from there
+				local t = hit.Position.Y
+				if t > floor_ + leap then walls[hit.Instance] = true end -- one stands on its top
+				local h = math.max(f, t)
+				if (clear(cx, h + 1.5, cz, x + nx, z + nz) and clear(cx, h + 3.5, cz, x + nx, z + nz)) or clear(cx, t + leap + 0.3, cz, x + nx, z + nz) then
+					seen_[key] = true
+					table.insert(list, { nx, nz, t })
+					break
+				end
+			end
+		end
+	end
+	-- From higher, over the walls, for who can be there.
+	if ray(vec(x, high + 0.5, z), vec(0, 200, 0), solid) == nil then
+		for _, one in floors or {} do
+			if one.top > floor_ + leap and not walls[one.item] and one.item ~= item and apart_(one, { x0 = x, x1 = x, z0 = z, z1 = z }) < 40 and comes(one) then return nil end
+		end
+	end
+	local names = {}
+	for wall in walls do table.insert(names, wall.Name) end
+	table.sort(names)
+	local told_ = table.concat(names, ", ", 1, math.min(#names, 4))
+	return "closed in by " .. (#names > 4 and told_ .. " and " .. #names - 4 .. " more" or told_)
+end
+function realm.cannot_go(body, item)
+	local s = states[body]
+	if not s or s.doubt or s.flies or s.hovers or not s.floor or kept(s) or item[1].body or soil() then return nil end
+	if asked[item] then return nil end
+	local human, g = s.human, math.max(workspaceItem.Gravity, 1)
+	local speed = human.UseJumpPower and human.JumpPower or sqrt(2 * g * math.max(human.JumpHeight, 0))
+	local leap = speed * speed / 2 / g + 1
+	local function reach(from, to)
+		return human.WalkSpeed * 1.2 * (speed / g + sqrt(2 * math.max(from + leap - to, 0) / g)) + 3
+	end
+	local m, e = item.CFrame, extents(item, item[1]) / 2
+	-- Where the feet can be when the body touches it.
+	local goal = { top = m[2] - e.Y - 5.2, x0 = m[1] - e.X - 1, x1 = m[1] + e.X + 1, z0 = m[3] - e.Z - 1, z1 = m[3] + e.Z + 1 }
+	-- A floor that moves takes who stands on it anywhere, as far as anybody knows.
+	local function leads(from, to) return (from.lifts or to.lifts) and apart_(from, to) < 60 or from.top + leap >= to.top and apart_(from, to) <= reach(from.top, to.top) end
+	local function surface(floor)
+		local p, o = floor.CFrame, extents(floor, floor[1]) / 2
+		return { item = floor, lifts = realm.lifts[floor], top = p[2] + o.Y, x0 = p[1] - o.X, x1 = p[1] + o.X, z0 = p[3] - o.Z, z1 = p[3] + o.Z }
+	end
+	local start_ = surface(s.floor)
+	local base_, open = around(s, item, m[2] - e.Y, m[2] + e.Y)
+	local reached = leads(start_, goal)
+	if not reached and base_ then
+		local one = surface(base_)
+		reached = leads(one, goal) and leads(start_, one)
+	end
+	local function known_(all, goal)
+		if leads(start_, goal) then return true end
+		local done, list, i, tests = {}, { goal }, 1, 0
+		while list[i] do
+			local to = list[i]
+			i += 1
+			-- Too long to look for: nobody knows.
+			tests += #all
+			if tests > 12000 then return true end
+			for _, from in all do
+				if not done[from] and from.item ~= item and leads(from, to) then
+					if leads(start_, from) then return true end
+					done[from] = true
+					table.insert(list, from)
+				end
+			end
+		end
+		return false
+	end
+	local function at(v) return string.format("%.4g %.4g %.4g", v.X + 0, v.Y + 0, v.Z + 0) end
+	local why = nil
+	if not reached and not known_(floors or {}, goal) then
+		floors = surfaces()
+		if not floors then floors = nil return nil end
+		if not known_(floors, goal) then
+			why = goal.top > start_.top + leap and string.format("%.4g studs over that floor", m[2] - e.Y - start_.top) or "too far from every floor that leads there"
+		end
+	end
+	if not why and not open then
+		if not floors then floors = surfaces() or nil end
+		local function comes(one) return not floors or known_(floors, one) end
+		why = closed(s, item, m[2] - e.Y, m[2] + e.Y, leap, comes)
+		if why then
+			floors = surfaces()
+			why = floors and closed(s, item, m[2] - e.Y, m[2] + e.Y, leap, comes)
+		end
+	end
+	asked[item] = true
+	if not why then return nil end
+	return "nobody can walk, jump or fall there, from " .. at(s.lead.Position) .. " to " .. at(m.Position) .. ": " .. why
+end
+function realm.feet(dt)
+	if #doubts > 0 then
+		local list = doubts
+		doubts = {}
+		for _, s in list do
+			s.doubt = false
+			if not core(s.lead).locked then as(s.owner, look, s) end
+		end
+	end
+	realm.unsteady = #doubts + #airs > 0
+	if #airs == 0 then return end
+	for _, s in table.clone(airs) do
+		if not s.flies then continue end
+		if core(s.lead).locked or (s.owner and core(s.owner).locked) or as(s.owner, glide, s, dt) then
+			realm.halt(s)
+			if s.owner then doubt(s) elseif not core(s.lead).locked then realm.forgets(s) end
+		end
+	end
+	realm.unsteady = #doubts + #airs > 0
+end
+end)()
+"##

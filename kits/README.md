@@ -66,6 +66,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `reglages` | volumes, moins de mouvements, taille des textes, vibrations ; gardés, dans le menu |
 | `langues` | chaque joueur voit le jeu dans sa langue, nombres et pluriels compris ; `studio lang MonJeu` relève les textes et écrit les langues |
 | `pixel` | joue les planches de `studio pixel` : bateaux, tourelles, personnages et mer en pixel art, à l'écran ou sur un bloc ; net sur tous les écrans, sans sauter d'image |
+| `naval` | des navires qui naviguent, se battent et coulent : houle, échouage, tourelles, torpilles, incendie, escadres du serveur, six navires à acheter de la barque au cuirassé ; blocs `Mer`, `Port`, `Escadre_ID` ; avec ses modèles ou des navires de blocs |
 | `vehicule` | conduire au clavier, au doigt ou à la manette, le serveur décide ; la tourelle vise, le canon recule, les roues roulent ; pour un modèle de `studio model --place` ou fait de blocs |
 
 Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés et la somme de chaque fichier donné : ne pas changer ses lignes `#`. Pour recevoir les corrections faites depuis : `studio add MonJeu --update`, puis `--write`. Ce que l'auteur a changé reste ; un fichier changé des deux côtés à des lignes différentes garde les deux ; aux mêmes lignes, elles sont montrées, et `--keep FICHIER` ou `--take FICHIER` décide. Les lignes `#=` de `studio.kits` sont les textes d'origine : ne pas les toucher. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
@@ -172,6 +173,7 @@ Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'e
 | `lieux` | 18..30, 8..14 ; 400..460, -30..70 |
 | `maison` | -39..-32, 14..20 ; -39..-31, 20..60 ; -123..-32, 44..84 |
 | `manches` | 32..54, -12..-6 ; 46..54, -62..-12 ; 48..92, -102..-62 ; -48..168, -260..-160 |
+| `naval` | 600..1400, -400..400 |
 | `nuit` | 32..79, 5..11 ; 73..79, 11..54 ; 74..140, 54..120 |
 | `obby` | -98..-32, -12..-6 ; -104..-96, -85..-6 |
 | `recolte` | -17.5..-5, -7..1.5 ; 5..17.5, -7..1.5 ; -8.4..8.4, -17..-13 |
