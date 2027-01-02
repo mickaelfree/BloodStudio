@@ -42,8 +42,8 @@ Quatre cœurs ; « grand sol » est un jeu posé sur 4 096 studs de sol et de me
 | | avant | première fois | ensuite |
 | --- | --- | --- | --- |
 | `--at 3`, grand sol | 4,3 s | 1,9 s | 1,0 s |
-| `studio mcp planche`, grand sol, 13 s de jeu | 24 à 27 s | 4,6 s | 1,8 s |
-| `studio mcp planche`, jeu naval | 10 s | 4,3 s | 3,8 s |
+| `studio mcp planche`, grand sol, 13 s de jeu | 24 à 27 s | 4,6 à 5,9 s | 1,8 à 2,1 s |
+| `studio mcp planche`, jeu naval | 10 s | 4,3 à 6,2 s | 3,8 à 5,0 s |
 | `--planche`, jeu naval, avec l'enregistrement | 9,3 s | 11,1 s | 3,6 s |
 | mémoire d'un dessin, grand sol | 1,9 Go | 0,7 Go | |
 
