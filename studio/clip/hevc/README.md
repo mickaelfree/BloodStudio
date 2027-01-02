@@ -46,7 +46,7 @@ Même film, mêmes octets, quel que soit le nombre de cœurs.
 `cd studio && blood test clip` :
 
 - **Un film pour chaque outil du format.** `invent.blood` donne au lecteur de blocs une main qui invente chaque réponse et l'écrit : il en sort des films justes avec les outils que les encodeurs ordinaires n'écrivent pas. 38 recettes, trois films chacune ; leurs sommes sont dans `hevc_tests.blood`.
-- 4 000 films abîmés : lus ou refusés. Un film coupé à 39 endroits. Trop grand, 10 bits : refusés avec la bonne phrase.
+- 4 000 films abîmés : lus ou refusés. Un nombre trop grand, à chaque bit des en-têtes : pareil. Un film coupé à 39 endroits. Trop grand, 10 bits : refusés avec la bonne phrase.
 - Les rangées décalées donnent ce que donne une seule main.
 
 Ce qui a servi de témoin une fois, et n'est pas nécessaire :
