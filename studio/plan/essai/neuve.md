@@ -35,6 +35,22 @@ Le nombre à droite : tokens neufs, entrée mise en cache et écrits. Ceux relus
 
 Les dix demandes rejouées : 424 836 tokens neufs avant, 372 695 après ; 23 réponses d'erreur avant, 19 après, dont les parties écrites pour échouer d'abord. Une seule session par case : l'écart d'une ligne ne prouve rien.
 
+## Sans terminal
+
+Six demandes, les mêmes juges, avec les seuls outils MCP : ni terminal, ni lecture de fichiers.
+
+| Demande | Avant | Après |
+| --- | --- | --- |
+| A3 zone | réussie, 69 appels, 70 557 | réussie, 14, 25 875 |
+| A6 annuler Léo | **ratée** : `undo` annoncé, impossible à appeler | réussie, 12, 17 075 |
+| R2 bouton | réussie, 50, 59 990 | réussie, 19, 36 112 |
+| R4 zone | réussie, 82, 133 394 | réussie, 45, 109 254 |
+| R8 panneau | réussie, 38, 56 062 | réussie, 40, 46 310 |
+| R9 triche | réussie, 48, 94 241 | réussie, 35, 70 211 |
+| En tout | 301 appels, 80 erreurs | 165 appels, 20 erreurs |
+
+Le client ne relisait pas la liste après `groups` : l'IA n'avait que les seize outils du départ. `use` lance maintenant n'importe quel outil par son nom. L'autre perte venait des parties d'essai, écrites à l'aveugle : un mot inconnu répond maintenant avec tous les mots, et `play_words` les explique.
+
 ## Ce qui a été corrigé
 
 | Vu | Maintenant |
@@ -56,5 +72,5 @@ Quatre demandes, A2, A6, A8 et R7, sans `AGENTS.md`, sans `CLAUDE.md` et sans MC
 
 - Un seul client, un seul modèle, une session par demande. OpenCode n'a pas été essayé.
 - Les deux jeux viennent du studio : le jeu reçu a des noms et des réglages clairs. Un vrai jeu reçu est plus dur.
-- Demandes, fautes et juges ont le même auteur que les corrections. Le juge de R9 était faux à la première lecture (il appelait le message sans son chemin) : corrigé après la session, puis vérifié sur le jeu de départ.
-- Les sessions avaient un terminal. Une IA avec MCP seul n'a pas été mesurée ; les exemples du registre, eux, passent tous par MCP.
+- Demandes, fautes et juges ont le même auteur que les corrections. Deux juges étaient faux et disaient « ratée » : R9 (il appelait le message sans son chemin) et R8 (sa partie ne vérifiait rien). Corrigés après la session, puis vérifiés sur le jeu de départ, qu'ils refusent toujours.
+- Une session par case : une différence de quelques appels n'est pas une preuve. Le passage de 80 à 20 erreurs, lui, se voit dans chaque demande sauf R8.

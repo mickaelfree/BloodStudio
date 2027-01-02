@@ -32,7 +32,6 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio aide "faire pleuvoir la nuit"` | donne les trois commandes à copier pour ce que tu veux faire | rien |
 | `build/studio ecris JEU studio.fiche nouveau.txt --at REVISION` | remplace un fichier par un autre texte, réuni avec ce que les autres ont écrit depuis | change le fichier |
 | `build/studio play JEU --rates` | rejoue seulement les parties qui ont échoué la dernière fois | rien |
-| `build/studio play --mots` | liste les mots qu'une partie d'essai peut employer | rien |
 
 ## vérifier, construire la place, tout fabriquer, petit jeu neuf, copie, fichier retiré, notes gardées ; marchent même sans ouvrir
 
@@ -84,6 +83,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio arret JEU Boutique --erreur` | arrête la partie à la première erreur, et remonte à sa cause | rien |
 | `build/studio watch JEU` | vérifie et rejoue tout seul après chaque enregistrement ; --une-fois : une seule fois | rien |
 | `build/studio veille JEU --une-fois` | dit une fois ce qui est cassé, puis les parties touchées | rien |
+| `build/studio play --mots` | liste les mots qu'une partie d'essai peut employer | rien |
 | `build/studio comportement JEU Comportement --at 5` | dit pourquoi un ennemi fait ce qu'il fait, à une seconde d'une partie. D'abord : `build/studio add JEU comportement` | rien, sauf des images dans build/ |
 | `build/studio poids JEU` | dit ce qui ferait ramer un téléphone, le plus lourd d'abord, avec le remède | rien |
 
@@ -303,6 +303,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio plan usine usine tests/game/RoyaumeMine.fiche tests/game/SkyJump.fiche` | fabrique beaucoup de jeux d'un coup, et reprend après une coupure | écrit le dossier donné ; prend toute la machine |
 | `build/studio mcp --config claude` | donne le texte à mettre dans une IA pour qu'elle pilote le studio | rien |
 | `build/studio mcp --installe JEU` | branche une IA sur ce jeu : montre les réglages de Claude Code et OpenCode ; --write les écrit, hors de Git | rien sans --write |
+| `build/studio help play` | montre tout ce que fait une commande, comme play --help | rien |
 | `build/studio mcp --help` | liste les outils que le studio donne à une IA | avec open, allonge la liste des outils de cette session |
 | `build/studio cost JEU` | compte les tokens et les appels d'une session | rien |
 | `build/studio ensemble who JEU` | dit qui travaille dans le jeu, où, sur quoi, et les endroits réservés | rien |
@@ -362,4 +363,3 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `interior_gen` | L'intérieur d'un vaisseau de six à douze pièces, dans le dossier out : OBJ, glTF, SVG et JSON. |
 | `interior_check` | Le plan JSON d'un intérieur tient-il debout ? |
 | `transpile_blood` | Traduit en Luau une à huit fonctions Blood. N'écrit et ne lance rien. |
-| `play_words` | Les mots qu'une partie de play/ peut employer, chacun avec un exemple. |

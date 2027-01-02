@@ -72,7 +72,7 @@ Ou, pour tout un projet, un fichier `.mcp.json` : `build/studio mcp --root . --c
 
 ## Les groupes : ne charger que son travail
 
-La liste des outils est lue par l'IA à chaque session. Sans rien, elle est courte : `base` seul, qui est toujours là. L'outil `groups` montre les autres groupes ; avec `open` (`"monde"`, `"sons images"`, le nom d'un outil comme `"vitrine"`, ou `"tout"`), il les ajoute à la session et le client reçoit `notifications/tools/list_changed`. Un client qui ne relit pas sa liste prend `--groups` au départ. Ouvrir un groupe n'ouvre pas ce que `--only` ou `--read-only` ferment. Sans session (2026), l'ouverture vaut pour tout le serveur, et le client relit la liste après ses 60 secondes.
+La liste des outils est lue par l'IA à chaque session. Sans rien, elle est courte : `base` seul, qui est toujours là. L'outil `groups` montre les autres groupes ; avec `open` (`"monde"`, `"sons images"`, le nom d'un outil comme `"vitrine"`, un mot comme `"objets"`, ou `"tout"`), il les ajoute à la session et le client reçoit `notifications/tools/list_changed`. Un client qui ne relit pas sa liste prend `--groups` au départ. Ouvrir un groupe n'ouvre pas ce que `--only` ou `--read-only` ferment. Sans session (2026), l'ouverture vaut pour tout le serveur, et le client relit la liste après ses 60 secondes.
 
 Le groupe `projet` (`new`, `copy`, `remove`, `check`, `build`, `make`, `notes`, `write_note`) n'est pas dans la liste du départ, mais ses outils répondent sans être ouverts : ils étaient dans `base`, et un client qui les connaît ne voit pas de différence.
 
@@ -81,20 +81,22 @@ Octets de la réponse à `tools/list`, tous les programmes construits (`blood` a
 | Session | Outils | Octets |
 | --- | --- | --- |
 | sans rien, avant cette mesure | 24 | 12695 |
-| sans rien : `base` seul | 16 | 7472 |
-| `--groups tout` | 172 | 92 Ko |
-| `--groups projet` | 31 | 14 Ko |
-| `--groups juger` | 36 | 19 Ko |
-| `--groups monde` | 38 | 20 Ko |
-| `--groups morceaux` | 24 | 11 Ko |
-| `--groups variantes` | 23 | 11 Ko |
-| `--groups ecrans` | 29 | 14 Ko |
-| `--groups images` | 34 | 17 Ko |
-| `--groups formes` | 30 | 16 Ko |
-| `--groups sons` | 27 | 14 Ko |
-| `--groups atelier` | 29 | 16 Ko |
-| `--groups roblox` | 26 | 11 Ko |
-| `--groups ensemble` | 21 | 10 Ko |
+| sans rien : `base` seul | 17 | 7477 |
+| `--groups tout` | 174 | 92 Ko |
+| `--groups projet` | 32 | 14 Ko |
+| `--groups juger` | 38 | 19 Ko |
+| `--groups monde` | 39 | 20 Ko |
+| `--groups morceaux` | 25 | 11 Ko |
+| `--groups variantes` | 24 | 11 Ko |
+| `--groups ecrans` | 30 | 14 Ko |
+| `--groups images` | 35 | 17 Ko |
+| `--groups formes` | 31 | 16 Ko |
+| `--groups sons` | 28 | 14 Ko |
+| `--groups atelier` | 30 | 16 Ko |
+| `--groups roblox` | 27 | 11 Ko |
+| `--groups ensemble` | 22 | 10 Ko |
+
+**`use` lance un outil par son nom**, groupe ouvert ou non : `{"tool_name":"undo","with":{"by":"Léo"}}`. Mesuré le 2 janvier 2027 : Claude Code, lancé par `claude -p`, ne relit pas sa liste après `tools/list_changed`, et une IA sans terminal restait avec les seize outils du départ. `use` ne donne aucun droit de plus : `--only`, `--read-only`, les arguments et l'accord du propriétaire sont vérifiés comme pour l'outil nommé. `groups` avec `open` donne chaque outil avec ses arguments, `undo(by revision key)`, `!` après ceux qu'il faut.
 
 Un outil d'un groupe fermé répond en disant comment l'ouvrir. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
 
