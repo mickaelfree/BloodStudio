@@ -34,11 +34,3 @@ Kits × genres, 456 cellules. Seuls les kits qui rataient quelque part sont écr
 Dernier passage, patch appliqué : 66 parties, 50 réussies, 16 « ignorées » (les lignes « attendu », et trois boutons ou mots couverts, kits `zones`, `obby` et `tours`), 0 ratée, en 11 min 13 s. Sans le patch, les parties où `heros`, `boss`, `nuit` et `donjon` rencontrent d'autres noms, et celles du tir, sont ratées.
 
 Avant, le genre `tir` a été mesuré sur un match d'une minute ; après, sur `NeonTeams`, dont la longue partie `Partie` est jouée à part, avec six kits (`match`). `ameliorations` et `rebirth` ne rataient que par ce match d'une minute, qui payait pendant leur partie.
-
-## À appliquer
-
-| Fichier | Ce qu'il fait |
-| --- | --- |
-| `studio-add.patch` | `studio/forge` : `studio add` prend dans le jeu les noms que les lignes `link` de `kit.txt` demandent (`renamed`), dit ce qui attend un autre kit avec la commande (`waits`), et ne donne pas une partie qui sort d'une arène fermée |
-
-Depuis la racine : `git apply tests/ajouts/studio-add.patch`, puis `build/studio proof build studio`. Une fois appliqué, le retirer d'ici.

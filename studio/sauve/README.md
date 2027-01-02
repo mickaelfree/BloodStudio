@@ -20,6 +20,7 @@ build/studio sauve retour JEU [ANCIEN]       revenir en arrière : ce que l'anci
 
 Un faux joueur reçoit l'exemple, arrive, reste six secondes et part. Ce qui est gardé ensuite est comparé, valeur par valeur, à l'exemple et à ce qu'a un joueur tout neuf :
 
+- le magasin de chaque kit (`StoreName`) : un autre nom est un magasin vide, tout y repart à zéro ;
 - une valeur absente, plus petite, revenue à celle du départ, ou d'un autre genre ;
 - une partie mise de côté par le kit (`KeptAside`), ou qu'aucun script ne nomme plus ;
 - une valeur gardée sous une forme, alors que le jeu commence maintenant sous une autre ;
@@ -27,10 +28,11 @@ Un faux joueur reçoit l'exemple, arrive, reste six secondes et part. Ce qui est
 
 Une partie changée par une étape est « à relire », jamais « perdue » : l'étape a été voulue. Pour jeter exprès une partie, écrire une étape qui rend une table vide.
 
-Le fichier : `de` la partie jouée, `bouge` ce que le jeu d'alors changeait de lui-même entre deux visites (jamais compté comme une perte), `neuf` un joueur neuf ce jour-là, `garde` l'exemple. Un nom `"#5"` est le nombre 5. Le nom du joueur de la partie est remplacé par « Joueur ».
+Le fichier : `de` la partie jouée, `magasins` le `StoreName` de chaque kit ce jour-là, `bouge` ce que le jeu d'alors changeait de lui-même entre deux visites (jamais compté comme une perte), `neuf` un joueur neuf ce jour-là, `garde` l'exemple. Un nom `"#5"` est le nombre 5. Le nom du joueur de la partie est remplacé par « Joueur ».
 
 ## Limites
 
+- Un exemple gardé avant que `magasins` existe ne dit pas son `StoreName` : c'est « à relire », et le garder à nouveau suffit.
 - Une sauvegarde de plus de 200 Ko est refusée, et dite. Un nombre qui n'en est pas un (NaN) est lu comme absent.
 - Seulement les jeux qui ont le kit `sauvegarde`, et le premier joueur de la partie.
 - Une valeur que le jeu ne regarde qu'au bout d'une minute, ou après un clic, n'est pas essayée.

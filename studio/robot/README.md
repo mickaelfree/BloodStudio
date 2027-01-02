@@ -295,13 +295,15 @@ Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
 - Près d'un ennemi qui blesse sans arrêt, un coup venu de trop loin n'est pas jugé. Là où l'argent tombe tout seul pendant la marche, « avec N - 1, rien » n'est pas essayé, et la promesse est dite tenue si N partent.
 - La vue ignore les coins, les maillages et les pièces à moitié transparentes : elle peut laisser passer un objet caché, pas en inventer un. Au-delà de 3000 pièces, elle ne dit rien.
 - `objectif-cache` ne juge que les jeux où l'on gagne par des objets présents dès l'arrivée.
-- `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat.
+- `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat ; si une porte de ce nom s'est ouverte, un autre mur du même nom n'est accusé que s'il garde quelque chose à lui seul : une haie de bord se tait.
+- `retour-double` ne compte pas un texte qui dit la vie du corps : qui revient est entier. La copie jamais posée d'une pièce qui est sur la carte n'est qu'« à regarder ».
 - À deux, deux coéquipiers payés ensemble ne sont pas un défaut, et un tir entre coéquipiers n'est pas signalé. Un échange n'est mené au bout que s'il se fait par des boutons. Un coup donné par le contact d'une arme n'est essayé que contre les ennemis, pas entre joueurs.
 - L'état d'un client qui remonte au serveur n'est pas cherché : le simulateur partage encore les objets entre les deux (`clients-isoles`).
 - Un ennemi n'est frappé que de près, face à lui : un arc ou un sort qui vise avec la souris n'est pas essayé. Une étape qui ne compte pas, au milieu d'un parcours, n'est pas dite. Un parcours sans numéro ni nom d'étape n'est pas reconnu.
 - Une plateforme qui bouge n'est pas attendue pendant un saut, seulement une dalle qui disparaît sur place, et qui clignotait déjà à l'arrivée.
 - Si le simulateur s'arrête sans donner de raison (la mémoire), le robot dit `jeu-arrete` sans savoir laquelle.
 - Les scripts d'un grand jeu tournent à 5 ou 10 tours par seconde : ce qui n'arrive qu'à 60 n'est pas vu. Au-delà de 2,2 mégaoctets de programme, un seul tour avec la fortune, et au plus trois demandes par RemoteEvent chez le tricheur.
+- Les nombres du corps (marche 1,2 stud, saut 6,4, largeur 2, hauteur 4,5) sont dans `studio/scene/walker.blood`, lus aussi par `studio world`. Une échelle s'arrête sous une dalle qui n'a pas de trou.
 - Le chemin est généreux : saut de 12 studs, coins arrondis. Entre deux murs, il passe si le trou fait deux studs ou plus, où que soit le trou et même en biais. De un à deux studs, il dit que le passage est trop étroit de face : un joueur peut s'y glisser de côté. Un terrain (`Terrain`) n'est pas lu : rien n'est alors dit des lieux. Un maillage, une charnière ou un moteur physique : le verdict devient « à regarder ».
 - Un objet touché à distance n'est pas un défaut ici, car un simple `Touched` ne peut pas le savoir sans regarder la place du joueur. Le contrôler soi-même dans un jeu à classement.
 - Une somme gardée hors de `leaderstats` n'est vue que dans un attribut ou une valeur du joueur, avec un nom de monnaie (`Cash`, `Coins`, `Or`…).

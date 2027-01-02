@@ -28,8 +28,9 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 - **`--write`** change seulement les nombres après `prix`, et seulement si tous les temps arrivent dans la cible. Sinon : rien n'est écrit, statut 2. Le refaire ne change plus rien. Une variante refuse : ses prix sont ceux du premier jeu.
 - **Le vrai jeu d'abord.** Prix, gains, ennemis, circuits, étapes, quêtes, pièces, et toutes les cartes de `maps/` sont lus dans le jeu ; la fiche ne sert qu'à ce qui manque. `reglagesLus` dit ce qui a été changé à la main et lu ; `reglagesChanges`, ce qui change le mois et que personne ne lit. Une phrase, une couleur ou le tutoriel ne comptent pas. Des prix écrits à la main dans le jeu : `--write` refuse et nomme le fichier.
 - **`duree`** : `trop court` (tout est acheté en moins de deux heures de jeu), `trop long` (plus d'une visite sans rien de nouveau, ou un achat jamais obtenu), `bon`, ou `vide`, pour le joueur régulier.
-- **Une partie coupée le dit.** Une partie de `play/` qui n'a pas fini dans son temps sur cette machine porte `coupee` et ne compte pas. `STUDIO_BALANCE_SECONDS` donne plus de temps à la réponse, et à chaque partie.
-- **Jamais un écran muet.** Après 10 secondes, puis toutes les 10, il dit sur la sortie d'erreur ce qu'il fait. À 55 secondes il s'arrête, et donne ce qu'il sait : `RÉPONSE PARTIELLE`, ou `partiel` en JSON. Seul `--minutes` au-delà de 10 donne plus de temps.
+- **Machine occupée, mêmes octets.** Rien n'est coupé au temps : ce qui limite le travail est compté dans le jeu (quatre parties, quinze minutes de jeu chacune). Une machine chargée répond plus tard, et dit la même chose.
+- **Jamais un écran muet.** Après 10 secondes, puis toutes les 10, il dit sur la sortie d'erreur ce qu'il fait.
+- **Couper, si on le demande.** `STUDIO_BALANCE_SECONDS=30` arrête tout à 30 secondes et donne ce qu'il sait : `RÉPONSE PARTIELLE`, ou `partiel` en JSON ; une partie de `play/` coupée porte `coupee` et ne compte pas. Cette réponse-là dépend de la machine.
 
 ## Constats
 
@@ -53,7 +54,7 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 Une marée, une horloge : un script du jeu qui donne de l'argent ou change les coups est nommé (`scriptsInconnus`). Le mois joue le reste, et les gains sont alors **vus** :
 
 - Quatre parties de `play/`, les plus longues qui ne se donnent pas d'argent, et celles qui chronomètrent un circuit, sont rejouées sur une copie, avec un regard sur la bourse après chaque geste. Cadeaux, quêtes et sommes offertes sont ôtés. `vu` donne les gains par minute.
-- Sans `studio.fiche`, tout vient de là, et de la marche du robot s'il finit en 20 secondes.
+- Sans `studio.fiche`, tout vient de là, et de la marche du robot.
 - Un obby qui tourne ou dont un script fait les marches est mis à plat, de point de retour en point de retour. Ses marches sont celles que touche une partie, sinon des sauts faisables : le rapport compte les deux.
 - Une course a le temps qu'une partie vérifie (`@Best_CIRCUIT`), et les pièces qu'elle a ramassées. Un article la raccourcit selon la table du jeu (`Usual`, puis `Id` et `Speed`).
 
@@ -124,7 +125,24 @@ Une comparaison dure de 2 à 28 secondes : le simulateur joue 60 images par seco
 
 La partie jouée est une copie où la bourse s'écrit avec tous ses chiffres, et où la scène du boss (kit `cinematique`, 4 secondes, une fois) est coupée : le mois ne la compte pas.
 
-Dans un `tir`, le vrai jeu dit qui touche qui, et le calcul refait les sommes : les sommes prouvent les gains, pas le rythme. Le rythme est donné à côté : 3,00 éliminations par minute jouées contre 2,83 calculées, 4,00 contre 3,67, et 0,67 contre 2,00 pour le débutant, en quatre minutes. Ce dernier écart n'est pas expliqué.
+Dans un `tir`, le vrai jeu dit qui touche qui, et le calcul refait les sommes : les sommes prouvent les gains, pas le rythme. Le rythme vient de onze arènes jouées deux fois quatre minutes par chacun des trois joueurs (`DuelDesDocks` : trois fois). Éliminations par minute, jouées puis calculées :
+
+| Arène | Débutant | Régulier | Optimisateur |
+| --- | --- | --- | --- |
+| `DuelDesDocks` | 2,54 / 2,57 | 4,14 / 3,84 | 6,03 / 5,32 |
+| chacun pour soi, 2 combattants | 2,38 / 1,96 | 3,00 / 2,85 | 3,88 / 3,83 |
+| 3 combattants | 2,88 / 2,57 | 3,50 / 3,84 | 5,25 / 5,32 |
+| 5 combattants | 4,50 / 3,05 | 4,88 / 4,65 | 6,25 / 6,59 |
+| 3, adversaires faciles | 3,88 / 2,91 | 5,50 / 4,24 | 5,50 / 5,71 |
+| 3, adversaires difficiles | 2,12 / 2,00 | 2,75 / 3,11 | 5,38 / 4,53 |
+| équipes de deux, normales | 2,00 / 2,57 | 3,62 / 3,84 | 4,00 / 5,32 |
+| équipes de deux, faciles | 3,25 / 3,06 | 3,38 / 4,43 | 6,38 / 5,90 |
+| zone, normale | 2,12 / 2,57 | 3,50 / 3,84 | 5,12 / 5,32 |
+| zone, facile | 1,88 / 3,06 | 4,62 / 4,43 | 7,62 / 5,90 |
+| arme précise, 3 combattants | 1,88 / 1,31 | 3,00 / 2,83 | 3,62 / 4,77 |
+| arme proche, 3 combattants | 2,12 / 2,04 | 3,38 / 3,36 | 2,88 / 5,34 |
+
+Une seule partie de quatre minutes s'en écarte d'un tiers. Les plus grands écarts restent l'arme proche dans de bonnes mains, et le débutant face à des adversaires faciles. Dans une zone, les mains de la comparaison chassent sans chercher la zone : un vrai joueur la tiendrait mieux.
 
 Ce que cela ne prouve pas :
 
@@ -172,5 +190,5 @@ Ce que cela ne prouve pas :
 | `play.blood` | la même visite dans le vrai jeu |
 | `actual.blood` | les réglages et les cartes du jeu, à la place de ceux de la fiche |
 | `seen.blood` | les parties et le robot, avec un regard sur la bourse |
-| `copies.blood`, `guard.blood` | la copie qu'on joue ; moins d'une minute, et jamais muet |
+| `copies.blood`, `guard.blood` | la copie qu'on joue ; jamais muet, coupé seulement sur demande |
 | `report.blood`, `main.blood` | le rapport et la commande |

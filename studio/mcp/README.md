@@ -166,7 +166,7 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 - `shows` : l'image à montrer quand la réponse ne la nomme pas. `{x:|DOSSIER}` est un chemin du jeu, ou ce dossier du studio.
 - `group` et `picture` : son groupe, et `true` si sa réponse porte l'image qu'elle nomme.
 - `words` : un premier mot `=bloodstudio-audio` lance ce programme au lieu de `studio`. `{x:/--y}` est un chemin dans le jeu, `{x:=z}` vaut z sans rien, `{x:?a=--b,c=--d}` choisit ; `<{x:/}` donne un fichier à lire au programme, `>{x:/}` range sa réponse dans un fichier.
-- `words` : `{x}` est l'argument x. `{x:--y}` donne `--y` et sa valeur s'il est là, `{x:!--y}` donne `--y` s'il n'est pas là. Vide : le serveur le fait lui-même.
+- `words` : `{x}` est l'argument x. `{x:--y}` donne `--y` et sa valeur s'il est là, `{x:!--y}` donne `--y` s'il n'est pas là. `{x:~y}` est x quand y n'est pas là. Vide : le serveur le fait lui-même.
 - `needs` : `?` après un programme qui peut n'être encore qu'une place réservée, `~` devant un programme cherché dans le PATH.
 - L'exemple est lancé par les tests. Une ligne fausse ne passe pas. Un exemple long a sa partie dans `PARTS` (`register_tests.blood`), pour tenir dans les 30 s d'un test.
 - Un argument `Folder` est toujours gardé sous la racine, sans lien, et refusé avec `--only`.

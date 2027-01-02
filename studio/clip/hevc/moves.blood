@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Where each piece of a picture comes from: what its neighbours and a past
+// picture let expect, and what was written. Rec. ITU-T H.265, clause 8.5.3.2.
+namespace hevc
+
+/// A movement from one or two past pictures, known by their moment. An index of -1 is none.
+@derive(Copy)
+pub struct Motion { mv: [Mv; 2], index: [i8; 2], poc: [i32; 2], long: [bool; 2] }
+
+priv const NO_MOTION: Motion = Motion { mv: [STILL; 2], index: [-1; 2], poc: [0; 2], long: [false; 2] }
+
+/// The movements of a picture. `field` has one place for each square of 4: 0
+/// for none, otherwise one more than the place in `moves`.
+pub struct Trail { field: Vec<u32>, moves: Vec<Motion>, poc: i32, wide: u64 }
+
+pub fn Trail.new() -> Trail { Trail { field: [], moves: [], poc: 0, wide: 0 } }
+
+/// Ready for a picture without movement.
+pub fn Trail.clear(mut t: Trail, wide: u64, size: u64, poc: i32) {
+    if t.field.len() == size { for v in mut t.field { v = 0 } } else { t.field = Vec.filled<u32>(size, 0) }
+    t.moves.clear()
+    t.poc = poc; t.wide = wide
+}
+
+@inline @overflow(wrap)
+priv fn same(a: Motion, b: Motion) -> bool {
+    a.index[0] == b.index[0] && a.index[1] == b.index[1] && (a.index[0] < 0 || a.mv[0] == b.mv[0]) && (a.index[1] < 0 || a.mv[1] == b.mv[1])
+}
+
+// A movement made longer or shorter: it was over `from` pictures, it is now over `to`.
+@overflow(wrap)
+priv fn stretched(v: Mv, from: i32, to: i32) -> Mv {
+    let (td, tb) = (std.num.clamp(from, -128, 127), std.num.clamp(to, -128, 127))
+    if td == 0 { return v }
+    let f = std.num.clamp((tb * ((16384 + (if td < 0 { -td } else { td }) / 2) / td) + 32) >> 6, -4096, 4095)
+    Mv { x: stretch(f, v.x), y: stretch(f, v.y) }
+}
+
+@inline @overflow(wrap)
+priv fn stretch(f: i32, v: i16) -> i16 {
+    let p = f * v.to_i32()
+    (if p < 0 { std.num.max(-((127 - p) >> 8), -32768) } else { std.num.min((p + 127) >> 8, 32767) }).to_i16()
+}
+
+// The block being looked at, and what is around it.
+@derive(Copy)
+priv struct Place { ctb: u64, slice: u32, tile: u16, w: i64, h: i64, zone: i64 = 0, zx: i64 = 0, zy: i64 = 0 }
+
+// The movement at a point, when the block may look there. 0 when there is none.
+@inline @overflow(wrap)
+priv fn near(p: Plan, t: Trail, c: Place, x: i64, y: i64) -> u32 {
+    if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0 }
+    let (ux, uy, log) = (x.to_u64(), y.to_u64(), p.s.ctb.to_u32())
+    let at = (uy >> log) * p.cols + (ux >> log)
+    if at != c.ctb && (p.slice[at] != c.slice || p.sheet.tile[at] != c.tile) { return 0 }
+    t.field[(uy >> 2) * t.wide + (ux >> 2)]
+}
+
+@inline @overflow(wrap)
+priv fn Trail.at(t: Trail, i: u32) -> Motion { t.moves[i.to_u64() - 1] }
+
+// What the past picture that was chosen did at the same place, 8.5.3.2.8.
+@overflow(wrap)
+priv fn past_move(p: Plan, h: Head, other: Trail, now: i32, x: u64, y: u64, w: u64, tall: u64, l: u64, index: u64) -> Option<Mv> {
+    if other.field.is_empty() { return .None }
+    let log = p.s.ctb.to_u32()
+    let (bx, by) = (x + w, y + tall)
+    if by >> log == y >> log && by < p.s.h && bx < p.s.w {
+        let i = other.field[(by >> 4 << 2) * other.wide + (bx >> 4 << 2)]
+        if i != 0 { let got = taken(h, other, other.at(i), now, l, index); if got is .Some(_) { return got } }
+    }
+    let i = other.field[((y + tall / 2) >> 4 << 2) * other.wide + ((x + w / 2) >> 4 << 2)]
+    if i == 0 { return .None }
+    taken(h, other, other.at(i), now, l, index)
+}
+
+@overflow(wrap)
+priv fn taken(h: Head, other: Trail, m: Motion, now: i32, l: u64, index: u64) -> Option<Mv> {
+    let side = if m.index[0] < 0 { 1u64 } else if m.index[1] < 0 { 0 } else if !h.backward { l } else if h.from0 { 1 } else { 0 }
+    if h.long[l][index & 15] != m.long[side] { return .None }
+    let (from, to) = (other.poc - m.poc[side], now - h.poc[l][index & 15])
+    .Some(if m.long[side] || from == to { m.mv[side] } else { stretched(m.mv[side], from, to) })
+}
+
+priv const MIXED: [[u8; 2]; 12] = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1], [0, 3], [3, 0], [1, 3], [3, 1], [2, 3], [3, 2]]
+
+// The same, out of the zone of the block.
+@inline @overflow(wrap)
+priv fn apart(p: Plan, t: Trail, c: Place, x: i64, y: i64) -> u32 { if x >> c.zone == c.zx && y >> c.zone == c.zy { 0 } else { near(p, t, c, x, y) } }
+
+@inline
+priv fn twin(t: Trail, a: u32, b: u32) -> bool { b != 0 && (a == b || same(t.at(a), t.at(b))) }
+
+// The movement of a neighbour from this very picture, in the same list first.
+@inline @overflow(wrap)
+priv fn plain(t: Trail, i: u32, l: u64, poc: i32) -> Option<Mv> {
+    if i == 0 { return .None }
+    let m = t.at(i)
+    if m.index[l] >= 0 && m.poc[l] == poc { .Some(m.mv[l]) } else if m.index[1 - l] >= 0 && m.poc[1 - l] == poc { .Some(m.mv[1 - l]) } else { .None }
+}
+
+// The movement of a neighbour from another picture, made as long as needed.
+@overflow(wrap)
+priv fn reached(t: Trail, i: u32, l: u64, poc: i32, long: bool) -> Option<Mv> {
+    if i == 0 { return .None }
+    let m = t.at(i)
+    let side = if m.index[l] >= 0 && m.long[l] == long { l } else { 1 - l }
+    if m.index[side] < 0 || m.long[side] != long { return .None }
+    .Some(if long { m.mv[side] } else { stretched(m.mv[side], t.poc - m.poc[side], t.poc - poc) })
+}
+
+// The movement of the neighbour number `want`, 8.5.3.2.2.
+@overflow(wrap)
+priv fn merged(p: Plan, h: Head, t: Trail, other: Trail, at: Place, piece: Piece, want: u64) -> Motion {
+    let c = at
+    let zone = p.p.merge.to_i64()
+    let (x, y, w, tall, part) = (piece.x.to_i64(), piece.y.to_i64(), piece.w.to_i64(), piece.h.to_i64(), piece.part)
+    // The pieces of a small block may have to look at the same neighbours.
+    if zone > 2 && piece.cb == 8 { x = piece.cb_x.to_i64(); y = piece.cb_y.to_i64(); w = 8; tall = 8; part = 0 }
+    let list: [Motion; 5] = [NO_MOTION; 5]
+    let n: u64 = 0
+    // Pieces of the same zone are followed at the same time: they do not see each other.
+    c.zone = zone; c.zx = x >> zone; c.zy = y >> zone
+    let a1 = if part == 1 && piece.shape is TWO_COLS | SMALL_LEFT | SMALL_RIGHT { 0 } else { apart(p, t, c, x - 1, y + tall - 1) }
+    if a1 != 0 { list[0] = t.at(a1); n = 1; if want == 0 { return list[0] } }
+    let b1 = if part == 1 && piece.shape is TWO_ROWS | SMALL_TOP | SMALL_LOW { 0 } else { apart(p, t, c, x + w - 1, y - 1) }
+    if b1 != 0 && !twin(t, b1, a1) { list[n] = t.at(b1); n += 1; if n > want { return list[want] } }
+    let b0 = apart(p, t, c, x + w, y - 1)
+    if b0 != 0 && !twin(t, b0, b1) { list[n] = t.at(b0); n += 1; if n > want { return list[want] } }
+    let a0 = apart(p, t, c, x - 1, y + tall)
+    if a0 != 0 && !twin(t, a0, a1) { list[n] = t.at(a0); n += 1; if n > want { return list[want] } }
+    if n < 4 {
+        let b2 = apart(p, t, c, x - 1, y - 1)
+        if b2 != 0 && !twin(t, b2, a1) && !twin(t, b2, b1) { list[n] = t.at(b2); n += 1; if n > want { return list[want] } }
+    }
+    let sides: u64 = if h.kind == B { 2 } else { 1 }
+    if h.past_moves {
+        let m = NO_MOTION
+        for l in 0..sides { if past_move(p, h, other, t.poc, x.to_u64(), y.to_u64(), w.to_u64(), tall.to_u64(), l, 0) is .Some(v) { m.mv[l] = v; m.index[l] = 0 } }
+        if m.index[0] >= 0 || m.index[1] >= 0 { list[n] = m; n += 1; if n > want { return list[want] } }
+    }
+    if h.kind == B && n > 1 {
+        let whole = n
+        for k in 0..whole * (whole - 1) {
+            let (a, b) = (list[MIXED[k][0].to_u64()], list[MIXED[k][1].to_u64()])
+            if a.index[0] < 0 || b.index[1] < 0 { continue }
+            if h.poc[0][a.index[0].to_u64() & 15] == h.poc[1][b.index[1].to_u64() & 15] && a.mv[0] == b.mv[1] { continue }
+            if n == want { return Motion { mv: [a.mv[0], b.mv[1]], index: [a.index[0], b.index[1]], ..NO_MOTION } }
+            n += 1
+        }
+    }
+    let refs = if h.kind == B { std.num.min(h.refs[0], h.refs[1]) } else { h.refs[0] }
+    let zero = want - n
+    let i = (if zero < refs { zero } else { 0 }).to_i8()
+    Motion { mv: [STILL; 2], index: [i, if h.kind == B { i } else { -1 }], ..NO_MOTION }
+}
+
+// What the neighbours let expect of a movement that is written, 8.5.3.2.6.
+@overflow(wrap)
+priv fn expected(p: Plan, h: Head, t: Trail, other: Trail, c: Place, piece: Piece, l: u64, index: u64, want: u8) -> Mv {
+    let (x, y, w, tall) = (piece.x.to_i64(), piece.y.to_i64(), piece.w.to_i64(), piece.h.to_i64())
+    let (poc, long) = (h.poc[l][index & 15], h.long[l][index & 15])
+    let lefts = [near(p, t, c, x - 1, y + tall), near(p, t, c, x - 1, y + tall - 1)]
+    let tops = [near(p, t, c, x + w, y - 1), near(p, t, c, x + w - 1, y - 1), near(p, t, c, x - 1, y - 1)]
+    let (a, b): (Option<Mv>, Option<Mv>) = (.None, .None)
+    for i in lefts { if a.is_none() { a = plain(t, i, l, poc) } }
+    for i in lefts { if a.is_none() { a = reached(t, i, l, poc, long) } }
+    for i in tops { if b.is_none() { b = plain(t, i, l, poc) } }
+    if lefts[0] == 0 && lefts[1] == 0 {
+        if b.is_some() { a = b; b = .None }
+        for i in tops { if b.is_none() { b = reached(t, i, l, poc, long) } }
+    }
+    let list = [STILL; 3]
+    let n: u64 = 0
+    if a is .Some(v) { list[0] = v; n = 1 }
+    if b is .Some(v) { if n == 0 || list[0] != v { list[n] = v; n += 1 } }
+    if n < 2 && h.past_moves && want.to_u64() >= n {
+        if past_move(p, h, other, t.poc, piece.x.to_u64(), piece.y.to_u64(), piece.w.to_u64(), piece.h.to_u64(), l, index) is .Some(v) { list[n] = v }
+    }
+    list[want.to_u64() & 1]
+}
+
+/// Finds every movement of a picture. `trails` has those of the past ones.
+@overflow(wrap)
+pub fn Plan.follow(p: Plan, mut t: Trail, trails: [Trail]) {
+    let none = Trail.new()
+    for turn in 0..p.sheet.place.len() {
+        let ctb = p.sheet.place[turn].to_u64()
+        let span = p.moved[ctb]
+        if span.from == span.to { continue }
+        let c = Place { ctb, slice: p.slice[ctb], tile: p.sheet.tile[ctb], w: p.s.w.to_i64(), h: p.s.h.to_i64() }
+        let h = p.heads[p.head[ctb].to_u64()]
+        // Given to a function: a choice between two lists would copy one.
+        if h.past_moves { p.follow_block(mut t, trails[h.who[if h.from0 { 0 } else { 1 }][h.other]], h, c, span) } else { p.follow_block(mut t, none, h, c, span) }
+    }
+}
+
+@overflow(wrap)
+priv fn Plan.follow_block(p: Plan, mut t: Trail, other: Trail, h: Head, c: Place, span: Span) {
+    for k in span.from..span.to {
+        let piece = p.pieces[k.to_u64()]
+        let m = NO_MOTION
+        if piece.merge >= 0 {
+            m = merged(p, h, t, other, c, piece, piece.merge.to_u64())
+            if m.index[0] >= 0 && m.index[1] >= 0 && piece.w + piece.h == 12 { m.index[1] = -1 }
+        } else {
+            for l in 0u64..2 {
+                if piece.index[l] < 0 { continue }
+                let (v, d) = (expected(p, h, t, other, c, piece, l, piece.index[l].to_u64(), piece.hope[l]), piece.diff[l])
+                m.index[l] = piece.index[l]
+                m.mv[l] = Mv { x: v.x + d.x, y: v.y + d.y }
+            }
+        }
+        for l in 0u64..2 { if m.index[l] >= 0 { let i = m.index[l].to_u64() & 15; m.poc[l] = h.poc[l][i]; m.long[l] = h.long[l][i] } else { m.mv[l] = STILL; m.poc[l] = 0; m.long[l] = false } }
+        t.moves.push(m)
+        let name = t.moves.len().to_u32()
+        let (x4, y4, w4, h4) = (piece.x.to_u64() >> 2, piece.y.to_u64() >> 2, piece.w.to_u64() >> 2, piece.h.to_u64() >> 2)
+        for j in y4..y4 + h4 { let row = t.field.slice_mut(j * t.wide + x4, j * t.wide + x4 + w4); for i in 0..w4 { row[i] = name } }
+    }
+}
