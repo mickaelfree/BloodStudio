@@ -87,6 +87,7 @@ network Mia lose 1                    le prochain message qu'elle envoie est per
 network Mia miss 1                    le prochain message qu'elle reçoit est perdu
 network Mia repeat 1                  son prochain message arrive deux fois
 key Mia E                             touche de Enum.KeyCode, ou MouseButton1
+finger Mia tap Hud.Fire               un doigt : voir plus bas
 open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
 console Mia vague 10                  une ligne du kit console, pour arriver d'un coup au moment à essayer
@@ -109,6 +110,27 @@ Un achat non accordé est redemandé avec le même numéro au prochain achat du 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
 
 `touch` ne marche pas : il pose le joueur sur l'objet. Si aucun corps n'aurait pu y aller, la partie le dit, sans rater, une fois par objet : `warn: touch Ana Ore: nobody can walk, jump or fall there, from 0 4.5 10 to 0 2.5 -12: closed in by W1, W2, W3, W4`. La vraie marche reste `MoveTo`, et `studio robot`. Ce qui aide le joueur est compté large (il saute un peu plus haut et plus loin qu'en vrai) ; rien n'est dit s'il y a un doute : terrain, échelle (`TrussPart`), sol qui a bougé, trop de blocs. Un téléporteur n'est pas connu : sur une île sans pont, la ligne veut dire « pas à pied ». Sur les 987 parties essayées, 31 la reçoivent, toutes vers une île ou un étage sans accès, et aucune dans un jeu de `games/`.
+
+### Un doigt : `finger`
+
+```
+finger Mia screen 844 390             avant `join` : un téléphone, sans souris ni clavier, de cette taille en points
+finger Mia tap Hud.Fire               appui court
+finger Mia hold Hud.Fire 2            tenu deux secondes
+finger Mia down Hud.Wheel 0.9 0.5     posé à cet endroit de l'élément (0 à 1, puis 0 à 1 ; le milieu sans rien), et gardé
+finger Mia slide Hud.Wheel 0.5 0.1 0.4   glisse jusque-là en 0,4 s (0,3 sans rien)
+finger Mia up                         levé
+finger Mia 2 down 700 300             un deuxième doigt, sur un point de l'écran en points
+```
+
+`also` joue une ligne en même temps que celle d'avant : `finger Mia hold Hud.Ahead 3`, puis `also finger Mia 2 tap Hud.Fire`.
+
+- Un doigt est le même `InputObject` du début à la fin. Dans l'ordre : `InputBegan` de l'élément, celui de `UserInputService`, `TouchStarted`, `MouseButton1Down` ; `InputChanged`, `TouchMoved`, `TouchPan` ou `TouchPinch` ; `MouseButton1Up`, `MouseButton1Click`, `Activated`, `InputEnded`, `TouchEnded`, puis `TouchTap`, `TouchLongPress` ou `TouchSwipe`. `ContextActionService` reçoit `UserInputType.Touch`.
+- Le doigt touche ce qui est devant. Un autre élément y est : la partie le dit, `warn: finger Mia Hud.Low: … is there, and has the finger`. Un élément hors de l'écran est une erreur, avec sa place.
+- Quitter un bouton avant de lever ne l'active pas. Une liste suit le doigt.
+- `TouchEnabled`, `PreferredInput` et `GetLastInputType` sont ceux de ce joueur seul. Sans `screen`, l'ordinateur a un écran tactile, et la dernière main décide (`key` : clavier).
+- La taille est celle de toute la partie, pour tous les joueurs.
+- Choisi ici, parce que Roblox ne l'écrit pas : un appui court dure moins d'une demi-seconde, à dix points près ; un élément que le doigt a quitté n'entend plus rien, `UserInputService` oui. Le `Mouse` du joueur, `MouseEnter`, `TouchRotate`, le saut et la manette de Roblox ne sont pas joués, ni un doigt sur un écran du décor.
 
 Chaque arrivée, contact, clic ou autre action prend une seconde. Un contrôle se fait une demi-seconde après.
 
