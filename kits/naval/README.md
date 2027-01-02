@@ -102,13 +102,21 @@ Toutes les fonctions sont en tête de `code/server/Naval.blood`.
 - **Coque** : avant, milieu, arrière. Une section trop touchée brûle (`Burns`), puis prend l'eau (`Leaks`) ; l'avant ouvert ralentit, l'arrière ouvert gêne la barre. L'équipage répare après `Crew` secondes sans coup ; au port, tout revient.
 - **Les escadres** pensent deux fois par seconde, chacune à son tour, et ne bougent pas quand personne n'est à moins de `See` studs. Chaque navire prend le cap où le plus de ses canons portent, s'écarte des autres et des côtes, recule s'il est retenu, et fuit sous `Flee`.
 
+## Ce qu'on voit
+
+![Chaque effet, avant et après](images/effets-avant-apres.png)
+
+- Tout est fait de boules, de blocs et de cylindres (`NavalEclats`) : ils grandissent, puis rétrécissent jusqu'à rien. Aucune transparence à trier, aucune image à importer.
+- Un effet a douze pièces au plus. Elles reviennent dans une réserve et resservent. 150 à la fois sur un écran (`Eclats.Most`) : au-delà, fumée et éclats sont laissés d'abord. Prouvé par `kits/tests/naval/play/Eclats.play`.
+- Restent en particules : la fumée des cheminées, et l'écume d'une torpille. Le sillage est un `Trail`.
+
 ## Mesuré
 
-Dans le simulateur, serveur et un joueur ensemble, `kits/tests/naval/play/Fleet.play` : 20 navires du serveur et un cuirassé. 31 000 instructions par image, 87 000 au pire (limite du studio : 200 000). Le joueur reçoit 10 messages par seconde, de 504 octets au plus ; 9 de plus par seconde en plein combat.
+Dans le simulateur, serveur et un joueur ensemble, `kits/tests/naval/play/Fleet.play` : 20 navires du serveur et un cuirassé. 38 000 instructions par image, 128 000 au pire (limite du studio : 200 000). Le joueur reçoit 10 messages par seconde, de 504 octets au plus ; 9 de plus par seconde en plein combat.
 
 ## Limites
 
-- **Rien n'a été essayé dans Roblox.** À y voir : le capitaine soudé à la coque, la caméra de Roblox qui recule avec la taille du navire, deux doigts à la fois, une vraie manette, le sillage (`Trail`), la fumée et les flammes, que le simulateur ne dessine pas.
+- **Rien n'a été essayé dans Roblox.** À y voir : le capitaine soudé à la coque, la caméra de Roblox qui recule avec la taille du navire, deux doigts à la fois, une vraie manette, et les effets, regardés seulement en film dans le studio. `studio replay --at` ne dessine pas les particules ni les `Trail`.
 - Un seul joueur par navire ; personne ne marche sur le pont, et rien d'autre que la mer, les îles et les obus n'arrête un navire.
 - **Sous un pont ou une arche** : un navire passe si rien n'est à moins de `Mast` studs de la mer (55). Plus bas, le pont arrête tous les navires comme une île, même une barque. Les pieds arrêtent toujours, et un obus éclate sur la voûte. Il faut une collision qui suit la forme : une arche en un seul `MeshPart` demande `PreciseConvexDecomposition`, sinon Roblox peut remplir le passage. Une arche creusée dans le Terrain reste une île.
 - Le fond est lu par carrés de quatre studs, gardés 30 secondes : un poteau plus mince peut être manqué, et une île qui apparaît est vue après ce temps.
