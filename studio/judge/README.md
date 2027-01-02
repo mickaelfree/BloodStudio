@@ -95,6 +95,7 @@ Un niveau de `studio niveau` n'a ni sol à remplir, ni objet à récolter.
 | Ce qui coûte | Points |
 | --- | --- |
 | `niveau.refusé` `niveau.fini` `niveau.clavier` : un niveau que l'on ne finit pas, dans ses lettres, sur le serveur de ce jeu, ou au clavier | boucle 10 |
+| `niveau.touches` : la note ne lit pas les touches de la partie ; pas mesuré, et pas une faute du jeu | boucle 10 |
 | `beauté.carte` `beauté.vide` `beauté.répétée` : des écrans sans dessin, au lieu d'un sol sans objet | les mêmes qu'ailleurs |
 | `rythme.courbe` : niveaux avec un pic, un endroit mort, trop courts ou trop longs | 1 à 3 |
 | `retour.court` : tout se finit en moins d'une minute, sans une chute | 4 |
