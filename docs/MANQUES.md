@@ -32,6 +32,7 @@ Le propriétaire a donné 36 vidéos par leurs seuls titres. 20 ont été retrou
 | La vue de côté | rendait un obby en 3D | `studio niveau` : des niveaux dessinés en lettres, chaque saut prouvé |
 | Deux défauts d'image | TurboRun : 168 endroits qui clignotent ; une porte perdue sans un mot | zéro dans les onze fiches ; les ouvertures bouchées sont dites |
 | Des armes | une par une | 240 armes différentes en 48 s, ou une depuis un dessin (`studio armes`) |
+| Des navires | un par un | dix rangs en quatre lignes de fiche, soixante navires tous différents, ou un depuis un dessin (`studio navires`) |
 | Ce qu'un jeu promet | un prix changé par erreur n'était pas vu | des promesses écrites, tenues à chaque instant et essayées par le robot |
 | Un combat qui a du poids | poings, pieds et épée : 0 dégât, recul 0 ; un mur de 40 studs jamais contourné | pied 20, épée 60, recul, garde, parade ; le mur contourné en 5,1 s ; vingt ennemis arrivent (`ennemis`, `mouvements`) |
 | Des miniatures | une carte vide, sans joueur | une icône et quatre moments des parties, refusés s'ils sont illisibles en petit (`studio vitrine`) |

@@ -124,7 +124,7 @@ Une réponse porte l'image elle-même (contenu `image` du protocole), à côté 
 - `board` : une partie en une planche de douze moments, du début à la fin, chacun avec son heure en secondes au-dessus. Sans serveur : `build/studio mcp planche JEU PARTIE`. RoyaumeMine, 33 s de jeu : 6,6 s sur 4 cœurs, 1280 points de large, 176 Ko.
 - `replay` avec `at`, `texture`, `pixel`, `vfx`, `anim`, `film` avec `still`, `model`, `sculta_draw`, `ui_preview`, `render_photo`, et les autres qui dessinent : la planche à regarder vient avec la réponse.
 
-- `armes`, `perso`, `light`, `vitrine`, `vfx` : ce qui se juge à l'œil avant d'entrer dans un jeu.
+- `armes`, `navires`, `perso`, `light`, `vitrine`, `vfx` : ce qui se juge à l'œil avant d'entrer dans un jeu.
 
 `image` dit son chemin, sa taille et ses octets ; `full`, ceux du fichier quand l'image montrée est plus petite. Un outil qui échoue laisse l'ancienne image : elle attend à côté (`NOM.avant`) et revient. L'image part en PNG, ou en JPEG quand il pèse moins de la moitié. Quand elle est déjà assez petite, le fichier part tel quel.
 
