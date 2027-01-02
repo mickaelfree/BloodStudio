@@ -277,6 +277,8 @@ Jeu existant seulement : `existing_bodies.blood`, une épreuve par règle dans `
 - **S'asseoir.** Toucher un [`Seat`](https://create.roblox.com/docs/reference/engine/classes/Seat) ou un [`VehicleSeat`](https://create.roblox.com/docs/reference/engine/classes/VehicleSeat), ou `seat:Sit(human)`, crée `SeatWeld` et donne `Occupant`, `SeatPart`, `Sit`, `Seated`. Sauter, `Sit = false`, détruire le `SeatWeld` ou mourir le défait.
 - **Sans joueur.** Un modèle qui a un `Humanoid` et un `HumanoidRootPart` libre est porté, poussé, et tombe quand son sol s'en va ou quand on le lance. Posé en l'air par un script, il y reste : beaucoup de jeux placent leurs monstres eux-mêmes.
 
+**Ce que ça coûte.** Une chute que personne ne regarde est calculée d'un coup, et les membres ne prennent leur place que quand quelqu'un les lit ; les sommes sont les mêmes, dans le même ordre. En instructions (`play --count`), face au simulateur d'avant les pieds : `zones/Visit` +4,7 % (Ana y tombe vraiment dans le vide, meurt et revient), `obby/Back` +2,6 %, `recolte/Tools` −1,1 %.
+
 **Posé en l'air : la règle.** Une partie (`go`, `touch`) ou un script peut poser un corps au-dessus du sol. S'il y a un sol quelque part dessous, il y tombe. S'il n'y a rien dessous, il reste où on l'a posé, comme avant : une petite partie d'essai n'a souvent pas de sol. Il ne tombe dans le vide que s'il perd le sol qu'il avait, le quitte en marchant, ou est lancé. Un corps dont le sol est à moins de 1,2 stud sous les pieds est debout, et n'est pas descendu.
 
 Sur 987 parties écrites avant (jeux, kits et leurs épreuves), 20 changent, et aucune dans `games/` :
