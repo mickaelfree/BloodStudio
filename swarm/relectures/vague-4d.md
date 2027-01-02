@@ -242,3 +242,5 @@ Une action est une phrase dans Ctrl K, un clic ou une valeur tapée. Les temps v
 Les cinq gênes corrigées : l'attente du match entier dans le tir, les règles introuvables dans Ctrl K, les mots de la fiche à connaître par cœur, les armes du tir, le donjon posé sur le jeu. Épreuves : `newcomer_tests`, `seek_line`, `line_more`, `atelier_tests`, `openings_tests`, `offer_tests`, `first_tests`, `judge/real_tests`.
 
 Restent : « recul », « voiture », « chronomètre », « classement » et « tapis roulant » ne mènent nulle part dans Ctrl K ; le donjon posé à côté n'a pas de chemin depuis le départ.
+
+Le combat neuf a maintenant 89 (73 à 75 avant). Dix murs de décor y étaient encore dits fermés à tort. Le robot de la branche `task/balance-stable` (`Run.edge`) n'en dit plus aucun sur le même jeu.
