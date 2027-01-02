@@ -125,7 +125,7 @@ Ce qui est un objet :
 | Dans | Objets | `set` accepte |
 | --- | --- | --- |
 | `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts) ou `Angle` (RX RY RZ, degrés), `Shape` (block, ball, cylinder, wedge, corner), `Transparency` (0 à 1), `Material` (nom Roblox) |
-| `maps/*.place` | chaque modèle posé | `Position`, `Turn` ou `Angle`, `Model` |
+| `maps/*.place` | chaque modèle posé | `Position`, `Turn` ou `Angle`, `Scale` (0.05 à 20), `Color` (#RRGGBB : la couleur principale et ses nuances ; `-` rend celle du modèle), `Model`. Refusés avec la raison pour un modèle entier, et `Scale` pour un modèle à joints ou dont une pièce se déplace |
 | `maps/*.pieces`, `pieces/*.piece` | chaque objet écrit et chaque pose ; un nom dans un autre est son chemin, `Toit/Pente` | `Position`, `Angle`, `Size`, `Name`, `Piece`, chaque réglage de la pièce, toute propriété ; l'intérieur d'une pose, ici seulement : `Toit/Pente.Color bleu`, `Cheminee enleve` ; une valeur vide rend à la pièce |
 | `ui/*.ui` | chaque élément écrit, et chaque `piece` | toute propriété du fichier ; `Settings` pour ceux d'une `piece` |
 | `code/**/*Settings.blood` | chaque nombre, texte ou oui/non, nommé `Objects.Rocher.Gain` ou `Zones[Volcan].Price` | `Value` |
@@ -196,7 +196,7 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | `copy ID [DX DY DZ]` | copie, avec un nouvel id |
 | `delete ID` | supprime |
 | `add FICHIER CLASSE NOM X Y Z L H P` | ajoute `Part`, `SpawnLocation` ou `Seat` dans une carte `.scene` |
-| `add FICHIER Model NOM X Y Z [QUARTS, ou RX RY RZ]` | pose un modèle dans un `.place` |
+| `add FICHIER Model NOM X Y Z [QUARTS, ou RX RY RZ] [scale N] [color #RRGGBB]` | pose un modèle dans un `.place` |
 | `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
 | `edit FICHIER AVANT APRÈS` | remplace des mots d’un texte du jeu, script et fiche compris ; `AVANT` doit y être une seule fois |
 | `create FICHIER TEXTE`, `remove FICHIER` | un fichier entier de `code/`, `maps/`, `ui/`… arrive ou s’en va |
