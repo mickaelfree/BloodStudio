@@ -83,6 +83,7 @@ save Ana {"Money":{"Amount":7}}       la même chose, écrite ici
 expect-save Ana Money.Amount 50       ce que le kit `sauvegarde` a écrit pour elle : après son départ, ou une sauvegarde automatique
 use Mia Sword                         outil, ProximityPrompt ou ClickDetector
 hold Mia Right+Space*6 Right*18 -*6   des touches tenues ensemble, chaque groupe pendant ce nombre de soixantièmes de seconde ; `-` : aucune. Chaque image en voit exactement autant
+streaming yes 64 256                  avant le premier join : la carte arrive par morceaux ; `no` : entière
 network Mia slow 0.5                  ses messages, dans les deux sens, et ce que les scripts du serveur changent mettent une demi-seconde (60 au plus)
 network Mia lose 1                    le prochain message qu'elle envoie est perdu
 network Mia miss 1                    le prochain message qu'elle reçoit est perdu
@@ -390,6 +391,26 @@ Chaque point a son petit jeu dans `faithful_tests.blood`.
 - **Un décalage d'`UDim`** est entier. Roblox ne dit pas comment il coupe : vers zéro, comme Lune.
 - **`view NOM`**, pour une partie ouverte : l'écran et le monde de ce joueur. Dès le premier `view`, `own ID` dit un objet que ce joueur a seul, `boardof ID NOM` à qui est un panneau.
 
+### La carte qui arrive par morceaux
+
+Quand la place a `StreamingEnabled`, un joueur n'a pas encore ce qui est loin. Le serveur, lui, a tout. Dans une partie, `streaming yes`, `streaming no` ou `streaming yes 64 256` avant le premier `join` décide à la place du jeu. Code : `existing_flow.blood`.
+
+- **Chez un joueur**, une pièce lointaine n'existe pas, ni ce qu'elle contient : chemin, `FindFirstChild`, `GetChildren`, `GetDescendants`, tags, rayons et messages la rendent absente. Dossiers, modèles, scripts et valeurs sont là. Elle arrive quand il approche, avec `ChildAdded`, `DescendantAdded` et le signal de son tag ; `WaitForChild` l'attend.
+- **Ce qui vient ensemble** : des pièces soudées, un modèle `Atomic`. `Persistent` est toujours là ; `PersistentPerPlayer` l'est pour qui a reçu `AddPersistentPlayer`, et vaut `Atomic` pour les autres.
+- **Demander** : `RequestStreamAroundAsync`, `ReplicationFocus`, `AddReplicationFocus`. `touch` et `use` d'une partie font d'abord venir l'objet.
+- **Une erreur** sur un objet pas encore arrivé dit son nom, sa distance et quoi écrire. Sans jouer, `studio check` montre dans `traps` les chemins directs d'un script de joueur vers un objet hors de `StreamingMinRadius` autour du départ.
+
+Non vérifié, choisi ici, car le dépôt n'a que les noms de l'API (`references/api.txt`) et aucun essai dans Roblox :
+
+- le moment : ce qui est dans `StreamingMinRadius` est là tout de suite, ce qui est dans `StreamingTargetRadius` une demi-seconde après, puis à chaque seizième de ce rayon parcouru (32 studs au plus) ;
+- avant d'avoir un corps, le joueur est là où il apparaîtra ;
+- `StreamOutBehavior` `Default` et `LowMemory` n'enlèvent jamais rien ; `Opportunistic` enlève ce qui dépasse `StreamingTargetRadius` ;
+- le sol lisse et les corps des joueurs sont toujours là ; un script rangé dans une pièce lointaine tourne dès le début ;
+- `StreamingIntegrityMode` ne fait rien : le jeu ne se met pas en pause ;
+- `PersistentLoaded` part aussitôt après l'arrivée du joueur.
+
+Coût, en instructions du moteur, sur une carte de 4 096 studs et 6 000 blocs : 9 % de plus pour un joueur qui marche une minute, 11 % pour deux, 12 % pour dix sauts de 200 studs ; sur 1 000 blocs et un jeu qui ne fait rien, 14 %. Au chronomètre, aucune différence visible. Une place sans streaming ne paie rien.
+
 ### Ce qui coûte
 
 Mesuré en instructions machine sur trois gros jeux (`DuelDesDocks`, `FlotteDesIles`, une ville), pas au chronomètre. Cinq règles pour changer le moteur sans le ralentir :
@@ -435,7 +456,7 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 - Quelques moteurs et liens ne bougent rien : voir « Les liaisons ». Une `Explosion` ne pousse pas.
 - Le serveur calcule toutes les pièces libres. Ce qu'un joueur crée tombe chez lui seul, et ne pousse pas ce que le serveur a.
 - Détruire une pièce n'envoie pas `TouchEnded` à ce qu'elle touchait : supposé, la documentation ne le dit pas.
-- `StreamingEnabled` est ignoré : un joueur a toute la carte.
+- `StreamingEnabled` : voir « La carte qui arrive par morceaux », et sa liste de ce qui n'est pas vérifié.
 - Seuls le personnage et les pièces de `SetNetworkOwner` sont commandés par un joueur. Roblox donne aussi les pièces libres au joueur le plus proche : pas ici.
 - Un script du serveur entend encore le clic d'un bouton copié de `StarterGui`, et le voit : supposé, sans comparaison avec Roblox.
 - Une fonction Roblox absente arrête le script avec une erreur, pour ne pas cacher le problème.
