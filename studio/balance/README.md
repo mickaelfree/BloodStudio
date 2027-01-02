@@ -12,13 +12,14 @@ build/studio balance games/NOM --json
 build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu : plus court
 ```
 
-- **Six genres** : simulateur, tycoon, obby, course, combat, tir, et les variantes de `studio variant`, à pied ou en engin, avec ou sans arme.
+- **Sept genres** : simulateur, tycoon, obby, course, combat, tir, gestes, et les variantes de `studio variant`, à pied ou en engin, avec ou sans arme.
 - **Deux genres dans un jeu** : chaque moitié a ses lieux et ses règles, tout partage la bourse. Le joueur va là où l'argent vient le plus vite ; les machines tournent pendant ce temps. Le rapport dit combien de temps il passe dans chaque moitié.
 - **`ameliorations` et `rebirth`** sont joués dans tous les genres. Un niveau est pris quand il coûte moins d'une minute de gains. Une renaissance vient quand tout est acheté une fois.
 - **`arbre`** : un nœud s'ouvre quand ceux d'avant le permettent et qu'il coûte moins de quelques minutes de gains. Le rapport dit combien s'ouvrent, et le dernier.
 - **`sac`** : le sac se remplit, le joueur marche au marchand, vend, agrandit son sac. Le rapport dit combien de ventes, et quelle part du temps passe à marcher.
 - **`nuit`** : chaque nuit est défendue, seul. Le rapport dit ce qu'elle rapporte par minute, et combien d'assaillants viennent seul et à deux.
 - **`tir`** : un joueur et des adversaires dans la vraie arène, avec couverts, visée et rechargement.
+- **`gestes`** : les lignes `action`, `porter`, `remplir`, `propage` et `change`, lues dans `ActionsSettings` du jeu, avec leur durée, leur outil, leur retour et leur gain. Le joueur prend l'outil, le remplit, marche jusqu'à ce que le bouton de la chose soit celui qui s'affiche, le tient, et fait autre chose en attendant ce qui repousse. Une prise (`moment`) attend de 1,5 à 4 secondes, comme le kit, puis le temps de voir et d'appuyer ; une sur douze, quarante ou quatre cents est ratée selon le joueur (choix, pas mesure). Des gestes dans un `simulateur` ou un `combat` comptent comme une moitié de plus du jeu.
 - **Un mur** : le premier moment où rien de nouveau, ni achat, ni nœud, ni renaissance, ne vient pendant plus de trois visites. Avec `rebirth`, le rapport rejoue aussi le mois de qui renaît dès qu'il peut, et compare au jour 10 et au jour 30.
 - **Une fois** : les `codes`, les amis et les tenues ne sont pas joués dans le mois. Le rapport dit ce que chaque code vaut en temps de jeu, et ce que coûtent toutes les tenues. Le mot d'un code n'est jamais écrit.
 - **Les cartes** avec arcs, pentes, boules, murs penchés, formes et virages sont celles du jeu, posées par le même paquet `scene` que la place.
@@ -116,6 +117,7 @@ Profils, mains des joueurs et temps voulus sont dans `targets.blood`, chacun ave
 | `sac` : seul, et avec animaux, butin et deux monnaies | égal | |
 | `arbre` : simulateur, avec `ameliorations` et `rebirth`, combat | égal | |
 | `nuit` : seule, et avec arène et boss | égal | |
+| `gestes` : pompiers, pêche, zoo, livraisons, ferme ; dix minutes, trois joueurs | égal 14 fois sur 15 | la ferme, débutant : 8 pièces d'écart sur 1 889, quand une mauvaise herbe pousse plus près pendant le geste |
 | carte en arcs et portes tournées ; murs penchés, pentes et boules | égal | |
 | `RucheDesVents`, sac et vent, cinq minutes | égal | |
 | six variantes : bateau, vaisseau, canon, laser ; simulateur et combat | égal | 0,0 % |
@@ -175,6 +177,7 @@ Ce que cela ne prouve pas :
 | `fight.blood` `arena.blood` | ennemis, vagues, butin ; les murs et le sol de la carte |
 | `route.blood` | comment les ennemis contournent les murs : `EnnemisChemins` du kit `ennemis`, recopié ligne à ligne ; un changement là-bas se reporte ici |
 | `shoot.blood` | genre `tir` : visée, couverts, adversaires, parties |
+| `hands.blood` | genre `gestes` : outils, objets portés, ce qui repousse, prises au bon moment |
 | `bag.blood` | sac, marchand, et le vent de `RucheDesVents` |
 | `night.blood` | nuits : assauts, coeur à tenir, aube |
 | `maps.blood` | les cartes avec angles, formes et arcs, mises en blocs simples |
