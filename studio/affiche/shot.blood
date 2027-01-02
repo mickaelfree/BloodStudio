@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One shot: the camera steps back until everybody is in, the renderer says which points
+// are objects, and only those are kept, cut without the sky that was behind them.
+namespace affiche
+
+/// What is seen of the set from there, from -1 to 1, and the nearest of it.
+priv fn flat(l: render.Lens, points: [render.V3]) -> ([f32; 4], f32) {
+    let (f, r, u, k) = (l.forward(), l.right(), l.up(), l.half())
+    let (box, near): ([f32; 4], f32) = ([1.0e9, 1.0e9, -1.0e9, -1.0e9], 1.0e9)
+    for p in points {
+        let d = p.minus(l.eye)
+        let z = d.dot(f)
+        near = near.min(z)
+        let (x, y) = (d.dot(r) / (z.max(0.01) * k), d.dot(u) / (z.max(0.01) * k))
+        box = [box[0].min(x), box[1].min(y), box[2].max(x), box[3].max(y)]
+    }
+    (box, near)
+}
+
+priv fn looking(from: render.V3, dive: f32, angle: f32) -> render.Lens { let l = render.Lens.new(from, 180.0, -dive); l.fov = angle; l }
+
+/// A square picture that holds all these points, at this angle.
+pub fn framed(points: [render.V3], dive: f32, angle: f32) -> (render.Lens, [f32; 4]) {
+    let (low, high) = limits(points)
+    let (middle, reach) = (low.plus(high).scaled(0.5), high.minus(low).length().max(0.1))
+    let r = dive * std.f32.PI / 180.0
+    let back = render.v3(0.0, r.sin(), -r.cos())
+    let far = reach
+    let box: [f32; 4] = [-1.0, -1.0, 1.0, 1.0]
+    for _ in 0..6 {
+        let (a, b) = (reach * 0.02, reach * 20.0)
+        for _ in 0..30 {
+            far = (a + b) * 0.5
+            let (w, near) = flat(looking(middle.plus(back.scaled(far)), dive, angle), points)
+            if near > reach * 0.03 && w[0] > -0.95 && w[1] > -0.95 && w[2] < 0.95 && w[3] < 0.95 { b = far } else { a = far }
+        }
+        far = b
+        let l = looking(middle.plus(back.scaled(far)), dive, angle)
+        box = flat(l, points).0
+        // The middle of the picture goes to the middle of what is seen.
+        let k = l.half() * far
+        middle = middle.plus(l.right().scaled((box[0] + box[2]) * 0.5 * k)).plus(l.up().scaled((box[1] + box[3]) * 0.5 * k))
+    }
+    let l = looking(middle.plus(back.scaled(far * 1.02)), dive, angle)
+    (l, flat(l, points).0)
+}
+
+// A picture of the set and, for each point, whether it is an object. Rows from the top.
+priv struct Raw { side: u64, px: Vec<u8>, on: Vec<bool> }
+
+priv fn Raw.inner(r: Raw, x: u64, y: u64) -> bool {
+    let i = y * r.side + x
+    r.on[i] && (x == 0 || r.on[i - 1]) && (x + 1 >= r.side || r.on[i + 1]) && (y == 0 || r.on[i - r.side]) && (y + 1 >= r.side || r.on[i + r.side])
+}
+
+priv fn Stock.taken(s: Stock, lens: render.Lens, side: u64) -> Raw needs { render.Board, render.Crew } fails { Sorry } {
+    let n = side.to_i32()
+    let stage = render.Stage.new() catch { render.NoPicture { reason } => fail Sorry { why: "le dessin ne démarre pas : $reason" } }
+    stage.hurry(false)
+    stage.load(s.world)
+    let color = render.Gl.texture(0, 0, 0, n, n, 1, [], 0)
+    let target = render.Gl.target(color, 0, 0)
+    stage.draw(s.world, lens, n, n, target) catch { render.NoPicture { reason } => fail Sorry { why: reason } }
+    let low = Vec.filled<u8>(side * side * 4, 0)
+    render.Gl.read(target, n, n, mut low)
+    stage.close()
+    render.Gl.drop_name(3, target)
+    render.Gl.drop_name(2, color)
+    let maps = render.maps_of(s.world, lens, n, n)
+    let (px, on) = (Vec.with_capacity<u8>(low.len()), Vec.with_capacity<bool>(side * side))
+    for y in 0..side {
+        px.push_bytes(low[(side - 1 - y) * side * 4..(side - y) * side * 4])
+        for x in 0..side { on.push(maps.at(x, y) is .Some(_)) }
+    }
+    Raw { side, px, on }
+}
+
+/// What a shot became on the picture, and where it goes.
+pub struct Cut { pub sheet: paint.Sheet, pub x: f32, pub y: f32 }
+
+/// The shot as a sheet of `high` points at most, or `wide`, cut clean.
+pub fn Stock.cut(mut s: Stock, shot: Shot, wide: f32, high: f32) -> paint.Sheet needs { render.Board, render.Crew, std.sys.Fs } fails { Sorry } {
+    let points = s.dress(shot)?
+    if points.is_empty() { fail wrong(shot.line, "rien ne se voit dans le plan « ${shot.name} »") }
+    let (lens, box) = framed(points, shot.dive, shot.lens)
+    // Twice as large as what is asked, so that each point of the poster is the mean of four.
+    let asked = (wide / ((box[2] - box[0]) * 0.5)).min(high / ((box[3] - box[1]) * 0.5))
+    let side = (asked * 2.0).ceil().max(128.0).min(2600.0).to_u64()
+    let raw = s.taken(lens, side)?
+    // The points that are objects.
+    let (x0, y0, x1, y1) = (side, side, 0u64, 0u64)
+    for y in 0..side { for x in 0..side { if raw.on[y * side + x] { x0 = std.num.min(x0, x); y0 = std.num.min(y0, y); x1 = std.num.max(x1, x + 1); y1 = std.num.max(y1, y + 1) } } }
+    if x1 <= x0 { fail wrong(shot.line, "rien ne se voit dans le plan « ${shot.name} »") }
+    let k = (wide / (x1 - x0).to_f32()).min(high / (y1 - y0).to_f32())
+    let (w, h) = (((x1 - x0).to_f32() * k).round().max(1.0).to_u64(), ((y1 - y0).to_f32() * k).round().max(1.0).to_u64())
+    let out = paint.Sheet.filled(w.to_i32(), h.to_i32(), paint.Ink { a: 0.0 })
+    // A point on the edge took some sky: only those that have objects all around give their colour.
+    for oy in 0..h {
+        let (ya, yb) = (y0 + oy * (y1 - y0) / h, std.num.max(y0 + (oy + 1) * (y1 - y0) / h, y0 + oy * (y1 - y0) / h + 1))
+        for ox in 0..w {
+            let (xa, xb) = (x0 + ox * (x1 - x0) / w, std.num.max(x0 + (ox + 1) * (x1 - x0) / w, x0 + ox * (x1 - x0) / w + 1))
+            let (sum, all, many, best, good): ([f32; 3], [f32; 3], f32, f32, f32) = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0, 0.0, ((xb - xa) * (yb - ya)).to_f32())
+            for y in ya..yb { for x in xa..xb {
+                if !raw.on[y * side + x] { continue }
+                many += 1.0
+                let (i, sure) = ((y * side + x) * 4, raw.inner(x, y))
+                if sure { best += 1.0 }
+                for c in 0u64..3 { let v = raw.px[i + c].to_f32() / 255.0; all[c] += v; if sure { sum[c] += v } }
+            } }
+            if many == 0.0 { continue }
+            let a = many / good
+            let c = if best > 0.0 { [sum[0] / best, sum[1] / best, sum[2] / best] } else { [all[0] / many, all[1] / many, all[2] / many] }
+            out.px[oy * w + if shot.flip { w - 1 - ox } else { ox }] = paint.Ink { r: c[0] * a, g: c[1] * a, b: c[2] * a, a }
+        }
+    }
+    out
+}
+
+test "the camera holds everybody, and no more" {
+    let cloud = Vec.new<render.V3>()
+    corners(render.v3(3.0, 2.0, 1.0), render.Turn.none(), render.v3(2.0, 9.0, 2.0), mut cloud)
+    corners(render.v3(-4.0, 1.0, 5.0), render.Turn.none(), render.v3(1.0, 1.0, 1.0), mut cloud)
+    for (dive, angle) in [(0.0f32, 20.0f32), (-20.0, 50.0), (35.0, 12.0)] {
+        let (_, b) = framed(cloud, dive, angle)
+        assert b[0] > -1.0 && b[1] > -1.0 && b[2] < 1.0 && b[3] < 1.0
+        assert (b[2] - b[0]).max(b[3] - b[1]) > 1.6
+    }
+}

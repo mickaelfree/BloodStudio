@@ -252,6 +252,10 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
 | `build/studio vitrine JEU` | fait l'icône et quatre miniatures, prises dans les parties | écrit build/vitrine |
+| `build/studio affiche JEU --modele petit-contre-geant` | compose une icône et une vignette : héros, monstre, ciel peint et titre, et dit quoi changer | écrit build/affiche |
+| `build/studio affiche JEU --modele heros-devant --write` | écrit cette affiche dans images/, pour la changer à la main | écrit images/heros_devant_*.affiche et build/affiche |
+| `build/studio affiche JEU` | redessine et juge les affiches de images/, à 64 et 150 points de haut. D'abord : `build/studio affiche JEU --modele heros-devant --write` | écrit build/affiche |
+| `build/studio affiche mots` | donne tous les mots d'une fiche d'affiche | rien |
 | `build/studio media dit docs/guide/jeu.png` | dit ce qu'est une image, un son ou une vidéo, et si Roblox le prend | rien |
 | `build/studio media fais docs/guide/jeu.png docs/guide/fenetre.png film.mp4` | coupe, réunit et change de taille des images, des sons et des vidéos | écrit le fichier donné |
 | `build/studio media roblox miniature docs/guide/jeu.png miniature.jpg` | met une image aux limites de Roblox : miniature, icône… | écrit le fichier donné |
