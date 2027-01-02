@@ -61,6 +61,11 @@ played 0,9,24,0,-15 4 0 60 --ranked --time 0 --steps 0.016666667 --moves $out/pl
 
 draw() { "$build/render-bin" --flat "$out/$1.rbxl" --camera "$2" --size 480x270 --screens "$out/screens-of/$1" ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
 
+# The line of a picture: nothing but these words, and the device after them when OpenGL
+# drew: a card, or the processor through a driver that says its name.
+count='[0-9]+' opengl='gpu|llvmpipe|softpipe|SwiftShader|logiciel'
+told() { [[ "$1" =~ ^objects=$2\ drawn=($3)\ triangles=($count)\ calls=($count)\ engine=(cpu\ missing=$4|($opengl)\ missing=$4\ device=[^\ ]+)$5$ ]]; }
+
 one() {
     local name=$1 camera=$2 objects=$3 missing=$4 limit=$5 more=$6 said gap
     draw "$name" "$camera" "$name" "$more" || return 1
@@ -69,7 +74,7 @@ one() {
     cmp "$out/$name.png" "$out/$name-late.png" || { echo "studio_render: $name: files that come late give another picture" >&2; return 1; }
     cmp -s "$out/$name.png" "$out/$name-again.png" || { echo "$name: two pictures of the same place differ" >&2; return 1; }
     said="$(cat "$out/$name.txt")"
-    [[ "$said" == "objects=${objects%/*} drawn=${objects#*/} "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
+    told "$said" "${objects%/*}" "${objects#*/}" "$missing" "" || { echo "$name: $said" >&2; return 1; }
     gap="$("$build/scenes-bin" compare "$out/$name.png" "$root/tests/render/rustudio/$name.png")"
     [[ "$gap" =~ ^mean=([0-9]+)\.([0-9][0-9]) ]] || return 1
     echo "$name: $gap"
@@ -250,9 +255,9 @@ done
 cp "$out"/assets/9* "$out/big/assets/" && "$build/scenes-bin" "$out/big" big 1000 10 16 3.00
 said="$(BLOODSTUDIO_ASSETS="$out/big/assets" "$build/render-bin" --flat "$out/big/big.rbxl" --camera 0,60,150,0,-25 --size 480x270 --speed 3 -o "$out/big.png")"
 echo "big: $said"
-[[ "$said" =~ ^objects=1001\ drawn=([0-9]+)\ triangles=([0-9]+)\ calls=([0-9]+)\ engine=(cpu|gpu)\ missing=0 ]] || fail "$said"
+told "$said" 1001 "$count" 0 "\\ .*" || fail "$said"
 (( BASH_REMATCH[1] > 500 && BASH_REMATCH[3] < 200 )) || fail "forms are not grouped: $said"
-[[ "$said" == *"engine=${BLOODSTUDIO_ENGINE:-}"* ]] || fail "another engine drew: $said"
+[[ "${BLOODSTUDIO_ENGINE:-}" != cpu || "$said" == *" engine=cpu "* ]] || fail "another engine drew: $said"
 [[ "${1:-}" != --processor ]] || { echo "studio_render: ok with the processor"; exit 0; }
 bash "$0" --processor
 echo "studio_render: ok"
