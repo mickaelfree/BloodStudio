@@ -136,14 +136,21 @@ Le film entier de 15 s en `--rapide` : 23 s avant, 29 s maintenant. Mesa calcule
 
 La bande de `games/CoinRush`, 15 s, 450 images en 1920 x 1080, 4 cœurs virtuels partagés :
 
-| | avant le nouvel encodeur | maintenant |
+| | avant | maintenant |
 | --- | --- | --- |
-| montage et écriture, prises déjà faites | 42,7 s | 26,9 s |
+| le film fini, de rien au fichier | 165 s | 90 s |
+| `--rapide` | 33 s | 14 s |
+| une image d'une prise, 1920 x 1080 | 262 ms | 115 ms |
+| montage seul, prises déjà faites | 42,7 s | 27 s |
 | taille | 11,6 Mo | 10,1 Mo |
-| dessin des prises | 112 s | 135 s |
-| son | 1,0 s | 1,1 s |
 
-Le dessin n'a pas changé : l'écart est celui de la machine, d'un moment à l'autre. C'est lui qu'un film attend maintenant.
+« Avant » le dessin : le commit 77a6e3db ; avant le montage et la taille : l'ancien encodeur. Le film est le même fichier, octet pour octet, que celui du dessin d'avant, avec 1, 2, 3, 4 et 9 fils.
+
+Où partait le temps d'une image (CoinRush, part du dessin) : ciel et brume 27 %, surfaces et leur lumière 20 %, coins sombres 17 %, halo 9 %, copies et effacements 7 %, quels objets on voit 4 %, ombres du soleil 4 %. Dans DernierPhare et ForgeDesAbysses, les images des matières et l'eau transparente viennent en tête. Lire le son et les lettres : 2 s pour tout le film.
+
+Ce qui a compté : huit points à la fois partout (`studio/render`) ; une prise s'écrit pendant que l'image suivante se dessine ; le montage commence dès la première prise finie (`News`). Reprendre les points de l'image d'avant n'aiderait pas : même `fixe`, la caméra d'un film bouge un peu à chaque image, comme tenue à la main. Les ombres des trois grands carrés sont déjà gardées quand seule la caméra bouge.
+
+Les quatre cœurs sont occupés à 90 % : pour descendre sous la minute, il faudrait encore un quart de calcul en moins. Ce qui reste cher : l'encodeur (29 %), le halo, le terrain point par point.
 
 ## Limites
 
