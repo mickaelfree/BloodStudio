@@ -80,6 +80,7 @@ Trois durées, en temps de jeu du joueur régulier : une soirée (2 h), une sema
 | `TycoonImpasse`, une semaine | 2 min | 3 min | 8 h, 17 ajouts |
 | `SweetSpace`, un mois | 27 s | 6 min | 24 h environ, 31 ajouts : une fiche n'en tient pas plus |
 
+- Mesuré sur les anciennes fiches de `tests/game`, gardées pour les épreuves dans `tests/balance` (`MineCourte`, `SautCourt`). Toutes les fiches livrées tiennent maintenant une soirée : `studio/game/ready_tests.blood` refuse celle qui n'y arrive pas.
 - Soirée et semaine sont atteintes dans les seize fiches de `tests/game` et `tests/balance`. Le mois ne l'est dans aucune : une fiche tient 8 zones, 20 articles et 6 œufs. Le rapport donne alors la durée la plus longue trouvée, de 11 à 29 heures selon le genre.
 - `--write` seul n'ajoute jamais de ligne. Avec `--contenu DURÉE`, il écrit lignes et prix ensemble ; sans durée, c'est la semaine. Le refaire ne change plus rien, et `--write` seul non plus.
 - Les noms sont simples et se changent. Les nombres sont ceux qui ont été joués.
