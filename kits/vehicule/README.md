@@ -1,6 +1,6 @@
 # Kit `vehicule`
 
-Deux morceaux : `Vehicule` bouge les pièces d'un modèle (viser, reculer, rouler) ; `VehiculeConduite` le fait conduire.
+Trois morceaux : `Vehicule` bouge les pièces d'un modèle (viser, reculer, rouler) ; `VehiculeConduite` le fait conduire, et voler ; `VehiculeTir` fait tirer ses tourelles.
 
 Pour qu'un modèle se conduise : le tag `Conduire`, une `PrimaryPart` (la coque, l'avant vers -Z) et une `Attachment` nommée `Place`, sur le plancher sous le conducteur. C'est tout.
 
@@ -26,7 +26,8 @@ Conduite.put(model, place)        // le pose ailleurs, à l'arrêt, avec son con
 - **Retourné** : remis droit après `Upside` secondes. **Tombé** : il revient avec son conducteur au dernier bon sol ; deux fois en six secondes, à sa place de départ.
 - **Garé, il ne coûte rien** : les boucles ne tournent que si un véhicule bouge ou a un conducteur.
 - **Avec `mouvements`** : un modèle qui a aussi les `Attachment` `Poignee` et `Marche` est monté et quitté avec le mouvement. Sans elles, on s'assoit d'un coup.
-- Un char : attribut `Spot` à `true`, il tourne sur place. Le jeu garde la tourelle (`Vehicule.goal`, `Vehicule.step`) : la conduite n'écrit que la coque, les roues et le volant.
+- **Il vole** : attribut `Fly` du modèle, la vitesse à laquelle il quitte le sol (`Drive.Fly` pour tous). En l'air, avancer monte, ne rien toucher tient la hauteur, reculer descend ; il se pose en descendant sur un sol. `Lift` : studs par seconde en montée ; `Ceiling` : au plus haut, depuis le sol quitté ; `Away` : plus loin, il est ramené. Tout ce qu'il touche en l'air est un mur.
+- **Un char** : attribut `Spot` à `true` (ou 1), il tourne sur place. Une pièce `Tourelle1` avec les attributs `Arc` et `Cap` et une `Attachment` `Bouche1` : elle suit ce que le conducteur regarde, et tire au clic, à R1, ou au bouton à l'écran. Le serveur décide qui est touché ; avec le kit `ennemis`, il passe par lui. Réglages dans `Gun` : `Reload`, `Range`, `Radius`, `Damage` ; un attribut du même nom sur le modèle le change pour lui seul. Les modèles de `studio familles vehicules` ont tout cela.
 
 ## Ce qu'un jeu ajoute, sans changer ce kit
 
@@ -53,6 +54,7 @@ Ce qui manque : des passagers. Un seul joueur par véhicule.
 
 ## Ce que le simulateur ne sait pas dire
 
+- **Un avion** ne penche que pour l'œil : pas de portance, pas de décrochage. Le vol est joué dans le simulateur, jamais encore dans le vrai Roblox ni au doigt.
 - **Ce n'est pas la physique de Roblox.** La coque est ancrée et déplacée par le kit : pas de poids, pas de suspension, pas de tonneau. Elle ne pousse ni caisse, ni joueur, ni autre véhicule : elle s'arrête contre ce qui a une collision, et passe à travers les personnages.
 - Les murs sont vus par des rayons, sur trois lignes et à deux hauteurs. Un poteau plus mince que l'écart entre deux lignes peut passer entre elles.
 - Le simulateur n'a ni chute, ni soudure : l'essai fait suivre le personnage lui-même. Qu'un personnage soudé à une coque ancrée la suive sans trembler est à voir dans Roblox Studio.
