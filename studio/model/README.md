@@ -4,7 +4,7 @@
 
 ```sh
 studio-model build/pistol Pistolet                              four views in NAME-views.png
-studio-model build/pistol Pistolet --view 28,-20 --size 1600x1066 -o big.png
+studio-model build/pistol Pistolet --view 28,-20 --size 1600x1066 -o big.png   the second number below 0: from above; above 0: from below, without the ground
 studio-model build/chest Coffre --open -70                      turns the other objects around their pivot
 ```
 
@@ -51,7 +51,7 @@ In the place, each piece is a `MeshPart` with:
 - a `Motor6D` and its two `Attachment`, whose X is the axis; `C0` and `C1` are on the pivot of the text;
 - `Limites`, a `HingeConstraint` or a `PrismaticConstraint` with the limits and the speed. It is off: the motor holds the piece. For a vehicle of the physics engine, turn the motor off and `Limites` on, and unanchor the parts;
 - `Choc1`…, invisible boxes or one cylinder, which alone touch and carry the weight of the piece. Limit: one density for a piece, from 0.01 to 100;
-- on the first piece, `PivotOffset`: the `pivot()` of its text, so `PivotTo` speaks of that place and not of the middle of the shape;
+- on the first piece and on those that move, `PivotOffset`: the `pivot()` of its text, so `PivotTo` speaks of that place and not of the middle of the shape;
 - `Peinture`, a `SurfaceAppearance`, with the `tint()` of the text as its `Color`. Its numbers are empty until the owner sends the files.
 
 A piece that another one holds without a joint, as in a file from elsewhere, has a `Weld` in place of the `Motor6D` and its limits.
