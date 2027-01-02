@@ -251,6 +251,10 @@ Chaque bouton lance la commande que l'on écrirait : `studio compte`, `versions`
 
 ### Compte et avatar
 
+Le bouton **Jouer · Aperçu R6** bascule entre R6 (par défaut) et R15 pour le prochain essai. Les deux joueurs locaux de F7 utilisent ce choix. En R15, quinze volumes forment le corps. Les coudes et les genoux se plient pendant la marche et le saut. Les accessoires du premier joueur suivent la tête ou le centre du torse. En vue rapprochée, seul le corps du joueur dont on prend la vue disparaît.
+
+Le choix reste en mémoire dans la fenêtre, sans modifier les fichiers du jeu, les collisions ou le type du personnage créé par le script du PNJ. Cette animation locale n’importe ni maillage ni piste d’animation Roblox. F7 partage un clavier et ne crée aucune connexion réseau entre joueurs.
+
 La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'en est gardé, sauf le numéro public de l'application. Un avatar public, ou un vêtement du catalogue, habille le premier joueur : couleurs vraies, vêtements en formes simples. Poser ce personnage ajoute un script au jeu.
 
 L’aperçu montre un seul accessoire par emplacement. Le script du PNJ R15 charge la tenue publique au démarrage et conserve les accessoires superposés des emplacements intacts. Essayer un accessoire remplace tout son emplacement. Appuyer sur un accessoire porté enlève tout cet emplacement. Si le profil est indisponible au démarrage, le script applique les choix explicites à la tenue de départ. Le bouton **Tout enlever** revient à la tenue de départ sans profil. Une réponse invalide laisse la tenue en place.

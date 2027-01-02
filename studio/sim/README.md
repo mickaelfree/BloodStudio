@@ -9,6 +9,8 @@ Deux moteurs, avec les mêmes parties et le même résultat à lire :
 | Écrit en Blood | `program` | `runtime.blood` |
 | Existant, écrit en Luau par d'autres | `existing` | `existing_*.blood` |
 
+Les deux moteurs créent par défaut les mêmes quinze parties R15 autour de `HumanoidRootPart`. Le moteur des jeux écrits en Blood applique les décalages au démarrage et conserve ces positions relatives lors d’une translation par `PivotTo`. Il ne simule ni les rotations ni les articulations de ces parties. Le choix visuel R6 ou R15 dans la fenêtre laisse ce modèle de script inchangé.
+
 ## Un fichier `play/*.play`
 
 ```
