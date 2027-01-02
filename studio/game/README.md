@@ -35,7 +35,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir`, `naval`, `gestes`, `donjon` |
 | `theme` | 0 ou 1 | `mine` (sans cette ligne), `foret`, `bonbon`, `espace` ; ou un style de `studio theme` : `pirate`, `grimoire`, `arene` |
 | `carte` | 0 ou 1, simulateur et combat | une vraie carte de `studio world` au lieu des zones en ligne : `ville ile plaine vallee foret canyon banquise archipel volantes grotte`. Chaque zone va dans le lieu de son nom, fermé par un mur. Pas avec une arène. Voir [retouches](../retouches/README.md#une-seule-carte) |
-| `terrain` | 0 ou 1 ; simulateur, combat, gestes, obby | un vrai sol lisse de Roblox sous tout le jeu, au lieu des blocs : `ile plaine collines montagnes archipel vallee canyon dunes volcan plateaux marais`. Pas avec `carte`. Voir [plus bas](#un-vrai-sol) |
+| `terrain` | 0 ou 1 ; tous les genres, sauf naval, donjon et `forme tour` | un vrai sol lisse de Roblox sous tout le jeu, au lieu des blocs : `ile plaine collines montagnes archipel vallee canyon dunes volcan plateaux marais`. Pas avec `carte`. Voir [plus bas](#un-vrai-sol) |
 | `langue` | 0 ou 1 | `anglais` (sans cette ligne) ou `francais` : les textes des écrans |
 | `monnaie` | 1 à 3 | `depart` : 0 à 1000000000, sinon 0. Un seul mot |
 | `zone` | 1 à 8 | `prix`, sauf pour la première, qui est gratuite |
@@ -63,7 +63,9 @@ terrain archipel
 - **Zones** (simulateur, combat, gestes) : le plancher, l'allée et les bords sont du `Terrain`. Des falaises ferment chaque côté, le relief de la forme choisie continue derrière, et les barrières restent des blocs.
 - **Obby** : le parcours passe 20 studs au-dessus de la mer, entre deux terres. Le départ et l'arrivée sont des rives, chaque étape tient sur un rocher, et l'eau ramène à la dernière étape.
 - **Le changer** : `terrain/Sol.terrain` est une fiche de `studio terrain` comme une autre. Ce qui y est ajouté à la main reste quand la fiche du jeu change. Un nombre qui déplace le sol sous le jeu ne déplace pas les objets : `studio check` dit alors ce qui flotte, et `studio terrain poser` le pose.
-- **Pas encore** : tycoon, course, tir, et un parcours avec un jardin à côté. `studio variant prendre JEU carte` refuse une telle carte : il ne sait marcher que sur des blocs.
+- **Tycoon, course, tir** : la rue, la piste ou l'arène est creusée dans la terre choisie, fermée par des falaises. Les parcelles, les routes et les abris restent des blocs.
+- **Deux genres** : un seul sol pour les deux moitiés, dans la même fiche. Le jardin d'un parcours est une île à côté de lui, reliée par un chemin de terre.
+- **Pas encore** : le naval, qui a sa mer, un donjon, et un obby `forme tour`, qui tient dans le vide : la fiche le dit.
 
 ### Le sac et la nuit
 
