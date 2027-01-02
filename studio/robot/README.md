@@ -209,7 +209,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `accumulation` | grave, moyen | des objets, ou des fonctions branchées, qui s'ajoutent sans fin, avec le temps ou à chaque visite ; grave à partir de 60 par minute |
 | `affichage-faux` `texte-casse` `compteur-negatif` | moyen | l'écran ne suit plus le nombre, montre `nil`, ou descend sous zéro |
 | `bouton-sans-effet` `objet-sans-effet` | moyen, à regarder | rien ne change, ou aucun script n'écoute ; à regarder si un bouton de la même rangée répond et que celui-ci n'a pas pu être essayé après lui (un onglet déjà choisi) |
-| `valeur-cassee` | moyen | un script du serveur s'arrête quand un client ment |
+| `valeur-cassee` | moyen | un script du serveur s'arrête quand un client ment ; une erreur que le jeu fait déjà sans mensonge, au même endroit, n'est dite qu'une fois, comme `erreur-script` |
 | `attente-infinie` | moyen | `WaitForChild` sur ce qui n'arrive jamais |
 | `argent-perdu` `rien-a-gagner` `simulateur` | à regarder | à juger par une personne |
 
