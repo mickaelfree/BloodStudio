@@ -161,7 +161,7 @@ gone ID
 - `emit`, `clear` et `offset` sont `Emit`, `Clear` et `SetTextureOffset`. Ils agissent à l'image suivante, dans l'ordre. `forward` est `FastForward`, que Roblox réserve aux plugins.
 - Avec -1 comme `PIECE`, `CLASSE` est aussi `Lighting`, `Sky`, `Atmosphere`, `BloomEffect`, `ColorCorrectionEffect`, `BlurEffect`, `SunRaysEffect` ou `DepthOfFieldEffect`. La première ligne `Lighting` remplace tout le ciel du fichier ; les autres suivent une par une. `gone` enlève l'objet.
 - `form PIECE N` : la forme d'une pièce (numéro de `PartType`), avant ou après sa ligne `part`. Une boule et un cylindre restent ronds quelles que soient les trois tailles. Une pièce dont la forme vient d'un fichier, d'un `SpecialMesh` ou d'une union la garde. `world.reform(id, n)` fait la même chose.
-- `look PIECE MATIERE REFLET` change la matière (son numéro dans Roblox) et `Reflectance`. Une pièce qui montre sa propre image la garde.
+- `look PIECE MATIERE REFLET [R V B]` change la matière (son numéro dans Roblox) et `Reflectance` ; les trois cases de plus teignent l'image de la pièce, comme `SurfaceAppearance.Color`. Une pièce qui montre sa propre image la garde.
 - `world.duplicate_form(de, id)` copie une pièce sans ses lampes ni ses effets ; `copy` les copie.
 - Après `fx` ou `look`, appeler `stage.changed`. `stage.load` n'est utile que si des fichiers arrivent. Une image pas encore lue est ajoutée à `world.missing` et vient avec `world.supply`.
 - Une lumière créée, changée ou éteinte se voit à l'image suivante : seuls les cubes qu'elle touche sont refaits. Un objet qui bouge garde l'ancienne ombre des lampes au plus 30 images.
